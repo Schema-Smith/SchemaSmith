@@ -784,7 +784,7 @@ public class DataDeliveryProcessor : IDataDelivery
     // cascade, and is returned as unreadable to be refused by name.
     private static List<InnoDbKey> InnoDbCascadesInto(System.Data.IDbCommand cmd, string view, string database, string table, bool ruleRecorded)
     {
-        cmd.CommandText = $"CALL SchemaSmith_InnodbTableName('{database.Replace("'", "''")}', '{table.Replace("'", "''")}', @ss_fk_parent)";
+        cmd.CommandText = $"CALL SchemaSmith_InnodbTableName({MergeScriptHelper.NameLiteral(database, Platform.MySQL)}, {MergeScriptHelper.NameLiteral(table, Platform.MySQL)}, @ss_fk_parent)";
         cmd.ExecuteNonQuery();
         cmd.CommandText = $"SELECT ID, FOR_NAME FROM information_schema.{view} WHERE REF_NAME = @ss_fk_parent" + (ruleRecorded ? " AND (TYPE & 1) = 1" : "");
         var keys = new List<(string Name, string ChildDatabase, string ChildTable)>();

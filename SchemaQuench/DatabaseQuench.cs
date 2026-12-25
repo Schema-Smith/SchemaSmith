@@ -2691,6 +2691,8 @@ SET NOCOUNT ON
 
     #region MySQL Temp Tables
 
+    internal string WithPayloadInlined(string commandText, string tableJson) => commandText.Replace("@tableJson", Literal(tableJson));
+
     private void ParseMySqlTableJson(IDbCommand command)
     {
         // The iteration's payload: it carries the engine tokens ({{ServerMajorVersion}}) as well as the user's.
@@ -2717,7 +2719,7 @@ SET NOCOUNT ON
     {
         command.CommandText = commandText;
         _debugFileLocation = LogSqlScript(GetDebugFileName(debugName),
-            commandText.Replace("@tableJson", $"'{EscapeSqlLiteral(tableJson)}'"));
+            WithPayloadInlined(commandText, tableJson));
 
         ClearParameters(command);
         AddJsonParameter(command, "@tableJson", tableJson);
@@ -4255,7 +4257,7 @@ ORDER BY po.ObjectName"
         var stamped = false;
         try
         {
-            destCmd.CommandText = $"SELECT {Q("TextHash")}, {Q("DefinitionHash")} FROM {ScriptStampTable} WHERE {Q("ProductName")} = '{EscapeSqlLiteral(_product.Name)}' AND {Q("TemplateName")} = '{EscapeSqlLiteral(_template.Name)}' AND {Q("PathHash")} = '{pathHash}'";
+            destCmd.CommandText = $"SELECT {Q("TextHash")}, {Q("DefinitionHash")} FROM {ScriptStampTable} {StampFilter(pathHash)}";
             string storedText = null, storedDefinition = null;
             using (var reader = destCmd.ExecuteReader())
             {
@@ -4310,12 +4312,11 @@ ORDER BY po.ObjectName"
         try
         {
             var rendering = ModuleDefinitionReader.Read(destCmd, _product.Platform, stamp.Identity);
-            var where = $"WHERE {Q("ProductName")} = '{EscapeSqlLiteral(_product.Name)}' AND {Q("TemplateName")} = '{EscapeSqlLiteral(_template.Name)}' AND {Q("PathHash")} = '{stamp.PathHash}'";
-            destCmd.CommandText = $"DELETE FROM {ScriptStampTable} {where}";
+            destCmd.CommandText = $"DELETE FROM {ScriptStampTable} {StampFilter(stamp.PathHash)}";
             destCmd.ExecuteNonQuery();
             if (rendering == null) return;
             destCmd.CommandText = $"INSERT INTO {ScriptStampTable} ({Q("ProductName")}, {Q("TemplateName")}, {Q("PathHash")}, {Q("ScriptPath")}, {Q("TextHash")}, {Q("DefinitionHash")}) " +
-                                  $"VALUES ('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(_template.Name)}', '{stamp.PathHash}', '{EscapeSqlLiteral(stamp.ScriptPath)}', '{stamp.TextHash}', '{Sha256(rendering)}')";
+                                  $"VALUES ({Literal(_product.Name)}, {Literal(_template.Name)}, '{stamp.PathHash}', {Literal(stamp.ScriptPath)}, '{stamp.TextHash}', '{Sha256(rendering)}')";
             destCmd.ExecuteNonQuery();
         }
         catch (System.Data.Common.DbException ex)
@@ -4325,6 +4326,9 @@ ORDER BY po.ObjectName"
             SafeProgressLog($"    Could not record the script stamp, so object scripts will run again next time: {ex.Message}");
         }
     }
+
+    internal string StampFilter(string pathHash) =>
+        $"WHERE {Q("ProductName")} = {Literal(_product.Name)} AND {Q("TemplateName")} = {Literal(_template.Name)} AND {Q("PathHash")} = '{pathHash}'";
 
     private string ScriptStampTable => _product.Platform.GetBasePlatform() switch
     {

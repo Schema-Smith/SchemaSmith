@@ -190,8 +190,7 @@ public sealed class TokenCheck : ISchemaCheck
         return findings;
     }
 
-    // The tags are resolved against a template's loaded objects, and a product-level script runs outside every template: the
-    // server is sent the tag as text.
+    // The tags are resolved against a template's loaded objects, and a product-level script runs outside every template.
     private static IEnumerable<Finding> ObjectTokensInProductScripts(Domain.Product product, IFile file)
     {
         if (product == null) yield break;
@@ -216,7 +215,7 @@ public sealed class TokenCheck : ISchemaCheck
         static Finding Warn(string location, string uses, KeyValuePair<string, string> token) =>
             new(Severity.Warning, ObjectTokenInProductScriptCode, Category, location,
                 $"{uses} '{{{{{token.Key}}}}}', whose value '{token.Value}' names an object of a template. A product-level script runs outside " +
-                "every template, so the deploy sends the server that text instead of the object. Move the script into the template that declares the object.");
+                "every template, so the token does not stand for that object there. Move the script into the template that declares the object.");
     }
 
     // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. Brackets

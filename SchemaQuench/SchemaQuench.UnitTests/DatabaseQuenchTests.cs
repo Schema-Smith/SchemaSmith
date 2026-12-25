@@ -2093,6 +2093,24 @@ public class DatabaseQuenchTests
 
     #region Debug File Name
 
+    private static DatabaseQuench NamedWithABackslash(Platform platform) =>
+        new(new Product { Name = "Acme\\", Platform = platform }, new Template { Name = "it's" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
+
+    // On MySQL a name that ends in a backslash left the literal open, so no stamp was read or written and every object
+    // script ran on every deploy.
+    [TestCase(Platform.MySQL, @"'Acme\\'")]
+    [TestCase(Platform.MariaDb, @"'Acme\\'")]
+    [TestCase(Platform.PostgreSQL, @"'Acme\'")]
+    [TestCase(Platform.SqlServer, @"N'Acme\'")]
+    public void AScriptStampIsKeyedByTheNamesAsTheServerReadsThem(Platform platform, string product) =>
+        Assert.That(NamedWithABackslash(platform).StampFilter("hash"), Does.Contain($"= {product} AND").And.Contain("'it''s' AND").And.EndsWith("= 'hash'"));
+
+    // The file is there to be run by hand; a backslash halved on the way in made another payload of it.
+    [TestCase(Platform.MySQL, @"CALL P('{""d"":""a\\b''c""}')")]
+    [TestCase(Platform.PostgreSQL, @"CALL P('{""d"":""a\b''c""}')")]
+    public void ADebugFileHoldsThePayloadAsTheServerReadsIt(Platform platform, string expected) =>
+        Assert.That(NamedWithABackslash(platform).WithPayloadInlined("CALL P(@tableJson)", @"{""d"":""a\b'c""}"), Is.EqualTo(expected));
+
     [Test]
     public void GetDebugFileName_RegularTemplate_OmitsSchemaSuffix()
     {
