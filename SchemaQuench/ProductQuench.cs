@@ -158,6 +158,7 @@ public class ProductQuench
 
     public ProductQuench()
     {
+        ConfigurationLogger.LogUnusedTokenOverrides(_product, _progressLog.Info);
         if (_product.Platform == Platform.Unknown)
             throw new RunFailedException($"Product '{_product.Name}' does not have a Platform assigned. Use SchemaTongs or edit the product.json file to assign a platform before quenching.");
 

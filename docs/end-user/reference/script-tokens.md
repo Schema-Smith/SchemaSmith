@@ -577,7 +577,7 @@ Add a `ScriptTokens` section to your tool's settings file (e.g., `SchemaQuench.s
 
 An override's name matches its token without regard to case: `RegistryDb`, `REGISTRYDB` and `registrydb` all override `RegistryDb`.
 
-Config overrides only apply to tokens that **already exist** in `Product.json`. You can't introduce new tokens via configuration alone -- the package declares the contract, the environment fills in the values.
+Config overrides only apply to tokens that **already exist** in `Product.json`. You can't introduce new tokens via configuration alone -- the package declares the contract, the environment fills in the values. SchemaQuench logs a line for each override whose name matches no token in `Product.json`, saying it is not used, so a misspelled name shows up in the log.
 
 An empty override is ignored and the package's value stands, so a token cannot be blanked for one environment. That is deliberate: a pipeline that fills an override from a secret or variable that is missing passes an empty string, and blanking the token then would deploy with it empty. To vary a token down to nothing, give the package an empty default and set the value where it is wanted.
 

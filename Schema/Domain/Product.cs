@@ -157,6 +157,10 @@ namespace Schema.Domain
         [JsonIgnore]
         public List<FileTokenError> FileTokenErrors { get; } = [];
 
+        /// <summary>The script token overrides whose name matches no token in Product.json; none of them is used.</summary>
+        [JsonIgnore]
+        public List<string> UnusedTokenOverrides { get; } = [];
+
         /// <summary>
         /// Loads a Product from a Product.json file path for display purposes only.
         /// Does NOT resolve tokens or load scripts. Use Load() (config-based) for runtime use.
@@ -232,18 +236,18 @@ namespace Schema.Domain
 
         private static void OverrideProductScriptTokens(IConfigurationRoot config, Product product)
         {
-            var overrides = GetScriptTokensFromAppConfig(config).Where(o => !string.IsNullOrEmpty(o.Value))
-                .ToDictionary(o => o.Key, o => o.Value, StringComparer.OrdinalIgnoreCase);
-            foreach (var name in product.ScriptTokens.Keys.Where(overrides.ContainsKey).ToList())
+            var overrides = GetScriptTokensFromAppConfig(config).ToDictionary(o => o.Key, o => o.Value, StringComparer.OrdinalIgnoreCase);
+            foreach (var name in product.ScriptTokens.Keys.Where(k => overrides.TryGetValue(k, out var value) && value != "").ToList())
                 product.ScriptTokens[name] = overrides[name];
+            product.UnusedTokenOverrides.AddRange(overrides.Keys.Except(product.ScriptTokens.Keys, StringComparer.OrdinalIgnoreCase)
+                .Order(StringComparer.OrdinalIgnoreCase));
         }
 
         private static IEnumerable<KeyValuePair<string, string>> GetScriptTokensFromAppConfig(IConfigurationRoot config)
         {
             return config.GetSection(SettingsKeys.ScriptTokens)
-                .AsEnumerable()
-                .Where(x => x.Value != null)
-                .Select(x => new KeyValuePair<string, string>(x.Key.Replace("ScriptTokens:", ""), x.Value ?? ""));
+                .AsEnumerable(makePathsRelative: true)
+                .Where(x => x.Value != null);
         }
 
         internal void InstanceLoad()

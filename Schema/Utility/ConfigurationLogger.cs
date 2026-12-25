@@ -8,6 +8,7 @@ using System.Reflection;
 using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
+using Schema.Domain;
 
 namespace Schema.Utility;
 
@@ -47,6 +48,13 @@ public static class ConfigurationLogger
 
         logLine?.Invoke("");
         logLine?.Invoke("");
+    }
+
+    /// <summary>The settings are logged before the package is read, so an override that matches no token is named after it.</summary>
+    public static void LogUnusedTokenOverrides(Product product, Action<string> logLine)
+    {
+        foreach (var name in product.UnusedTokenOverrides)
+            logLine?.Invoke($"Script token override '{name}' matches no token in Product.json and is not used.");
     }
 
     public static void LogCommandLine(IConfigurationRoot config, Action<string> logLine)
