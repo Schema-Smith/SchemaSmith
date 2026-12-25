@@ -1,9 +1,10 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using NUnit.Framework;
+using Schema.DataAccess;
 using Schema.Domain;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.DataAccess;
 
 public class ScriptDatabaseSwitchTests
 {
