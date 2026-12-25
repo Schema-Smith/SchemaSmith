@@ -37,6 +37,7 @@ public sealed class TokenCheck : ISchemaCheck
     private const string MalformedCode = "SS-TOK-002";
     private const string UnusedCode = "SS-TOK-003";
     private const string BareSchemaNameCode = "SS-TOK-005";
+    private const string ObjectTokenInProductScriptCode = "SS-TOK-009";
     private const string Category = "Token";
 
     // Built-in / context tokens are always present after Template.Load regardless of what
@@ -185,7 +186,37 @@ public sealed class TokenCheck : ISchemaCheck
                         $" is not found. Write it {(postgres ? "\"{{SchemaName}}\"" : "[{{SchemaName}}]")}, or quote the whole name it is part of."));
         }
 
+        findings.AddRange(ObjectTokensInProductScripts(ctx.Product, file));
         return findings;
+    }
+
+    // The tags are resolved against a template's loaded objects, and a product-level script runs outside every template: the
+    // server is sent the tag as text.
+    private static IEnumerable<Finding> ObjectTokensInProductScripts(Domain.Product product, IFile file)
+    {
+        if (product == null) yield break;
+        var objectTokens = (product.ScriptTokens ?? []).Where(t => TokenHelper.IsObjectTag(t.Value)).ToList();
+        if (objectTokens.Count == 0) yield break;
+
+        foreach (var script in (product.ScriptFolders ?? []).SelectMany(f => f.Scripts))
+            foreach (var token in Used(SafeReadText(file, script.FilePath)))
+                yield return Warn(script.LogPath, "Uses", token);
+
+        var productFile = SafeReadText(file, product.FilePath) is { } json ? SafeParseJObject(json) : null;
+        foreach (var name in new[] { nameof(product.ValidationScript), nameof(product.BaselineValidationScript), nameof(product.VersionStampScript) })
+            foreach (var token in Used(productFile?.GetValue(name, StringComparison.OrdinalIgnoreCase)?.ToString()))
+                yield return Warn(LongPathSupport.StripLongPathPrefix(product.FilePath), $"{name} uses", token);
+
+        IEnumerable<KeyValuePair<string, string>> Used(string text)
+        {
+            var used = TokenHelper.GetTokensFromString(text ?? "").ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return objectTokens.Where(t => used.Contains(t.Key));
+        }
+
+        static Finding Warn(string location, string uses, KeyValuePair<string, string> token) =>
+            new(Severity.Warning, ObjectTokenInProductScriptCode, Category, location,
+                $"{uses} '{{{{{token.Key}}}}}', whose value '{token.Value}' names an object of a template. A product-level script runs outside " +
+                "every template, so the deploy sends the server that text instead of the object. Move the script into the template that declares the object.");
     }
 
     // Comments, string literals and quoted identifiers are blanked; a token left over names an object unquoted. Brackets

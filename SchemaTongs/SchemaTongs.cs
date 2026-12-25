@@ -1470,6 +1470,7 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
                 sourceMajor = info?.ServerComparable ?? 0;
                 _sourceMajor = sourceMajor;
                 _sourceReportsXmlCompression = _platform == Platform.SqlServer && ForgeKindler.ReportsXmlCompression(versionCmd);
+                NoteWhenTheSourceRefusesCreateOrAlter(info?.RawVersion);
             }
 
             _progressLog.Info("Kindling The Forge");
@@ -2772,6 +2773,17 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
         if (!match.Success || match.Index != header.Index + first.Index) return definition;
         var nameStart = match.Index + first.Length;
         return definition[..nameStart] + $"[{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}]" + definition[(match.Index + match.Length)..];
+    }
+
+    private static readonly Version FirstBuildWithCreateOrAlter = new(13, 0, 4001);
+
+    // Not a warning: extracting from an old server to deploy to a newer one is ordinary, and ExitNonZeroOnWarning would fail it.
+    private void NoteWhenTheSourceRefusesCreateOrAlter(string sourceVersion)
+    {
+        if (_moduleSyntax != ModuleSyntax.CreateOrAlter || !(_includeViews || _includeUserDefinedFunctions || _includeStoredProcedures || _includeTableTriggers || _includeDDLTriggers)) return;
+        if (!Version.TryParse(sourceVersion, out var version) || version >= FirstBuildWithCreateOrAlter) return;
+        _progressLog.Info($"The source server ({sourceVersion}) is older than SQL Server 2016 SP1 and refuses CREATE OR ALTER, the form modules are written in. " +
+                          "To deploy the package to a server that old, set ShouldCast:ModuleSyntax to Legacy and extract again.");
     }
 
     private ModuleSyntax ReadModuleSyntax(string value)

@@ -30,6 +30,11 @@ public static class TokenHelper
     public const string SpecificMaterializedViewXmlTag = "<*SpecificMaterializedViewXml*>";
     public const string SpecificIndexedViewXmlTag = "<*SpecificIndexedViewXml*>";
 
+    /// <summary>Whether a token's value is a tag that stands for one table or view of a template.</summary>
+    internal static bool IsObjectTag(string value) =>
+        value != null && new[] { SpecificTableTag, SpecificMaterializedViewTag, SpecificIndexedViewTag, SpecificTableXmlTag, SpecificMaterializedViewXmlTag, SpecificIndexedViewXmlTag }
+            .Any(value.StartsWithIgnoringCase);
+
     // tolerateErrors: deploy path leaves this false — an unresolvable file token throws
     // immediately, same as always. `--Validate` (PackageLoader) passes true so a missing/unreadable
     // file is returned in the errors list instead of aborting the load; the token keeps its

@@ -41,6 +41,27 @@ public static class ContentKeys
         return names.Select(resolver.ColumnOf);
     }
 
+    /// <summary>Refuses a delivery that would write no column, where the server's own error names neither the table nor the cause.</summary>
+    /// <param name="keys">The keys the content's rows carry; null where they are not known.</param>
+    /// <exception cref="DataException">The table has no column to write, or no key names one.</exception>
+    internal static void RefuseNoColumn(Platform platform, IReadOnlyCollection<string> keys, IReadOnlyCollection<string> columns, string table)
+    {
+        var folded = platform == Platform.SqlServer
+            ? " A letter the database's code page cannot hold is stored as '?' or a look-alike, so a name with one is not found by the name the package gives it."
+            : "";
+        if (columns.Count == 0)
+        {
+            if (platform.GetBasePlatform() == Platform.MySQL) return;   // refused by name where its script is built
+            throw new DataException($"the table {table} was not found, or has no column a delivery can write.{folded}");
+        }
+        if (keys == null || keys.Any(columns.Contains)) return;
+        throw new DataException($"the content file for {table} has no key that names one of the table's columns, so there is nothing to deliver. " +
+                                $"Keys: {Listed(keys)}. Columns: {Listed(columns)}.{folded}");
+
+        static string Listed(IReadOnlyCollection<string> names) =>
+            names.Count == 0 ? "none" : string.Join(", ", names.Take(10).Select(n => $"'{n}'")) + (names.Count > 10 ? ", ..." : "");
+    }
+
     /// <summary>The names of a table's columns as the catalog spells them; none where the table does not exist.</summary>
     public static IReadOnlyCollection<string> ColumnNames(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName)
     {

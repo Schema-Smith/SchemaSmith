@@ -101,6 +101,39 @@ public class TokenCheckTests
             Assert.That(findings[0].Message, Does.Contain("{{SchemaName}}").And.Contain("Main").And.Contain("SchemaIdentificationScript"));
     }
 
+    // SS-TOK-009: an object token has a value only once a template's objects are loaded, so a product-level script is sent
+    // the tag itself. A template's script gets the object.
+    [Test]
+    public void AnObjectTokenInAProductLevelScript_IsAWarning_NamingTheTokenAndWhereItIsUsed()
+    {
+        var productFile = Path.Join(PackagePath, "Product.json");
+        var productScript = Path.Join(PackagePath, "After Product", "audit.sql");
+        var clean = Path.Join(PackagePath, "After Product", "clean.sql");
+        var templateScript = Path.Join(PackagePath, "Templates", "Main", "Procedures", "p.sql");
+        JsonFiles(productFile);
+        SqlFiles(productScript, clean, templateScript);
+        FileContent(productFile, "{ \"Name\": \"Acme\", \"ScriptTokens\": { \"OrdersTable\": \"<*SpecificTable*>dbo.Orders\", \"OrdersView\": \"<*specificindexedviewxml*>dbo.v\", \"Plain\": \"1\" }, \"VersionStampScript\": \"SELECT '{{OrdersView}}'\" }");
+        FileContent(productScript, "SELECT '{{orderstable}}', {{Plain}}");
+        FileContent(clean, "SELECT {{Plain}}");
+        FileContent(templateScript, "SELECT '{{OrdersTable}}'");
+        var product = Product();
+        product.FilePath = productFile;
+        product.ScriptTokens = new Dictionary<string, string> { ["OrdersTable"] = "<*SpecificTable*>dbo.Orders", ["OrdersView"] = "<*specificindexedviewxml*>dbo.v", ["Plain"] = "1" };
+        var folder = new ProductFolder { FolderPath = "After Product" };
+        folder.Scripts.Add(new SqlScript { Name = "audit.sql", FilePath = productScript });
+        folder.Scripts.Add(new SqlScript { Name = "clean.sql", FilePath = clean });
+        product.ScriptFolders = [folder];
+
+        var findings = new TokenCheck().Run(new ValidationContext(product, new List<Template>(), PackagePath)).Where(f => f.Code == "SS-TOK-009").ToList();
+
+        Assert.That(findings.Select(f => (f.Severity, f.Location)), Is.EqualTo(new[] { (Severity.Warning, productScript), (Severity.Warning, productFile) }));
+        Assert.Multiple(() =>
+        {
+            Assert.That(findings[0].Message, Does.Contain("'{{OrdersTable}}'").And.Contain("<*SpecificTable*>dbo.Orders").And.Contain("template"));
+            Assert.That(findings[1].Message, Does.StartWith("VersionStampScript uses '{{OrdersView}}'"));
+        });
+    }
+
     // SS-TOK-005: a tenant whose name needs quoting is found only where {{SchemaName}} is quoted as a name. A token inside a
     // string, a comment or a quoted name is not flagged; one that names an object bare is, once per file.
     [TestCase(Platform.PostgreSQL, "CREATE FUNCTION \"{{SchemaName}}\".f() RETURNS int LANGUAGE sql AS $$ SELECT count(*) FROM \"{{SchemaName}}\".t $$;", false)]

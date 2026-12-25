@@ -135,6 +135,7 @@ public static class MergeScriptHelper
         var keys = isXml ? GetXmlDataKeys(tableData) : GetJsonDataKeys(tableData);
         if (keys != null && !string.IsNullOrWhiteSpace(declaredColumns))
             keys.UnionWith(ContentKeys.Align(DeclaredColumnNames(declaredColumns, platform), columnNames, tableName));
+        ContentKeys.RefuseNoColumn(platform, keys, columnNames, tableName);
         return (tableData, keys);
     }
 

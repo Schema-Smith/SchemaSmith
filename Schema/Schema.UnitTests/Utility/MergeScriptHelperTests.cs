@@ -589,6 +589,40 @@ public class MergeScriptHelperTests
         Assert.That(result, Does.Not.Contain("DELETE"));
     }
 
+    // Such a script had an empty column list, and the server's answer was "Incorrect syntax near the keyword 'FROM'".
+    [TestCase(Platform.SqlServer, false)]
+    [TestCase(Platform.SqlServer, true)]
+    [TestCase(Platform.PostgreSQL, false)]
+    [TestCase(Platform.PostgreSQL, true)]
+    public void BuildMergeScript_ContentWhoseKeysNameNoColumn_IsRefused_NamingKeysAndColumns(Platform platform, bool isXml)
+    {
+        var refusal = Assert.Throws<DataException>(() => BuildWithNoColumn(platform, isXml, withColumns: true));
+
+        Assert.That(refusal!.Message, Does.Contain("TestTable").And.Contain("'Kod_表'").And.Contain("'Id', 'Name'"));
+        Assert.That(refusal.Message.Contains("code page"), Is.EqualTo(platform == Platform.SqlServer));
+    }
+
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    public void BuildMergeScript_ATableTheServerDoesNotFind_IsRefused_NamingIt(Platform platform)
+    {
+        var refusal = Assert.Throws<DataException>(() => BuildWithNoColumn(platform, isXml: false, withColumns: false));
+
+        Assert.That(refusal!.Message, Does.Contain("TestTable").And.Contain("not found"));
+        Assert.That(refusal.Message.Contains("code page"), Is.EqualTo(platform == Platform.SqlServer));
+    }
+
+    private static void BuildWithNoColumn(Platform platform, bool isXml, bool withColumns)
+    {
+        var cmd = platform == Platform.SqlServer
+            ? CreateSqlServerShapeCommand(withColumns ? [new("Id", "int"), new("Name", "nvarchar", 100)] : [])
+            : CreatePostgreSqlShapeCommand(withColumns ? [new("Id", "int4", "integer"), new("Name", "text", "text")] : []);
+        MergeScriptHelper.BuildMergeScript(platform, cmd, "s", "TestTable",
+            isXml ? "<rows><row><c n=\"Kod_表\">1</c></row></rows>" : "[{\"Kod_表\":1}]", "Id",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+            contentEncoding: isXml ? "Xml" : "Json");
+    }
+
     [Test]
     public void BuildMergeScript_SqlServer_InsertUpdate_ContainsMatchedClause()
     {
@@ -1642,13 +1676,13 @@ public class MergeScriptHelperTests
         // SQL Server
         var sqlCmd = CreateSqlServerShapeCommand([new("Id", "int")]);
         var sqlResult = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, sqlCmd,
-            "dbo", "T", "[{\"v\":\"it's\"}]", "[Id]", false, false, false, false, null);
+            "dbo", "T", "[{\"Id\":1,\"v\":\"it's\"}]", "[Id]", false, false, false, false, null);
         Assert.That(sqlResult, Does.Contain("it''s"));
 
         // PostgreSQL
         var pgCmd = CreatePostgreSqlShapeCommand([new("id", "int4", "integer")]);
         var pgResult = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, pgCmd,
-            "public", "t", "[{\"v\":\"it's\"}]", "\"id\"", false, false, false, false, null);
+            "public", "t", "[{\"id\":1,\"v\":\"it's\"}]", "\"id\"", false, false, false, false, null);
         Assert.That(pgResult, Does.Contain("it''s"));
 
         // MySQL
@@ -2803,13 +2837,7 @@ public class MergeScriptHelperTests
         // GetInsertColumns, GetUpdateColumns) must continue to use the actual source schema —
         // that's where the table physically exists. Only the EMITTED script body switches to
         // the override.
-        var cmd = Substitute.For<IDbCommand>();
-
-        // Sequence: cliff -> unsupported(null) -> cliff -> jsonSelectCols -> needsIdentity -> cliff ->
-        // jsonColDefs -> cliff -> insertCols. The 0 entries answer the cliff self-detection
-        // (not-below-cliff, so the modern STRING_AGG path is taken).
-        var sequence = new Queue<object>(new object[] { 0, null, 0, "[Id]", false, 0, "           [Id] INT", 0, "        [Id]" });
-        cmd.ExecuteScalar().Returns(_ => sequence.Count > 0 ? sequence.Dequeue() : null);
+        var cmd = CreateSqlServerShapeCommand([new("Id", "int")]);
         var bound = CaptureBoundParameters(cmd);
 
         MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd,

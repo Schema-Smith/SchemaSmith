@@ -403,9 +403,32 @@ public class SchemaTongsTests
         }
     }
 
-    private string CastOneProcedure(string moduleSyntax)
+    // The scripts could not run on the server they came from. A line, not a warning: extracting from an old server to deploy
+    // to a newer one is ordinary, and ExitNonZeroOnWarning would end it with exit 1.
+    [TestCase("12.0.6024.0", null, true)]
+    [TestCase("13.0.1601.5", null, true)]
+    [TestCase("13.0.4001.0", null, false)]
+    [TestCase("16.0.1000.6", null, false)]
+    [TestCase("12.0.6024.0", "Legacy", false)]
+    public void CastTemplate_SqlServer_SaysWhenTheSourceItselfRefusesCreateOrAlter(string sourceVersion, string moduleSyntax, bool said)
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            CastOneProcedure(moduleSyntax, sourceVersion);
+
+            _progressLog.Received(said ? 1 : 0).Info(Arg.Is<string>(s => s.Contains(sourceVersion) && s.Contains("CREATE OR ALTER") && s.Contains("ShouldCast:ModuleSyntax") && s.Contains("Legacy")));
+            _progressLog.DidNotReceive().Warn(Arg.Is<string>(s => s.Contains("ModuleSyntax")));
+
+            FactoryContainer.Clear();
+            LogFactory.Clear();
+        }
+    }
+
+    private string CastOneProcedure(string moduleSyntax, string sourceVersion = null)
     {
         SetUpMocks();
+        if (sourceVersion != null)
+            _command.ExecuteScalar().Returns(_ => (_command.CommandText ?? "").EndsWith("SERVERPROPERTY('ProductVersion'))") ? sourceVersion : null);
         var overrides = new Dictionary<string, string>
         {
             ["ShouldCast:Tables"] = "false",

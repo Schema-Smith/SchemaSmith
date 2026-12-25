@@ -158,6 +158,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "`--Validate` warns about an object token in a product-level script",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MariaDB: `--Validate` checks the vector indexes of a template with `IndexOnlyTableQuenches`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "A content file with two keys for one column is refused",
       "packageFormat": false
     },
