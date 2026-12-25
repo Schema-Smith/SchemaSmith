@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
-"""The static checks that must pass before any local test sweep starts. They take seconds.
+"""The static checks that must pass before any local test sweep starts. They take about a minute.
 
     python3 scripts/pretest.py [--base origin/main]     the checks, then the marker
     python3 scripts/pretest.py --lint-only [--base REF]  the lint alone; writes no marker
@@ -10,7 +10,10 @@
 3. Demo schemas: every shipped package file against its committed editor schema, as the validate-demo-schemas workflow
    checks them on a pull request (scripts/validate-demo-schemas.mjs; needs Node.js, and installs ajv as that workflow
    does when it is missing). The product validates with .NET, which accepts patterns that editors (ECMA-262) reject.
-4. Additional local checks: when this clone's git config sets schemasmith.pretestExtraChecks, that command runs from
+4. Script tests: the self-test of the GitHub Action, the Docker image, the release gate and install.sh, each when the
+   branch changes a file in its folder, as the workflow of each does on a pull request. install.sh's stand-ins need
+   Linux or macOS and a zsh; elsewhere the check says it was left to CI.
+5. Additional local checks: when this clone's git config sets schemasmith.pretestExtraChecks, that command runs from
    the repository root, and it must pass too. Nothing in the repository sets it.
 
 Every check runs even after one fails, so one run reports everything. On a pass the script writes
@@ -187,6 +190,43 @@ def demo_schemas():
     return (lines[-2:], True) if done.returncode == 0 else (lines, False)
 
 
+# Each script test, the shells it takes, and the paths its workflow watches.
+SCRIPT_TESTS = [
+    ("action/tests/run-tests.sh", [], ("action.yml", "action/")),
+    ("packaging/docker/tests/run-tests.sh", [], ("packaging/docker/",)),
+    ("scripts/release-gate/tests/run-tests.sh", [], ("scripts/release-gate/", "scripts/ci_path_filter.py", ".github/ci-tested-paths.txt")),
+    ("packaging/install/tests/run-tests.sh", ["sh", "bash", "dash", "zsh"], ("packaging/install/",)),
+]
+
+
+def find_bash():
+    if os.name != "nt":
+        return shutil.which("bash")
+    # Git's own: a bare "bash" on Windows can resolve to the WSL launcher, which fails without a Linux distribution.
+    own = os.path.join(git("--exec-path").strip(), "..", "..", "..", "bin", "bash.exe")
+    return os.path.normpath(own) if os.path.exists(own) else shutil.which("bash")
+
+
+def script_tests(base):
+    since = git("merge-base", base, "HEAD").strip() or base
+    changed = git("diff", "--name-only", since).splitlines() + git("ls-files", "--others", "--exclude-standard").splitlines()
+    report, ok = [], True
+    for test, shells, watched in SCRIPT_TESTS:
+        if not any(path.startswith(watched) for path in changed):
+            continue
+        absent = [s for s in shells if os.name == "nt" or not shutil.which(s)]
+        if absent:
+            report.append(f"{test}: LEFT TO CI, it needs Linux or macOS with {', '.join(shells)}.")
+            continue
+        done = subprocess.run([find_bash(), test, *shells], cwd=ROOT, capture_output=True, text=True, encoding="utf-8", errors="replace")
+        if done.returncode == 0:
+            report.append(f"{test}: passed.")
+        else:
+            ok = False
+            report += [f"{test}: FAILED (exit {done.returncode})", *(f"  {line}" for line in (done.stdout + done.stderr).splitlines()[-40:])]
+    return report or ["no script with its own test changed."], ok
+
+
 def extra_checks():
     command = git("config", "--get", "schemasmith.pretestExtraChecks").strip()
     if not command:
@@ -205,7 +245,7 @@ def main(argv):
 
     failed = []
     for label, check in (("lint", lambda: lint(base)), ("copyright", copyright_headers),
-                         ("demo-schemas", demo_schemas), ("extra", extra_checks)):
+                         ("demo-schemas", demo_schemas), ("script-tests", lambda: script_tests(base)), ("extra", extra_checks)):
         lines, ok = check()
         for line in lines:
             print(f"  [{label}] {line}")

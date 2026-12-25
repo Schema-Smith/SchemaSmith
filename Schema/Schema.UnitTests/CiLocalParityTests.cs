@@ -47,6 +47,36 @@ public class CiLocalParityTests
         });
     }
 
+    // A check that runs only on a pull request says nothing to a branch that has none open for weeks. Each workflow names
+    // the local file that runs its check and the text that does it, or why nothing local can.
+    private static readonly System.Collections.Generic.Dictionary<string, (string File, string Runs, string WhyNot)> PullRequestWorkflows = new()
+    {
+        ["action-selftest.yml"] = ("scripts/pretest.py", "\"action/tests/run-tests.sh\"", null),
+        ["ci-doc-contract.yml"] = ("scripts/run-suite-processes.sh", "dotnet test", null),
+        ["ci-docs-only-companion.yml"] = (null, null, "reports the required checks as passed when a change is outside what CI tests; it checks nothing itself"),
+        ["codeql.yml"] = (null, null, "GitHub's own analysis, uploaded to the repository's security page"),
+        ["continuous-integration.yml"] = ("scripts/run-suite-processes.sh", "dotnet test", null),
+        ["copyright-header-check.yml"] = ("scripts/pretest.py", "copyright_headers", null),
+        ["docker-selftest.yml"] = ("scripts/pretest.py", "\"packaging/docker/tests/run-tests.sh\"", null),
+        ["install-script-selftest.yml"] = ("scripts/pretest.py", "\"packaging/install/tests/run-tests.sh\"", null),
+        ["release-scripts-selftest.yml"] = ("scripts/pretest.py", "\"scripts/release-gate/tests/run-tests.sh\"", null),
+        ["validate-demo-schemas.yml"] = ("scripts/pretest.py", "validate-demo-schemas.mjs", null)
+    };
+
+    [Test]
+    public void EveryPullRequestWorkflow_HasALocalStep_OrAReasonForNone()
+    {
+        var workflows = Directory.GetFiles(Path.Join(RepoSources.Root, ".github", "workflows"), "*.yml")
+            .Where(f => Regex.IsMatch(File.ReadAllText(f), @"^\s+pull_request(_target)?:", RegexOptions.Multiline)).Select(Path.GetFileName).ToArray();
+        Assert.That(workflows, Is.EquivalentTo(PullRequestWorkflows.Keys), "add a workflow with the local step that runs its check, or why there is none");
+        Assert.Multiple(() =>
+        {
+            foreach (var (workflow, (file, runs, whyNot)) in PullRequestWorkflows)
+                if (file == null) Assert.That(whyNot, Is.Not.Empty, workflow);
+                else Assert.That(Read(file.Split('/')), Does.Contain(runs), $"{file} no longer runs {workflow}'s check");
+        });
+    }
+
     [TestCase("sqlserver", 4)]
     [TestCase("postgres", 8)]
     [TestCase("mysql", 7)]

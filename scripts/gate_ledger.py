@@ -12,12 +12,13 @@
   map                  every tracked or new file and the gates it feeds, tab-separated
   selects              every filter the gates select tests with, one per line
   check-map            exit 1 when a tracked file is in no group besides 'any' and not in 'none'
-  status [--commit C]  read-only: each gate as match or stale for the working tree (or commit C's tree), and the
-                       pre-test marker; a pass measured elsewhere on C is recorded with record --commit C GATE
+  status [--commit C]  read-only: each gate as match or stale for the working tree (or commit C's tree), when and on
+                       which commit it last passed ('+' when the tree held uncommitted changes), and the pre-test marker; a pass measured elsewhere on C is recorded with record --commit C GATE
 
 A gate's inputs are the groups and scripts scripts/gate-inputs.json names for it. The ledger and the marker live in the git
 directory, so they never travel with the branch.
 """
+import datetime
 import hashlib
 import json
 import os
@@ -184,6 +185,17 @@ def gate_status(tree, ledger, marker):
     return rows
 
 
+def recorded(tree, commit, now):
+    """What a ledger line says after the input hash: the tree, the commit ('+' when the tree is not that commit's), the time."""
+    head = git("rev-parse", commit).strip()
+    return [tree, head[:12] + ("" if git("rev-parse", f"{head}^{{tree}}").strip() == tree else "+"), now.strftime("%Y-%m-%dT%H:%M")]
+
+
+def last_pass(ledger, gate):
+    """When and where GATE last passed; '' for a line written before that was recorded."""
+    return f"last passed {ledger[gate][3].replace('T', ' ')} on {ledger[gate][2]}" if len(ledger.get(gate, [])) > 3 else ""
+
+
 def read_marker():
     return open(MARKER, encoding="ascii").read().split()[0] if os.path.exists(MARKER) else None
 
@@ -200,8 +212,9 @@ def main(argv):
         args = argv[2:]
         gates = args[:args.index("--commit")] + args[args.index("--commit") + 2:] if "--commit" in args else args
         ledger = read_ledger()
+        where = recorded(tree, args[args.index("--commit") + 1] if "--commit" in args else "HEAD", datetime.datetime.now())
         for gate in gates:
-            ledger[gate] = [input_hash(gate, tree), tree]
+            ledger[gate] = [input_hash(gate, tree), *where]
         with open(LEDGER, "w", encoding="ascii") as f:
             for gate, values in sorted(ledger.items()):
                 f.write(f"{gate} {' '.join(values)}\n")
@@ -286,8 +299,9 @@ def main(argv):
     if command == "status":
         tree = tree_of(argv[2:])
         print(f"Tree {tree[:12]}" + (f" (commit {argv[argv.index('--commit') + 1]})" if "--commit" in argv else " (working tree)"))
-        for name, state, run in gate_status(tree, read_ledger(), read_marker()):
-            print(f"  {name:16} {state}" + (f"   {run}" if state == "stale" else ""))
+        ledger = read_ledger()
+        for name, state, run in gate_status(tree, ledger, read_marker()):
+            print("   ".join(part for part in (f"  {name:16} {state}", last_pass(ledger, name), run if state == "stale" else "") if part))
         return 0
     if command == "selftest-why":
         # From the empty tree to HEAD, so the answer does not depend on what this clone has recorded.
@@ -309,6 +323,14 @@ def main(argv):
         wrong = [f"{name}: {got.get(name)}, expected {state}" for name, state in want.items() if got.get(name) != state]
         if {name: state for name, state, _ in gate_status(tree, {}, "f" * 40)}["pre-test"] != "stale":
             wrong.append("pre-test: a marker for another tree reads as match")
+        now = datetime.datetime(2026, 1, 2, 3, 4)
+        head = git("rev-parse", "HEAD").strip()[:12]
+        for passed_tree, said in ((tree, f"last passed 2026-01-02 03:04 on {head}"), ("0" * 40, f"last passed 2026-01-02 03:04 on {head}+")):
+            line = last_pass({"unit": ["0" * 64, *recorded(passed_tree, "HEAD", now)]}, "unit")
+            if line != said:
+                wrong.append(f"last pass: {line!r}, expected {said!r}")
+        if last_pass(ledger, gates[0]) or last_pass({}, gates[0]):
+            wrong.append("a line without a time, or no line, names a last pass")
         if set(got) != set(want):
             wrong.append(f"rows {sorted(got)}, expected {sorted(want)}")
         print("\n".join(wrong) or "selftest-status passed", file=sys.stderr if wrong else sys.stdout)
