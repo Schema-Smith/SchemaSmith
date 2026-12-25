@@ -1012,6 +1012,59 @@ BEGIN TRY
     RAISERROR('Always Encrypted: in-place encryption change on %s.%s.[%s] cannot be performed on a standard (non-enclave) server. Use Before/After migration scripts to rebuild the table with the target encryption settings and copy data client-side over a Column Encryption Setting=Enabled connection.', 16, 1, @v_AeSchema, @v_AeTable, @v_AeColumn)
   END
 
+  -- Before the refusal below, which is not for a table that is rebuilt.
+  IF OBJECT_ID('tempdb..#RebuildElection') IS NOT NULL DROP TABLE #RebuildElection
+  SELECT p.[Schema], p.[TableName]
+    INTO #RebuildElection
+    FROM (SELECT t.[Schema], [TableName] = t.[Name],
+                 -- The winning policy, taken WHOLE from one level.
+                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER'))) COLLATE Latin1_General_BIN2),
+                 [Threshold] = CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyThreshold] ELSE @RebuildPolicyThreshold END,
+                 -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR arm on
+                 -- the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD", "Threshold": 3,
+                 -- "OnOrderMismatch": true } therefore reads "rebuild once three modifications pile up OR
+                 -- once the column order has drifted", and pairing it with the NEVER default asks for a
+                 -- rebuild on order drift and nothing else -- the case the trigger mainly exists for.
+                 [OnOrderMismatch] = CONVERT(BIT, ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyOnOrderMismatch] ELSE @RebuildPolicyOnOrderMismatch END, 0)),
+                 [OrderMismatch] = CONVERT(BIT, CASE WHEN EXISTS (SELECT 1 FROM #RebuildOrderMismatch m WITH (NOLOCK)
+                                                                    WHERE m.[Schema] = t.[Schema] AND m.[TableName] = t.[Name])
+                                                     THEN 1 ELSE 0 END),
+                 -- THE THRESHOLD COUNT: column-MODIFICATION passes only, which is what a rebuild actually
+                 -- eliminates -- each #ColumnChanges row that is not a pure drop becomes its own ALTER.
+                 -- DropOnly rows and option-only rows are excluded (a column drop or an option toggle is
+                 -- metadata-only here, so a rebuild saves nothing by absorbing it); column ADDs never reach
+                 -- #ColumnChanges at all, having already
+                 -- been applied by MissingTableAndColumnQuench before this procedure starts; index /
+                 -- constraint / statistics churn is excluded for the same reason. Counting work a rebuild
+                 -- does not save would fire rebuilds that cost data movement and buy nothing.
+                 [ModificationPasses] = (SELECT COUNT(*) FROM #ColumnChanges cc WITH (NOLOCK)
+                                           WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.DropOnly = 0
+                                             AND cc.[DefinitionChanged] = 1),  -- an option toggle is metadata a rebuild does not save (#509)
+                 [AnyColumnChange] = CONVERT(BIT, CASE WHEN EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                                                                      WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name])
+                                                       THEN 1 ELSE 0 END)
+            FROM #Tables t WITH (NOLOCK)
+            WHERE t.NewTable = 0
+              AND OBJECT_ID(t.[Schema] + '.' + t.[Name], 'U') IS NOT NULL
+              -- A rebuild is a by-absence destroyer: the old table goes whole and only the DECLARED
+              -- definition comes back, so anything this run deliberately declined to drop by absence would
+              -- go anyway. #SuppressedColumnDrops is the data-losing case (a column retained by PreventDrop
+              -- or by the per-table DropColumnsRemovedFromProduct opt-out), and @CaptureWouldDrop is set
+              -- exactly when the environment is in protected mode (ProductQuench sets
+              -- CaptureWouldDrop = _protectedMode), which promises to destroy nothing by absence at all.
+              -- Either one outranks the policy: declining to rebuild costs an in-place ALTER, rebuilding
+              -- anyway costs the user the data that protection existed to keep.
+              AND @CaptureWouldDrop = 0
+              AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
+                                WHERE s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name])) p
+    WHERE (p.[Mode] = 'ALWAYS' AND p.[AnyColumnChange] = 1)
+       OR (p.[Mode] = 'THRESHOLD' AND p.[Threshold] IS NOT NULL AND p.[ModificationPasses] >= p.[Threshold])
+       -- Deliberately NOT conjoined with any Mode or with [AnyColumnChange]: drifted column order is a
+       -- standing reason to rebuild on its own, and on a table whose columns are merely in the wrong order
+       -- there is no column CHANGE to detect -- requiring one would make the trigger unreachable in exactly
+       -- the case it was added for.
+       OR (p.[OnOrderMismatch] = 1 AND p.[OrderMismatch] = 1)
+
   -- A replaced column is dropped and added again, and SQL Server adds a NOT NULL column without a default only to an empty
   -- table (4901), an identity or rowversion column apart. Refused here, in a preview too, while the column is still there.
   DECLARE @v_CannotAddBack NVARCHAR(MAX) = STUFF((
@@ -1025,6 +1078,8 @@ BEGIN TRY
        AND UPPER(LTRIM(op.[TypeOnly]) COLLATE Latin1_General_BIN2) NOT LIKE 'TIMESTAMP%'
        AND UPPER(LTRIM(op.[TypeOnly]) COLLATE Latin1_General_BIN2) NOT LIKE 'ROWVERSION%'
        AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND p.index_id < 2 AND p.[rows] > 0)
+       -- A rebuild copies the values into a new table, so the column is never added.
+       AND NOT EXISTS (SELECT 1 FROM #RebuildElection r WITH (NOLOCK) WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName])
      ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @v_CannotAddBack IS NOT NULL
   BEGIN
@@ -1644,57 +1699,6 @@ BEGIN TRY
   DECLARE @v_PolicyUnit BIT = 0
 
   RAISERROR('Elect tables for rebuild', 10, 100) WITH NOWAIT
-  IF OBJECT_ID('tempdb..#RebuildElection') IS NOT NULL DROP TABLE #RebuildElection
-  SELECT p.[Schema], p.[TableName]
-    INTO #RebuildElection
-    FROM (SELECT t.[Schema], [TableName] = t.[Name],
-                 -- The winning policy, taken WHOLE from one level.
-                 [Mode] = UPPER(LTRIM(RTRIM(ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyMode] ELSE @RebuildPolicyMode END, 'NEVER'))) COLLATE Latin1_General_BIN2),
-                 [Threshold] = CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyThreshold] ELSE @RebuildPolicyThreshold END,
-                 -- OnOrderMismatch COMPOSES with Mode rather than replacing it -- it is one more OR arm on
-                 -- the WHERE below, not a fourth Mode value. { "Mode": "THRESHOLD", "Threshold": 3,
-                 -- "OnOrderMismatch": true } therefore reads "rebuild once three modifications pile up OR
-                 -- once the column order has drifted", and pairing it with the NEVER default asks for a
-                 -- rebuild on order drift and nothing else -- the case the trigger mainly exists for.
-                 [OnOrderMismatch] = CONVERT(BIT, ISNULL(CASE WHEN ISNULL(t.[RebuildPolicySpecified], 0) = 1 THEN t.[RebuildPolicyOnOrderMismatch] ELSE @RebuildPolicyOnOrderMismatch END, 0)),
-                 [OrderMismatch] = CONVERT(BIT, CASE WHEN EXISTS (SELECT 1 FROM #RebuildOrderMismatch m WITH (NOLOCK)
-                                                                    WHERE m.[Schema] = t.[Schema] AND m.[TableName] = t.[Name])
-                                                     THEN 1 ELSE 0 END),
-                 -- THE THRESHOLD COUNT: column-MODIFICATION passes only, which is what a rebuild actually
-                 -- eliminates -- each #ColumnChanges row that is not a pure drop becomes its own ALTER.
-                 -- DropOnly rows and option-only rows are excluded (a column drop or an option toggle is
-                 -- metadata-only here, so a rebuild saves nothing by absorbing it); column ADDs never reach
-                 -- #ColumnChanges at all, having already
-                 -- been applied by MissingTableAndColumnQuench before this procedure starts; index /
-                 -- constraint / statistics churn is excluded for the same reason. Counting work a rebuild
-                 -- does not save would fire rebuilds that cost data movement and buy nothing.
-                 [ModificationPasses] = (SELECT COUNT(*) FROM #ColumnChanges cc WITH (NOLOCK)
-                                           WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.DropOnly = 0
-                                             AND cc.[DefinitionChanged] = 1),  -- an option toggle is metadata a rebuild does not save (#509)
-                 [AnyColumnChange] = CONVERT(BIT, CASE WHEN EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
-                                                                      WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name])
-                                                       THEN 1 ELSE 0 END)
-            FROM #Tables t WITH (NOLOCK)
-            WHERE t.NewTable = 0
-              AND OBJECT_ID(t.[Schema] + '.' + t.[Name], 'U') IS NOT NULL
-              -- A rebuild is a by-absence destroyer: the old table goes whole and only the DECLARED
-              -- definition comes back, so anything this run deliberately declined to drop by absence would
-              -- go anyway. #SuppressedColumnDrops is the data-losing case (a column retained by PreventDrop
-              -- or by the per-table DropColumnsRemovedFromProduct opt-out), and @CaptureWouldDrop is set
-              -- exactly when the environment is in protected mode (ProductQuench sets
-              -- CaptureWouldDrop = _protectedMode), which promises to destroy nothing by absence at all.
-              -- Either one outranks the policy: declining to rebuild costs an in-place ALTER, rebuilding
-              -- anyway costs the user the data that protection existed to keep.
-              AND @CaptureWouldDrop = 0
-              AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
-                                WHERE s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name])) p
-    WHERE (p.[Mode] = 'ALWAYS' AND p.[AnyColumnChange] = 1)
-       OR (p.[Mode] = 'THRESHOLD' AND p.[Threshold] IS NOT NULL AND p.[ModificationPasses] >= p.[Threshold])
-       -- Deliberately NOT conjoined with any Mode or with [AnyColumnChange]: drifted column order is a
-       -- standing reason to rebuild on its own, and on a table whose columns are merely in the wrong order
-       -- there is no column CHANGE to detect -- requiring one would make the trigger unreachable in exactly
-       -- the case it was added for.
-       OR (p.[OnOrderMismatch] = 1 AND p.[OrderMismatch] = 1)
 
   -- The destructive-change gate (H3) runs before the rebuilds: a rebuild copies only the declared columns, so a column
   -- the package stopped declaring, or a narrowed one, is lost there just as an in-place drop would lose it.
@@ -3275,6 +3279,9 @@ BEGIN TRY
     SET NewColumn = 1
     FROM #Columns c
     WHERE EXISTS (SELECT * FROM #ColumnChanges cc WITH (NOLOCK) WHERE cc.[Schema] = c.[Schema] AND cc.[TableName] = c.[TableName] and cc.ColumnName = c.ColumnName AND cc.MustDropAndRecreate = 1 AND cc.MustSwapColumn = 0)
+       -- Dropped by an attempt that then lost a deadlock or a lock wait: the retry finds no column to compare.
+       OR EXISTS (SELECT 1 FROM #DroppedComputedColumns d WITH (NOLOCK) WHERE d.[Schema] = c.[Schema] AND d.[TableName] = c.[TableName] AND d.[ColumnName] = c.[ColumnName]
+                     AND COLUMNPROPERTY(OBJECT_ID(d.[Schema] + '.' + d.[TableName]), SchemaSmith.fn_StripBracketWrapping(d.[ColumnName]), 'ColumnId') IS NULL)
   
   EXEC SchemaSmith.StampTableOwnership @ProductName = @ProductName, @WhatIf = @WhatIf
 

@@ -149,9 +149,10 @@ public static class MergeScriptHelper
         {
             var arr = JsonText.ParseArray(tableData);
             if (arr.Count == 0) return null;
-            return arr
+            var names = arr
                 .SelectMany(t => ((JObject)t).Properties().Select(p => p.Name))
                 .ToHashSet(StringComparer.Ordinal);
+            return names.Count == 0 ? null : names;
         }
         catch
         {

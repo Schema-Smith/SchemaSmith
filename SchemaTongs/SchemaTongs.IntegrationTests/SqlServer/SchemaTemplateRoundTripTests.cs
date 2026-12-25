@@ -350,6 +350,8 @@ EXEC('CREATE TABLE [{from}].[Knows] ([Since] INT NULL, CONSTRAINT [EC_Knows] CON
                 templateJson["SchemaIdentificationScript"] = $"SELECT '{to}'";
                 File.WriteAllText(templateJsonPath, templateJson.ToString());
 
+                // SQL Server enables one policy per table, and both tenants' cover the shared one.
+                Exec($"ALTER SECURITY POLICY [{from}].[OrdersPolicy] WITH (STATE = OFF)");
                 config["SchemaPackagePath"] = productPath;
                 Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints("TenantRefProduct");
                 progressLog.ClearReceivedCalls();

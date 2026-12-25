@@ -128,14 +128,14 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    // PostgreSQL keeps every name apart by case; the other engines find a column in any case.
+    // PostgreSQL keeps every name apart by case. SQL Server's database decides, and the suite's is case-sensitive.
     [Test]
     public void UnderFail_AColumnAcceptedInAnotherCase_IsAcceptedWhereTheTargetIgnoresCase()
     {
         WritePackage("");
         WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a"));
         WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
-        var exact = Platform == Schema.Domain.Platform.PostgreSQL;
+        var exact = Platform.GetBasePlatform() != Schema.Domain.Platform.MySQL;
         var result = Deploy(expectSuccess: !exact, settings: Policy("fail", $"{Qualified(Kept)}.B"));
 
         Assert.Multiple(() =>

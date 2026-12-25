@@ -6,6 +6,7 @@ using System.Linq;
 using Microsoft.Data.SqlClient;
 using NUnit.Framework;
 using Schema.Domain;
+using Schema.Utility;
 using SchemaQuench.IntegrationTests.Shared;
 
 namespace SchemaQuench.IntegrationTests.SqlServer;
@@ -198,11 +199,12 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
             Assert.That(refused.Audit.Where(r => r.Action == "dropped" && r.ObjectName.Contains("[v]")), Is.Empty, "the summary does not say it was dropped");
         });
 
-        Declare("[id]*(3)");
+        Declare("[id]*(3)", index: ", { \"Name\": \"[IX_cpb_v]\", \"IndexColumns\": \"[v]\" }");
         var corrected = Deploy();
         Assert.Multiple(() =>
         {
             Assert.That(Values(), Is.EqualTo("21,24"), "the corrected expression deploys");
+            Assert.That(Count($"SELECT COUNT(*) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.{Table}') AND [name] = 'IX_cpb_v'"), Is.EqualTo(1), "with the index on it");
             Assert.That(corrected.Audit.Count(r => r.Action == "dropped" && r.ObjectType == "column" && r.ObjectName.Contains("[v]")), Is.EqualTo(1), "and the summary lists the column that went");
         });
         Assert.That(Deploy().Audit.Where(r => r.ObjectName.Contains("[v]")), Is.Empty, "a further deploy changes nothing");
@@ -288,6 +290,66 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
             Assert.That(refused.Failure, Is.Not.Null);
             Assert.That(V(), Is.EqualTo("501"));
         });
+    }
+
+    // The first attempt dropped the column and then lost a lock wait; the second finds nothing to compare the declaration with.
+    [Test]
+    public void AStepRunAgainAfterItsDrop_StillAddsTheColumn()
+    {
+        DeployedWithARow();
+        using var connection = OnTheTarget();
+        Run(connection, ForgeKindler.SqlServerDroppedComputedColumnsTable);
+        var (createTables, fillTables) = ForgeKindler.GetParseTableJsonPhases(Platform.SqlServer);
+        Run(connection, createTables);
+        Run(connection, "DECLARE @v_SQL NVARCHAR(MAX) = ''\nSET NOCOUNT ON\n" + fillTables, ("@TableDefinitions", $"[{Json("[id]*(3)")}]"), ("@UpdateFillFactor", false));
+        Run(connection, "EXEC SchemaSmith.MissingTableAndColumnQuench @WhatIf = 0");
+
+        Run(connection, $"INSERT #DroppedComputedColumns ([Schema], [TableName], [ColumnName], [Definition]) VALUES ('[dbo]', '[{Table}]', '[v]', 'AS ([id]*(2))'); ALTER TABLE dbo.{Table} DROP COLUMN v");
+        Run(connection, $"EXEC SchemaSmith.ModifiedTableQuench @ProductName = '{ProductName}', @WhatIf = 0");
+        Run(connection, $"EXEC SchemaSmith.MissingIndexesAndConstraintsQuench '{ProductName}', 0");
+
+        Assert.That(V(), Is.EqualTo("21"));
+    }
+
+    // What failed the deploy may be another session's lock, and that session may still hold the table.
+    [Test]
+    public void PuttingAColumnBack_WaitsForASessionThatHoldsTheTable()
+    {
+        DeployedWithARow();
+        using var connection = OnTheTarget();
+        Run(connection, ForgeKindler.SqlServerDroppedComputedColumnsTable);
+        Run(connection, $"INSERT #DroppedComputedColumns ([Schema], [TableName], [ColumnName], [Definition]) VALUES ('[dbo]', '[{Table}]', '[v]', 'AS ([id]*(2))'); ALTER TABLE dbo.{Table} DROP COLUMN v");
+        using var holder = OnTheTarget();
+        using var held = holder.BeginTransaction();
+        using (var hold = holder.CreateCommand())
+        {
+            hold.Transaction = held;
+            hold.CommandText = $"SELECT COUNT(*) FROM dbo.{Table} WITH (TABLOCKX, HOLDLOCK)";
+            hold.ExecuteScalar();
+        }
+
+        var putBack = System.Threading.Tasks.Task.Run(() => Run(connection, "SET LOCK_TIMEOUT 200; EXEC SchemaSmith.PutBackComputedColumns"));
+        Assert.That(putBack.Wait(1500), Is.False, "setup: the table is held, past the first lock timeout");
+        held.Rollback();
+        putBack.GetAwaiter().GetResult();
+
+        Assert.That(V(), Is.EqualTo("14"));
+    }
+
+    private SqlConnection OnTheTarget()
+    {
+        var connection = new SqlConnection(TestConnection(MainDb));
+        connection.Open();
+        return connection;
+    }
+
+    private static void Run(SqlConnection connection, string sql, params (string Name, object Value)[] parameters)
+    {
+        using var command = connection.CreateCommand();
+        command.CommandTimeout = 300;
+        command.CommandText = sql;
+        foreach (var (name, value) in parameters) command.Parameters.AddWithValue(name, value);
+        TransientRetry.Run(() => command.ExecuteNonQuery());
     }
 
     // The procedure is documented for direct use, with no SchemaQuench around it to act on the failure.

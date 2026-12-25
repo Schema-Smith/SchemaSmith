@@ -186,6 +186,27 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    [Test]
+    public void UnderWarn_AChangeToAnAliasTypeThatHoldsEveryValue_IsNotWarnedOf()
+    {
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias; EXEC('CREATE TYPE dbo.dc_Alias FROM VARCHAR(10)')");
+        try
+        {
+            DeployTyped("VARCHAR(10)", "'abc'");
+            WriteFile("Tables", $"dbo.{Typed}.json", TypedJson("[dbo].[dc_Alias]"));
+            var result = Deploy(settings: Policy("warn"));
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar($"SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v'")?.ToString(), Is.EqualTo("dc_Alias"));
+                Assert.That(result.Log, Has.None.Contains("Destructive change"));
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}; DROP TYPE IF EXISTS dbo.dc_Alias");
+        }
+    }
+
     [TestCase("DECIMAL(18,4)", "1.2345", "DECIMAL(18,2)")]
     [TestCase("NVARCHAR(20)", "N'\u03A9mega'", "VARCHAR(20)")]
     public void UnderFail_AChangeToAnAliasTypeThatLosesValuesIsRefused_AndNamesTheAlias(string from, string value, string aliasOf)
@@ -320,6 +341,28 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    // A rebuild copies the computed values into the new table, so nothing is dropped and added.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AComputedColumnMadeNotNullWithoutADefault_OnATableThatIsRebuilt_KeepsItsValues(bool whatIf)
+    {
+        DeployComputedV();
+        try
+        {
+            WriteFile("Tables", $"dbo.{Typed}.json", PlainNotNullV().Replace("\"Columns\"", "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" }, \"Columns\""));
+            Deploy(whatIf: whatIf);
+            Assert.Multiple(() =>
+            {
+                Assert.That(ValueOfV(), Is.EqualTo("2"));
+                Assert.That(Count($"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v' AND is_computed = 0"), Is.EqualTo(whatIf ? 0 : 1));
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        }
+    }
+
     // The add fails on the row the server converts the default for, which nothing above it can foresee.
     [Test]
     public void AReplacedColumnWhoseAddFails_IsPutBack()
@@ -371,12 +414,13 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         try
         {
             WritePackage("");
-            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[id]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }, { "Name": "[v]", "DataType": "INT", "Nullable": false }"""));
+            // k stays: SQL Server drops no table's last column.
+            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[id]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }, { "Name": "[v]", "DataType": "INT", "Nullable": false }, { "Name": "[k]", "DataType": "INT", "Nullable": true }"""));
             Deploy();
             Exec($"INSERT dbo.{Typed} (v) VALUES (9)");
-            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[v]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }"""));
+            WriteFile("Tables", $"dbo.{Typed}.json", Json("""{ "Name": "[v]", "DataType": "INT IDENTITY(1, 1)", "Nullable": false }, { "Name": "[k]", "DataType": "INT", "Nullable": true }"""));
             Deploy();
-            Assert.That(Scalar($"SELECT name + '|' + CONVERT(CHAR(1), is_identity) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}')")?.ToString(), Is.EqualTo("v|1"));
+            Assert.That(Scalar($"SELECT name + '|' + CONVERT(CHAR(1), is_identity) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] <> 'k'")?.ToString(), Is.EqualTo("v|1"));
         }
         finally
         {

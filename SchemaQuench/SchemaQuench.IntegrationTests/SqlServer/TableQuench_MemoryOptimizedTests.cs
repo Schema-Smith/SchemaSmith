@@ -879,6 +879,7 @@ SELECT STRING_AGG(CAST(CONCAT(i.[name] COLLATE DATABASE_DEFAULT, ' ', i.[type_de
                 Assert.That(Convert.ToInt32(Read(columns)), Is.EqualTo(before), "the trial column is gone again, and no other");
             });
             Assert.That(Read($"SELECT [Val] FROM dbo.[{mo}]"), Is.EqualTo("kept"));
+            Assert.That(Read($"SELECT COUNT(*) FROM sys.default_constraints WHERE parent_object_id = OBJECT_ID('dbo.{mo}')"), Is.EqualTo(1), "and its default");
 
             RunTableQuenchProc(cmd, Computed("[Id]*(2)"), productName: $"Rep_{uid}");
             Assert.That(Convert.ToInt32(Read($"SELECT [Val] FROM dbo.[{mo}]")), Is.EqualTo(2), "the corrected expression deploys");

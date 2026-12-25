@@ -602,6 +602,23 @@ public class MergeScriptHelperTests
         Assert.That(refusal.Message.Contains("code page"), Is.EqualTo(platform == Platform.SqlServer));
     }
 
+    // FOR JSON leaves out a column that is NULL, so a row of NULLs is an object without a key. It is a row all the same.
+    [TestCase(Platform.SqlServer, "[{}]", "Json")]
+    [TestCase(Platform.SqlServer, "<rows><row></row></rows>", "Xml")]
+    [TestCase(Platform.PostgreSQL, "[{}]", "Json")]
+    [TestCase(Platform.PostgreSQL, "<rows><row></row></rows>", "Xml")]
+    public void BuildMergeScript_ContentWhoseRowsHoldNoKey_DeliversEveryColumn(Platform platform, string content, string encoding)
+    {
+        var cmd = platform == Platform.SqlServer
+            ? CreateSqlServerShapeCommand([new("Id", "int"), new("Name", "nvarchar", 100)])
+            : CreatePostgreSqlShapeCommand([new("Id", "int4", "integer"), new("Name", "text", "text")]);
+
+        var script = MergeScriptHelper.BuildMergeScript(platform, cmd, "s", "TestTable", content, "Id",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, contentEncoding: encoding);
+
+        Assert.That(script, Does.Contain("Name"));
+    }
+
     [TestCase(Platform.SqlServer)]
     [TestCase(Platform.PostgreSQL)]
     public void BuildMergeScript_ATableTheServerDoesNotFind_IsRefused_NamingIt(Platform platform)

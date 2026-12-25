@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -89,6 +90,23 @@ public class TurkishCaseInsensitiveDeployTests(IngestEncoding encoding) : Object
             Assert.That(Scalar("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tk_types') AND TYPE_NAME(system_type_id) IN ('int', 'bigint', 'datetime', 'bit')"),
                 Is.EqualTo(4), "the four columns hold the types declared");
         });
+    }
+
+    // The suite's own database is case-sensitive, where the shared test of this refuses.
+    [Test]
+    public void ADroppedColumnAcceptedInAnotherCase_IsAccepted()
+    {
+        Exec("DROP TABLE IF EXISTS [dbo].[tk_accept]");
+        WritePackage("");
+        static string Json(string more) => $$"""{ "Schema": "[dbo]", "Name": "[tk_accept]", "Columns": [ { "Name": "[a]", "DataType": "INT", "Nullable": true }{{more}} ] }""";
+        WriteFile("Tables", "dbo.tk_accept.json", Json(""", { "Name": "[b]", "DataType": "INT", "Nullable": true }"""));
+        Deploy();
+        Exec("INSERT [dbo].[tk_accept] (a, b) VALUES (1, 7)");
+
+        WriteFile("Tables", "dbo.tk_accept.json", Json(""));
+        Deploy(settings: new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = "fail", ["Target:AcceptDestructive"] = "dbo.TK_ACCEPT.B" });
+
+        Assert.That(Scalar("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tk_accept') AND name = 'b'"), Is.EqualTo(0));
     }
 
     // The key column exists as KİMLİK and the package says kimlik: one column in this database, so the key and its index

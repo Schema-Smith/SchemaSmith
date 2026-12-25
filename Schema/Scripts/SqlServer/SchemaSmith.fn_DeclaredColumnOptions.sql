@@ -12,9 +12,12 @@ AS
   SELECT [IsIdentity] = CAST(SIGN(p.[IdentityAt]) AS BIT),
          [IsRowGuidCol] = CAST(SIGN(p.[RowGuidAt]) AS BIT),
          [IsNotForReplication] = CAST(SIGN(p.[ReplicationAt]) AS BIT),
-         -- Each position is that of the character before the word, the type's last one or a space.
-         [TypeOnly] = LEFT(d.[Declared], ISNULL(n.[AfterName] - 1 + (SELECT MIN(v.[At]) FROM (VALUES (NULLIF(p.[IdentityAt], 0)), (NULLIF(p.[RowGuidAt], 0)), (NULLIF(p.[ReplicationAt], 0))) v([At])),
-                                                LEN(d.[Declared])))
+         -- Each position is that of the character before the word, the type's last one or white space. A tab or a line break
+         -- there is not part of the type, and RTRIM takes only spaces.
+         [TypeOnly] = LEFT(d.[Declared], n.[AfterName] - 1)
+                      + RTRIM(REPLACE(REPLACE(REPLACE(SUBSTRING(d.[Declared], n.[AfterName],
+                              ISNULL((SELECT MIN(v.[At]) FROM (VALUES (NULLIF(p.[IdentityAt], 0)), (NULLIF(p.[RowGuidAt], 0)), (NULLIF(p.[ReplicationAt], 0))) v([At])), LEN(d.[Declared]))),
+                              CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))
     FROM (SELECT [Declared] = RTRIM(@DataType)) d
     CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', d.[Declared]) = 0 THEN 1 ELSE LEN(d.[Declared]) - CHARINDEX(']', REVERSE(d.[Declared])) + 1 END) n
     -- One character for one, so a position here is a position in the declaration.

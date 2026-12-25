@@ -159,6 +159,33 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u=5 n=9"));
     }
 
+    // Read as no value, the key sent every row to NULL, and the delete then took the rows the table had, #923.
+    [Test]
+    public void AKeySpelledInAnotherCaseThanItsColumn_IsThatColumn()
+    {
+        DeployWithOneRow();
+        WriteTables("Insert/Update/Delete", "[ { \"ID\": 1, \"U\": 5, \"N\": 9 }, { \"ID\": 2, \"U\": 6, \"N\": 2 } ]");
+
+        Deploy(deliverData: true);
+
+        Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u=5 n=9"));
+    }
+
+    [Test]
+    public void ARowWithTwoSpellingsOfOneColumn_IsRefusedWithTheRowsKept()
+    {
+        DeployWithOneRow();
+        WriteTables("Insert/Update/Delete", "[ { \"id\": 1, \"u\": 5, \"U\": 6, \"n\": 9 } ]");
+
+        var refused = Deploy(expectSuccess: false, deliverData: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(string.Join("\n", refused.Log), Does.Contain("more than one key for column 'u'"));
+            Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+        });
+    }
+
     // What the engine rounds or trims in a plain INSERT is still stored, and a second delivery finds nothing to change.
     [Test]
     public void AValueThatIsRoundedOrTrimmedOnInsert_IsStoredAsAnInsertStoresIt()

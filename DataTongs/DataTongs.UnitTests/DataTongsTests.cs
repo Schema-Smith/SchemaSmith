@@ -953,6 +953,67 @@ public class DataTongsTests
         }
     }
 
+    // SQL Server names a result column as the query spells it, and delivery compares names exactly on a case-sensitive database.
+    [Test]
+    public void ASelectColumnsSpelledInAnotherCase_WritesTheColumnsOwnSpelling()
+    {
+        var connectionFactory = Substitute.For<IDbConnectionFactory>();
+        var connection = Substitute.For<IDbConnection>();
+        var command = Substitute.For<IDbCommand>();
+        var fileWrapper = Substitute.For<IFile>();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["Source:Server"] = "localhost",
+            ["Source:Database"] = "testdb",
+            ["Source:User"] = "user",
+            ["Source:Password"] = "pass",
+            ["ShouldCast:OutputContentFiles"] = "true",
+            ["ShouldCast:OutputScripts"] = "false",
+            ["ContentPath"] = "./contents",
+            ["Tables:0:Name"] = "dbo.Users",
+            ["Tables:0:KeyColumns"] = "[Id]",
+            ["Tables:0:SelectColumns"] = "[ID], [NAME]"
+        }).Build();
+        connectionFactory.GetDbConnection(Arg.Any<string>()).Returns(connection);
+        connection.CreateCommand().Returns(command);
+        command.ExecuteReader().Returns(_ =>
+        {
+            var columns = new System.Data.DataTable();
+            columns.Columns.Add("COLUMN_NAME");
+            if (command.CommandText.StartsWith("SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS", StringComparison.Ordinal))
+                foreach (var name in new[] { "Id", "Name" }) columns.Rows.Add(name);
+            return columns.CreateDataReader();
+        });
+        command.ExecuteScalar().Returns(_ => command.CommandText switch
+        {
+            { } text when text.Contains("CONVERT(varchar(50), SERVERPROPERTY") => "16.0.1000.6",
+            { } text when text.Contains("FROM sys.databases WHERE name = N'") => 160,
+            { } text when text.Contains("FOR JSON") => "[{\"ID\":1,\"NAME\":\"Test\"}]",
+            _ => (object)true
+        });
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register(connectionFactory);
+            FactoryContainer.Register(Substitute.For<IDirectory>());
+            FactoryContainer.Register(fileWrapper);
+            LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+            try
+            {
+                new global::DataTongs.DataTongs(Platform.SqlServer).CastData();
+
+                fileWrapper.Received().WriteAllText(Arg.Is<string>(p => p.EndsWith("dbo.Users.tabledata")),
+                    Arg.Is<string>(text => text.Contains("\"Id\"") && text.Contains("\"Name\"") && !text.Contains("NAME")));
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
     #endregion
 
     #region Platform Logging Tests
