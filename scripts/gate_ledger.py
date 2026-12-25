@@ -3,7 +3,8 @@
 """The local gate ledger behind the pre-push hook.
 
   tree                 the working tree's content hash (tracked and new files, ignored ones left out)
-  require-pretest [--commit C]   exit 1 unless the pre-test marker names the working tree (or commit C's tree)
+  require-pretest [--commit C]   exit 1 unless the pre-test marker names the working tree (or commit C's tree). A sweep's own
+                       record under docs/development may have changed since; a push still needs the marker of its tree
   record [--commit C] GATE...    record that GATE passed on its inputs in the working tree (or in commit C)
   check-push BASE [C] [--target REF]   exit 1 unless every gate the changes from BASE to C (HEAD) reach passed on C's
                        inputs; for a REF other than main with no open pull request (a backup push), the pre-test checks only
@@ -36,6 +37,7 @@ ROOT = subprocess.run(["git", "rev-parse", "--show-toplevel"], capture_output=Tr
 GIT_DIR = subprocess.run(["git", "rev-parse", "--absolute-git-dir"], capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()
 MAP = json.load(open(os.path.join(ROOT, "scripts", "gate-inputs.json"), encoding="utf-8"))
 LEDGER = os.path.join(GIT_DIR, "schemasmith-gates")
+RECORD = re.compile(r"docs/development/[a-z-]+-results\.md\Z")
 BANDS = os.path.join(GIT_DIR, "schemasmith-gate-bands")
 MARKER = os.path.join(GIT_DIR, "schemasmith-pretest-ok")
 
@@ -149,8 +151,17 @@ def why(gate, tree, ledger):
     return f"{gate} is stale. Changed since it last passed:", paths
 
 
-def require_pretest(tree):
-    if read_marker() == tree:
+def only_records_changed(before, after):
+    """Whether two trees differ in nothing but what the sweeps append to their own records."""
+    if not before or subprocess.run(["git", "cat-file", "-e", before], cwd=ROOT, capture_output=True).returncode != 0:
+        return False
+    changed = [p for p in git("diff-tree", "-r", "-z", "--no-renames", "--name-only", before, after).split("\0") if p]
+    return all(RECORD.match(p) for p in changed)
+
+
+def require_pretest(tree, records_may_differ=False):
+    marker = read_marker()
+    if marker == tree or (records_may_differ and only_records_changed(marker, tree)):
         return True
     print("The pre-test checks have not passed on this tree. Run python3 scripts/pretest.py, fix what it reports, and start"
           " again: a test run on a tree they have not passed does not count toward a push.", file=sys.stderr)
@@ -217,7 +228,7 @@ def main(argv):
         print(working_tree())
         return 0
     if command == "require-pretest":
-        return 0 if require_pretest(tree_of(argv[2:])) else 1
+        return 0 if require_pretest(tree_of(argv[2:]), records_may_differ=True) else 1
     if command == "record":
         tree = tree_of(argv[2:])
         args = argv[2:]
@@ -341,6 +352,21 @@ def main(argv):
         lines = open(BANDS, encoding="ascii").read().splitlines() if os.path.exists(BANDS) else []
         print("\n".join(bands_open(lines, argv[2], argv[3:], input_hash(argv[2], working_tree()))))
         return 0
+    if command == "selftest-records":
+        def tree_with(path, text):
+            with tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, GIT_INDEX_FILE=os.path.join(tmp, "index"))
+                git("read-tree", "HEAD", env=env)
+                blob = subprocess.run(["git", "hash-object", "-w", "--stdin"], input=text, capture_output=True, text=True, check=True, cwd=ROOT).stdout.strip()
+                git("update-index", "--add", "--cacheinfo", f"100644,{blob},{path}", env=env)
+                return git("write-tree", env=env).strip()
+        head = git("rev-parse", "HEAD^{tree}").strip()
+        got = [only_records_changed(head, tree_with("docs/development/datadir-sweep-results.md", "a sweep's line\n")),
+               only_records_changed(head, tree_with("docs/development/sql-script-conventions.md", "an edit\n")),
+               only_records_changed("0" * 40, head), only_records_changed(None, head)]
+        ok = got == [True, False, False, False]
+        print("selftest-records passed" if ok else f"{got}, expected a record alone to pass", file=sys.stdout if ok else sys.stderr)
+        return 0 if ok else 1
     if command == "selftest-bands":
         lines = ["floor a now tree", "floor b then tree", "linux c now tree", "floor d", "floor b now tree"]
         got = bands_open(lines, "floor", ["a", "b", "c", "d", "e"], "now")
