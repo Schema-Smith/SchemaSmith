@@ -57,6 +57,38 @@ public class ChangeAuditReaderTests
         Assert.That(rows, Is.Null);
     }
 
+    // A missing table was reported as a missing SELECT right. SQL Server and MySQL hide a table from an account with no right
+    // on it, so a table that is not seen may be either.
+    [TestCase(Platform.SqlServer, 0L, true)]
+    [TestCase(Platform.PostgreSQL, 0L, true)]
+    [TestCase(Platform.MySQL, 0L, true)]
+    [TestCase(Platform.MySQL, 1L, false)]
+    public void Remedy_SaysWhetherTheTableIsThere(Platform platform, long tables, bool missing)
+    {
+        var cmd = Substitute.For<IDbCommand>();
+        cmd.ExecuteScalar().Returns(tables);
+
+        var remedy = ChangeAuditReader.Remedy(platform, cmd);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(remedy, Does.Contain("SELECT on"));
+            Assert.That(remedy.Contains("is missing") && remedy.Contains("KindleTheForge"), Is.EqualTo(missing), remedy);
+        });
+    }
+
+    [Test]
+    public void Remedy_WhenTheServerCannotBeAsked_NamesTheGrant()
+    {
+        foreach (var error in new Exception[] { new TestDbException("current transaction is aborted"), new InvalidOperationException("Connection is not open") })
+        {
+            var cmd = Substitute.For<IDbCommand>();
+            cmd.ExecuteScalar().Returns(_ => throw error);
+
+            Assert.That(ChangeAuditReader.Remedy(Platform.PostgreSQL, cmd), Is.EqualTo("Grant this account SELECT on SchemaSmith's ChangeAudit table."));
+        }
+    }
+
     // A recycled session id carries the rows of the session that last had it; deleting only this session's rows before
     // the work unit writes any is what keeps them out of its summary.
     [TestCase(Platform.SqlServer, "@@SPID")]

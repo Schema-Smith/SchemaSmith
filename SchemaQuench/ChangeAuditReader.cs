@@ -49,27 +49,12 @@ public static class ChangeAuditReader
     /// is stale). Every row this session writes afterwards has a higher Id.</summary>
     public static long? Watermark(Platform platform, IDbCommand command)
     {
-        var table = platform.GetBasePlatform() switch
-        {
-            Platform.SqlServer => "SchemaSmith.ChangeAudit",
-            Platform.PostgreSQL => "\"SchemaSmith\".\"ChangeAudit\"",
-            Platform.MySQL => "SchemaSmith_ChangeAudit",
-            _ => null
-        };
-        if (table == null) return null;
+        if (AuditTable(platform) is not { } table) return null;
         try
         {
-            command.Parameters.Clear();
             // Whether the table is there is asked first, in a statement of its own: before the first kindle it is not, and a
             // read of it is an error SQL Server reports as a message on the connection, which the run logs although nothing failed.
-            command.CommandText = platform.GetBasePlatform() switch
-            {
-                Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN 0 ELSE 1 END",
-                Platform.PostgreSQL => $"SELECT CASE WHEN to_regclass('{table}') IS NULL THEN 0 ELSE 1 END",
-                // lower_case_table_names stores the name in lower case.
-                _ => $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('{table}')",
-            };
-            if (Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0) return 0;
+            if (!TableIsSeen(platform, command, table)) return 0;
             command.CommandText = platform.GetBasePlatform() == Platform.PostgreSQL
                 ? $"SELECT COALESCE(MAX(\"Id\"), 0) FROM {table}"
                 : $"SELECT COALESCE(MAX(Id), 0) FROM {table}";
@@ -89,6 +74,43 @@ public static class ChangeAuditReader
     /// before kindling the table does not exist yet, and then there is nothing stale to discard.
     /// </summary>
     public static void DiscardStale(Platform platform, IDbCommand command) => Schema.DataAccess.ChangeAuditSession.DiscardStale(platform, command);
+
+    /// <summary>What the user does about an audit that could not be read.</summary>
+    public static string Remedy(Platform platform, IDbCommand command)
+    {
+        const string grant = "Grant this account SELECT on SchemaSmith's ChangeAudit table.";
+        if (AuditTable(platform) is not { } table) return grant;
+        try
+        {
+            // SQL Server and MySQL hide a table from an account that has no right on it.
+            return TableIsSeen(platform, command, table) ? grant
+                : "SchemaSmith's ChangeAudit table is missing, or this account may not see it: run a deploy with KindleTheForge on, which creates it, "
+                  + "or grant this account SELECT on it.";
+        }
+        catch (DbException) { return grant; }
+        catch (InvalidOperationException) { return grant; }
+    }
+
+    private static string AuditTable(Platform platform) => platform.GetBasePlatform() switch
+    {
+        Platform.SqlServer => "SchemaSmith.ChangeAudit",
+        Platform.PostgreSQL => "\"SchemaSmith\".\"ChangeAudit\"",
+        Platform.MySQL => "SchemaSmith_ChangeAudit",
+        _ => null
+    };
+
+    private static bool TableIsSeen(Platform platform, IDbCommand command, string table)
+    {
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $"SELECT CASE WHEN OBJECT_ID(N'{table}', N'U') IS NULL THEN 0 ELSE 1 END",
+            Platform.PostgreSQL => $"SELECT CASE WHEN to_regclass('{table}') IS NULL THEN 0 ELSE 1 END",
+            // lower_case_table_names stores the name in lower case.
+            _ => $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND LOWER(TABLE_NAME) = LOWER('{table}')",
+        };
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
+    }
 
     // Detail and EstimatedRows arrived with 2026.12.0; an audit table kindled before them is read without them (see ReadRows).
     private static (string Select, string Delete)? SessionSql(Platform platform, long? afterId) =>

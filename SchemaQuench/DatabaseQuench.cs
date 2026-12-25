@@ -244,6 +244,7 @@ public partial class DatabaseQuench
     private bool _muteServerMessages;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
     private bool _auditUnread;
+    private string _auditRemedy;
     // The audit's highest Id when the work unit started: this run's rows are the ones above it in its own session.
     private long? _auditWatermark;
     private readonly bool _runScriptsTwice;
@@ -985,15 +986,15 @@ public partial class DatabaseQuench
             }
 
             if (IsDrift && _auditUnread)
-                throw new RunFailedException("The change audit could not be read, so whether this target drifted is unknown.");
+                throw new RunFailedException("The change audit could not be read, so whether this target drifted is unknown. " + _auditRemedy);
             // What a preview would change, refuse or downgrade is read from the audit, so one that cannot read it says nothing.
             if (IsWhatIf && _auditUnread)
                 throw new RunFailedException("The change audit could not be read, so this preview cannot say what the deploy would change, refuse or "
-                                             + "downgrade. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+                                             + "downgrade. " + _auditRemedy);
             // A deploy's downgrades are read from the audit, so one that cannot read it is not known to be complete.
             if (_auditUnread)
             {
-                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The change audit could not be read, so whether a feature this target lacks was downgraded is unknown. Grant this account SELECT on SchemaSmith's ChangeAudit table.");
+                lock (_lockObject) _progressLog.Warn($"{LogPrefix} The change audit could not be read, so whether a feature this target lacks was downgraded is unknown. {_auditRemedy}");
                 ChangeAudit?.Record("change audit", _databaseName, "notChecked", target: AuditTarget);
             }
 
@@ -3372,7 +3373,11 @@ ORDER BY po.ObjectName"
         {
             // A run that does not read the audit after its table work (a data fix) reads it here only for a re-apply's
             // record, which downgrades nothing: failing to read it leaves that object out of the summary, nothing more.
-            if (AuditIsRead) _auditUnread = true;
+            if (AuditIsRead)
+            {
+                _auditUnread = true;
+                _auditRemedy = ChangeAuditReader.Remedy(_product.Platform, auditCmd);
+            }
             return;
         }
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.

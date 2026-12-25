@@ -146,6 +146,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **A script token override that differed only in case was ignored — #913.** Where the settings file and the environment spelled one token differently, the settings file's value was used; the environment's now wins, as documented.
 - **MySQL and MariaDB: whether a script calls a routine is read to the end of the script, however long it is.** At `Target:CommandTimeoutSeconds` SchemaQuench stops a script on the server only when it can tell that the running session is the script's own, and for a script inside a routine its `CALL` is what tells it. A batch of a few megabytes took too long to read, so it was stopped at the client only, and a `CALL` inside a string or a comment counted as one.
 - **`--Validate` names the tool that regenerates stale schemas.** `SS-STALE-001` and `SS-STALE-002` said to run `--WriteSchemasOnly`, a switch SchemaQuench does not have; they now say `SchemaTongs --WriteSchemasOnly`.
+- **When the change audit cannot be read, the message says whether its table is there.** It always asked for `SELECT` on SchemaSmith's `ChangeAudit` table, also when the table was missing. It now says that the table is missing, or that the account may not see it, and names a deploy with `KindleTheForge` on as what creates it. A drift check says what to do too.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
