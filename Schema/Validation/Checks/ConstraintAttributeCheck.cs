@@ -60,10 +60,10 @@ public sealed class ConstraintAttributeCheck : ISchemaCheck
                 foreach (var name in table.CheckConstraints.Select(c => c.Name).Concat(table.ForeignKeys.Select(f => f.Name)))
                 {
                     var bare = Strip(name);
-                    if (!bare.StartsWith(tableName + "_", StringComparison.OrdinalIgnoreCase) || !bare.EndsWith("_not_null", StringComparison.OrdinalIgnoreCase))
+                    if (!bare.StartsWith(tableName + "_", StringComparison.Ordinal) || !bare.EndsWith("_not_null", StringComparison.Ordinal))
                         continue;
                     var columnName = bare.Substring(tableName.Length + 1, bare.Length - tableName.Length - 1 - "_not_null".Length);
-                    if (!table.Columns.Any(c => string.Equals(Strip(c.Name), columnName, StringComparison.OrdinalIgnoreCase)))
+                    if (!table.Columns.Any(c => string.Equals(Strip(c.Name), columnName, StringComparison.Ordinal)))
                         continue;
                     yield return new Finding(Severity.Warning, NotNullNameShapeCode, Category,
                         $"Template '{template.Name}' / Table '{table.Name}'",

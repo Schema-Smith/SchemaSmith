@@ -1135,6 +1135,18 @@ public class CoherenceCheckTests(string culture)
         });
     }
 
+    // PostgreSQL keeps Status and status apart, so a file named for one says nothing about the other unless it creates it.
+    [TestCase("CREATE TYPE public.\"status\" AS ENUM ('x');", false)]
+    [TestCase("CREATE TYPE public.\"Status\" AS ENUM ('x');", true)]
+    public void AnEnumTypeInAFileApartInCase_IsReportedOnlyWhenTheScriptCreatesIt(string script, bool reported)
+    {
+        var template = PgTemplateWithFolder("Enum Types", "public.status");
+        template.ObjectFolders.Single(f => f.FolderPath == "Enum Types").Scripts.Single().Batches.Add(script);
+        template.EnumTypes.Add(new PostgreSqlEnumType { Schema = "public", Name = "Status" });
+
+        Assert.That(RunOnPg(template).Any(f => f.Code == "SS-ENUM-001"), Is.EqualTo(reported));
+    }
+
     // The deploy strips the brackets ("[order_no]" deploys dbo.order_no), and bracketed is how SQL Server packages usually
     // spell a name, so a bracketed declaration beside order_no.sql or dbo.order_no.sql is the same object declared twice.
     [TestCase("order_no")]
@@ -2313,6 +2325,14 @@ public class CoherenceCheckTests(string culture)
         Assert.That(findings.Where(f => f.Code.StartsWith("SS-TBL")), Is.Empty);
     }
 
+    // A dot inside the brackets is part of the name.
+    [Test]
+    public void AnEdgeConstraint_ConnectingANodeWithADotInItsName_IsClean()
+    {
+        var findings = new CoherenceCheck().Run(Context(TemplateWithTables("T", NodeTable("Person"), NodeTable("[Sales.City]"), EdgeWithConstraint("Edge", toTable: "[dbo].[Sales.City]"))));
+        Assert.That(findings.Where(f => f.Code.StartsWith("SS-TBL")), Is.Empty);
+    }
+
     [Test]
     public void AnEdgeConstraint_OnANodeTable_IsError()
     {
@@ -2348,6 +2368,20 @@ public class CoherenceCheckTests(string culture)
         edge.GraphType = "Node";
         Assert.That(new CoherenceCheck().Run(Context(TemplateWithTables("T", edge))).Count(f => f.Code == "SS-IDX-001"), Is.EqualTo(2),
             "a node table has $node_id, not $from_id or $to_id");
+    }
+
+    [TestCase("[a]]b]", "a]b")]
+    [TestCase("a]b", "[a]]b]")]
+    public void AnIndexOnAColumnWhoseNameHoldsABracket_FindsIt(string column, string indexed)
+    {
+        var table = new SqlServerTable
+        {
+            Name = "Customer",
+            Schema = "dbo",
+            Columns = { new SqlServerColumn { Name = column, DataType = "int" } },
+            Indexes = { new SqlServerIndex { Name = "IX_Customer", IndexColumns = indexed } }
+        };
+        Assert.That(new CoherenceCheck().Run(Context(TemplateWithTables("T", table))).Where(f => f.Code == "SS-IDX-001"), Is.Empty);
     }
 
     [Test]

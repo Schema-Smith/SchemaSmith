@@ -46,6 +46,17 @@ public class ConstraintAttributeCheckTests
         });
     }
 
+    // PostgreSQL keeps case apart, and the name it makes has the column's own spelling.
+    [Test]
+    public void AConstraintNamedAfterAColumnInAnotherCase_IsNotReported()
+    {
+        var table = new PostgreSqlTable { Name = "orders" };
+        table.Columns.Add(new PostgreSqlColumn { Name = "id", DataType = "integer" });
+        table.CheckConstraints.Add(new PostgreSqlCheckConstraint { Name = "orders_Id_not_null", Expression = "id > 0" });
+
+        Assert.That(new ConstraintAttributeCheck().Run(Context(Platform.PostgreSQL, table)), Is.Empty);
+    }
+
     [Test]
     public void ADeferrableCheck_IsAnError_NamingTheConstraintAndTheKey()
     {

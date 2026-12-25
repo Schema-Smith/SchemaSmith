@@ -648,7 +648,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             foreach (var clause in constraint.Clauses ?? [])
                 foreach (var name in new[] { clause.FromTable, clause.ToTable }.Where(n => !string.IsNullOrWhiteSpace(n)))
                 {
-                    var parts = SplitNames(name.Replace(".", ","));
+                    var parts = Identifier.SplitQualifiedParts(name.Trim(), Platform.SqlServer);
                     var key = (parts.Count > 1 ? IdentityKey(parts[0]) : schema, IdentityKey(parts[^1]));
                     if (tablesByKey.TryGetValue(key, out var targets) && targets.OfType<SqlServerTable>().Any(x => string.Equals(x.GraphType, "Node", StringComparison.OrdinalIgnoreCase)))
                         continue;
@@ -1166,7 +1166,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         if (trimmed[0] == '`' && trimmed[^1] == '`')
             return trimmed[1..^1].Replace("``", "`");
         if (trimmed[0] == '[' && trimmed[^1] == ']')
-            return trimmed[1..^1];
+            return trimmed[1..^1].Replace("]]", "]");
         if (trimmed[0] == '"' && trimmed[^1] == '"')
             return trimmed[1..^1].Replace("\"\"", "\"");
 
@@ -2155,7 +2155,12 @@ public sealed class CoherenceCheck : ISchemaCheck
         bool Scripted((string Schema, string Name) d)
         {
             var name = Identifier.Unwrap(d.Name, platform);
-            return scripted.Contains(name) || scripted.Contains($"{Identifier.Unwrap(d.Schema, platform)}.{name}");
+            var qualified = $"{Identifier.Unwrap(d.Schema, platform)}.{name}";
+            if (platform != Platform.PostgreSQL) return scripted.Contains(name) || scripted.Contains(qualified);
+            // PostgreSQL keeps two names apart by case, so a file whose name differs only in case counts when its script holds the declared one.
+            return ScriptsIn(template, folder).Any(s => ScriptedName(s) is var file &&
+                (file == name || file == qualified ||
+                 (scripted.Comparer.Equals(file, name) || scripted.Comparer.Equals(file, qualified)) && s.Batches.Any(b => b.Contains(name, StringComparison.Ordinal))));
         }
 
         foreach (var (schema, name) in declared.Where(Scripted))
@@ -2169,12 +2174,14 @@ public sealed class CoherenceCheck : ISchemaCheck
     // is the script folder's own path under the template, first segment: matching "/<folder>/" anywhere in a script's
     // full path counted a directory above the package, or a same-named subfolder of another folder, as that folder.
     private static HashSet<string> ScriptedNamesIn(Template template, string folder) =>
+        ScriptsIn(template, folder).Select(ScriptedName).Where(n => !string.IsNullOrWhiteSpace(n)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    private static IEnumerable<SqlScript> ScriptsIn(Template template, string folder) =>
         template.ObjectFolders
             .Where(f => (f.FolderPath ?? "").Split('/', '\\')[0].Equals(folder, StringComparison.OrdinalIgnoreCase))
-            .SelectMany(f => f.Scripts)
-            .Select(s => Path.GetFileNameWithoutExtension(s.FilePath ?? ""))
-            .Where(n => !string.IsNullOrWhiteSpace(n))
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .SelectMany(f => f.Scripts);
+
+    private static string ScriptedName(SqlScript script) => Path.GetFileNameWithoutExtension(script.FilePath ?? "");
 
     // Mirrors SchemaSmith_NormalizeIndexColumns.sql's DESC/ASC suffix handling (source of truth —
     // keep in sync): a trailing " DESC" or " ASC" (case-insensitive) is ordering, not part of the
