@@ -277,9 +277,9 @@ public abstract class TableQuench_FullTextIndexSharedTests
     {
         command.CommandText = $"""
             SELECT IFNULL(GROUP_CONCAT(CONCAT(INDEX_NAME, '(', cols, ')', IF(cmt <> '', CONCAT(' ', cmt), '')) ORDER BY INDEX_NAME SEPARATOR ' '), '')
-              FROM (SELECT INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) cols, MAX(INDEX_COMMENT) cmt
+              FROM (SELECT MIN(INDEX_NAME) INDEX_NAME, GROUP_CONCAT(COLUMN_NAME ORDER BY SEQ_IN_INDEX) cols, MAX(INDEX_COMMENT) cmt
                       FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{_testTableName}' AND INDEX_TYPE = 'FULLTEXT'
-                     GROUP BY INDEX_NAME) f
+                     GROUP BY BINARY INDEX_NAME) f
             """;
         return command.ExecuteScalar()?.ToString() ?? "";
     }
@@ -390,18 +390,53 @@ public abstract class TableQuench_FullTextIndexSharedTests
         });
     }
 
+    private void IndexOnlyQuench(IDbCommand command, string fullText, int whatIf = 0, int dropUnknown = 0, int dropRemoved = 1)
+    {
+        var json = $$"""[{ "Name": "`{{_testTableName}}`", "FullTextIndexes": [ {{fullText}} ] }]""";
+        command.CommandText = $"CALL SchemaSmith_ParseTableJson('{_testDb}', '{json.Replace("'", "''")}')";
+        TransientRetry.Run(() => command.ExecuteNonQuery());
+        command.CommandText = $"CALL SchemaSmith_IndexOnlyQuench('TestProduct', '{_testDb}', {whatIf}, {dropUnknown}, {dropRemoved})";
+        TransientRetry.Run(() => command.ExecuteNonQuery());
+    }
+
+    [Test]
+    public void TheIndexOnlyQuench_DropsTwoFullTextIndexesNamedApartByAnAccent()
+    {
+        using var command = _connection.CreateCommand();
+        const string kept = """{ "Name": "ft_kept", "Columns": "summary" }""";
+        IndexOnlyQuench(command, kept + """, { "Name": "ft_resume", "Columns": "title" }, { "Name": "ft_résumé", "Columns": "content" }""");
+        Assert.That(FullText(command).Split(' '), Is.EquivalentTo(new[] { "ft_kept(summary)", "ft_resume(title)", "ft_résumé(content)" }), "both are created");
+
+        IndexOnlyQuench(command, kept, whatIf: 1, dropUnknown: 1);
+        command.CommandText = $"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ActionType = 'wouldDrop' AND ObjectName LIKE '{_testTableName.Replace("_", "\\_")}.%'";
+        Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(2), "the preview names each once");
+        IndexOnlyQuench(command, kept);
+
+        Assert.That(FullText(command), Is.EqualTo("ft_kept(summary)"));
+    }
+
+    // DropUnknownIndexes is for the indexes nobody's package declared; one this product made follows the other setting.
+    [Test]
+    public void TheIndexOnlyQuench_KeepsAFullTextIndexThePackageNoLongerDeclares_WithTheRemovedFromProductDropOff()
+    {
+        using var command = _connection.CreateCommand();
+        const string kept = """{ "Name": "ft_kept", "Columns": "summary" }""";
+        IndexOnlyQuench(command, kept + """, { "Name": "ft_gone", "Columns": "title" }""");
+        command.CommandText = $"CREATE FULLTEXT INDEX ft_by_hand ON `{_testDb}`.`{_testTableName}` (content)";
+        command.ExecuteNonQuery();
+
+        IndexOnlyQuench(command, kept, dropUnknown: 1, dropRemoved: 0);
+        Assert.That(FullText(command), Is.EqualTo("ft_gone(title) ft_kept(summary)"));
+
+        IndexOnlyQuench(command, kept);
+        Assert.That(FullText(command), Is.EqualTo("ft_kept(summary)"));
+    }
+
     [Test]
     public void TheIndexOnlyQuench_ReCreatesAFullTextIndexWhoseColumnsChanged()
     {
         using var command = _connection.CreateCommand();
-        void IndexOnly(string columns)
-        {
-            var json = $$"""[{ "Name": "`{{_testTableName}}`", "FullTextIndexes": [ { "Name": "ft_io", "Columns": "{{columns}}" } ] }]""";
-            command.CommandText = $"CALL SchemaSmith_ParseTableJson('{_testDb}', '{json.Replace("'", "''")}')";
-            TransientRetry.Run(() => command.ExecuteNonQuery());
-            command.CommandText = $"CALL SchemaSmith_IndexOnlyQuench('TestProduct', '{_testDb}', 0, 0, 1)";
-            TransientRetry.Run(() => command.ExecuteNonQuery());
-        }
+        void IndexOnly(string columns) => IndexOnlyQuench(command, $$"""{ "Name": "ft_io", "Columns": "{{columns}}" }""");
         IndexOnly("content");
         command.CommandText = "DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()";
         command.ExecuteNonQuery();
