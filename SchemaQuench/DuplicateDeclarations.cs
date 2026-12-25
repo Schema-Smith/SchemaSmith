@@ -31,7 +31,7 @@ internal static class DuplicateDeclarations
             .Select(g => g.ToList())
             .ToList();
 
-    private static string BroadKey(string name, Platform platform)
+    internal static string BroadKey(string name, Platform platform)
     {
         if (string.IsNullOrEmpty(name)) return "";
         // PostgreSQL creates every name quoted, so only the cut at 63 bytes makes two of them one.

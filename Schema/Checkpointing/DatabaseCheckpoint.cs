@@ -2,7 +2,10 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
+using Schema.Isolators;
+using Schema.Utility;
 
 namespace Schema.Checkpointing;
 
@@ -36,7 +39,7 @@ internal class DatabaseCheckpoint
     {
         if (!CompletedScripts.ContainsKey(slot)) CompletedScripts[slot] = new List<string>();
         var normalizedPath = NormalizePath(scriptPath);
-        if (!CompletedScripts[slot].Any(s => s.Equals(normalizedPath, StringComparison.OrdinalIgnoreCase)))
+        if (!CompletedScripts[slot].Contains(normalizedPath, StringComparer.Ordinal))
             CompletedScripts[slot].Add(normalizedPath);
     }
 
@@ -44,8 +47,13 @@ internal class DatabaseCheckpoint
     {
         if (!CompletedScripts.TryGetValue(slot, out var scripts)) return false;
         var normalizedPath = NormalizePath(scriptPath);
-        return scripts.Any(s => s.Equals(normalizedPath, StringComparison.OrdinalIgnoreCase));
+        return scripts.Contains(normalizedPath, StringComparer.Ordinal)
+               || (scripts.Contains(normalizedPath, StringComparer.OrdinalIgnoreCase) && CaseIsOnlySpelling(scriptPath));
     }
+
+    // Where the folder ignores case, another spelling is the same file. A zip holds two such entries on any disk.
+    private static bool CaseIsOnlySpelling(string scriptPath) =>
+        ProductDirectoryWrapper.GetFromFactory() is not ZipDirectoryWrapper && FileSystemCase.IsIgnoredIn(Path.GetDirectoryName(scriptPath));
 
     private static string NormalizePath(string path)
     {

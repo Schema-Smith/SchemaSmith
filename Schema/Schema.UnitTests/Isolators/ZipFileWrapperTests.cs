@@ -129,6 +129,13 @@ public class ZipFileWrapperTests
     }
 
     [Test]
+    public void ReadAllText_OfTwoEntriesApartOnlyByCase_ReadsTheOneAskedFor()
+    {
+        _wrapper.SetZipEntries([MockEntry("Views/Vw.sql", "upper"), MockEntry("Views/vw.sql", "lower")]);
+        Assert.That(new[] { _wrapper.ReadAllText("Views/vw.sql"), _wrapper.ReadAllText("Views/Vw.sql") }, Is.EqualTo(new[] { "lower", "upper" }));
+    }
+
+    [Test]
     public void ReadAllText_NormalizesSlashes()
     {
         _wrapper.SetZipEntries([MockEntry("Templates/Main/Table.json", "data")]);

@@ -128,6 +128,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "Two scripts whose file names differ only in case both run",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "Two run-once scripts that the database cannot record apart are refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "A variant that was left out although its `ShouldApplyExpression` is true is now deployed",
       "packageFormat": false
     },

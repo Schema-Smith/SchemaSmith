@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using Schema.Delivery;
@@ -60,6 +61,7 @@ public sealed class DuplicationCheck : ISchemaCheck
 
             findings.AddRange(CheckModeledObjects(template, names, CaseRule(ctx.Platform)));
             findings.AddRange(CheckScripts(template, ctx.Platform));
+            findings.AddRange(CheckRunOnceScripts(template, ctx.Platform));
             if (ctx.Platform == Platform.PostgreSQL) findings.AddRange(CheckPostgreSqlTypeNames(template, names));
         }
 
@@ -137,6 +139,21 @@ public sealed class DuplicationCheck : ISchemaCheck
             .Concat(template.IndexedViews.SelectMany(v => CheckNamedGroup(v.Indexes ?? [], i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", $"{location} / Indexed view '{v.Name}'", names, caseRule)))
             .Concat(template.MaterializedViews.SelectMany(v => CheckNamedGroup(v.Indexes ?? [], i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", $"{location} / Materialized view '{v.Name}'", names, caseRule)))
             .Concat(template.DomainTypes.SelectMany(d => CheckNamedGroup(d.CheckConstraints ?? [], c => c.Name, _ => "", _ => null, "check constraint", $"{location} / Domain type '{d.Name}'", names, caseRule)));
+    }
+
+    // A run-once script is recorded under its path. PostgreSQL's record keeps two paths apart by case; elsewhere the table's
+    // collation decides, and there is no target to ask.
+    private static IEnumerable<Finding> CheckRunOnceScripts(Template template, Platform platform)
+    {
+        if (platform == Platform.PostgreSQL) yield break;
+        var folder = (Path.GetDirectoryName(LongPathSupport.StripLongPathPrefix(template.FilePath ?? "")) ?? "").Replace('\\', '/');
+        string InTemplate(SqlScript s) => s.LogPath.Replace('\\', '/')[folder.Length..].TrimStart('/');
+        foreach (var slot in new[] { template.BeforeScripts, template.BetweenTablesAndKeysScripts, template.AfterTableScripts, template.AfterScripts })
+        foreach (var alike in slot.Where(s => !AlwaysMarker.RunsEveryTime(s.Name) && s.FilePath != null).Select(InTemplate).Distinct(StringComparer.Ordinal)
+                     .GroupBy(p => p, StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+            yield return new Finding(Severity.Warning, CaseCode, Category, $"Template '{template.Name}'",
+                $"The run-once scripts {string.Join(" and ", alike.Select(p => $"'{p}'"))} of template '{template.Name}' differ only in case: a database whose collation ignores case " +
+                "records them as one, so a deploy to it is refused. Rename one.");
     }
 
     // Two script files for one object: both run, so what is left depends on the scripts and their order. A folder with a

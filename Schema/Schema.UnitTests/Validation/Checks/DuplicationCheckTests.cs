@@ -490,6 +490,34 @@ public class DuplicationCheckTests
         Assert.That(findings.Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-001" }));
     }
 
+    // ---- SS-DUP-004 for run-once scripts: one record cannot tell the two apart ----
+
+    [TestCase(Platform.SqlServer, TemplateQuenchSlot.Before, "Migs/Fix.sql", "Migs/fix.sql", 1)]
+    [TestCase(Platform.MySQL, TemplateQuenchSlot.After, "Migs/Fix.sql", "migs/Fix.sql", 1)]
+    [TestCase(Platform.MariaDb, TemplateQuenchSlot.AfterTablesScripts, "Migs/Fix.sql", "Migs/fix.sql", 1)]
+    [TestCase(Platform.PostgreSQL, TemplateQuenchSlot.Before, "Migs/Fix.sql", "Migs/fix.sql", 0)]
+    [TestCase(Platform.SqlServer, TemplateQuenchSlot.Before, "Migs/Fix [ALWAYS].sql", "Migs/fix [ALWAYS].sql", 0)]
+    [TestCase(Platform.SqlServer, TemplateQuenchSlot.Objects, "Views/Vw.sql", "Views/vw.sql", 0)]
+    [TestCase(Platform.SqlServer, TemplateQuenchSlot.Before, "Migs/a/Fix.sql", "Migs/b/fix.sql", 0)]
+    public void TwoRunOnceScriptsApartOnlyByCase_AreReportedWhereTheRecordCannotHoldBoth(Platform platform, TemplateQuenchSlot slot, string one, string two, int expected)
+    {
+        var template = new Template { Name = "Main", FilePath = "Templates/Main/Template.json" };
+        foreach (var path in new[] { one, two })
+        {
+            var folder = new TemplateFolder { FolderPath = path[..path.IndexOf('/')], QuenchSlot = slot };
+            folder.Scripts.Add(new SqlScript { Name = System.IO.Path.GetFileName(path), FilePath = "Templates/Main/" + path });
+            template.ScriptFolders.Add(folder);
+        }
+
+        var findings = new DuplicationCheck().Run(Context(new Product { Name = "P", Platform = platform, TemplateOrder = ["Main"] }, template)).ToList();
+
+        Assert.That(findings, Has.Count.EqualTo(expected));
+        if (expected == 0) return;
+        Assert.That(findings[0].Code, Is.EqualTo("SS-DUP-004"));
+        Assert.That(findings[0].Severity, Is.EqualTo(Severity.Warning));
+        Assert.That(findings[0].Message, Does.Contain($"'{one}'").And.Contain($"'{two}'").And.Contain("refused"));
+    }
+
     // ---- SS-DUP-005: two script files for one object ----
 
     private static string[] ScriptFindings(Platform platform, params (string Folder, string File, string Sql, string Gate)[] scripts)

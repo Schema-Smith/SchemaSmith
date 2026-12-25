@@ -942,6 +942,7 @@ public partial class DatabaseQuench
                 ApplyVersionScriptTokens();
                 RefuseDuplicateDeclarations(command, "Nothing in this database was changed.");
                 RefuseTriggersThisServerLoses(command);
+                RefuseRunOnceScriptsOneRecordCannotTellApart(command);
                 if (_product.Platform.GetBasePlatform() == Platform.SqlServer) WarnOfNamesTheCodePageChanges(command);
 
                 lanes = new QuenchLanes(command, effectiveTableCmd, effectiveObjectsCmd, effectiveSilentCmd);
@@ -1717,11 +1718,11 @@ public partial class DatabaseQuench
     /// rows that may be shared across multiple templates in the same product. (Reads also accept
     /// those legacy rows, see <see cref="GetSelectCompletedScriptsSql"/>; writes/deletes are strict.)
     /// </summary>
-    internal string GetDeleteCompletedScriptSql(string productName, string slot, string obsoleteScript, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
+    internal string GetDeleteCompletedScriptSql(string productName, string slot, string obsoleteScript, string templateName, string schemaName, bool exactSpelling = true) => _product.Platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"DELETE SchemaSmith.CompletedMigrationScripts WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [ScriptPath] = {Literal(obsoleteScript)} AND [template_name] = {Literal(templateName)} AND [schema_name] = {Literal(schemaName)}",
+        Platform.SqlServer => $"DELETE SchemaSmith.CompletedMigrationScripts WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [ScriptPath] = {Literal(obsoleteScript)}{(exactSpelling ? " COLLATE Latin1_General_BIN2" : "")} AND [template_name] = {Literal(templateName)} AND [schema_name] = {Literal(schemaName)}",
         Platform.PostgreSQL => $"DELETE FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND \"ScriptPath\" = {Literal(obsoleteScript)} AND template_name = {Literal(templateName)} AND schema_name = {Literal(schemaName)}",
-        Platform.MySQL => $"DELETE FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `ScriptPath` = {Literal(obsoleteScript)} AND `template_name` = {Literal(templateName)} AND `schema_name` = {Literal(schemaName)}",
+        Platform.MySQL => $"DELETE FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND {(exactSpelling ? $"`ScriptPath` = CONVERT({Literal(obsoleteScript)} USING utf8mb4) COLLATE utf8mb4_bin" : $"LEFT(`ScriptPath`, {RunOnceRecords.MySqlKeyLength}) = LEFT({Literal(obsoleteScript)}, {RunOnceRecords.MySqlKeyLength})")} AND `template_name` = {Literal(templateName)} AND `schema_name` = {Literal(schemaName)}",
         _ => throw new ArgumentOutOfRangeException()
     };
 
@@ -4369,9 +4370,8 @@ ORDER BY po.ObjectName"
         var alreadyRan = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : [];
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
         {
-            var preZipFixKey = GetPreZipFixScriptPath(script.LogPath);
-            var ranUnderPreZipFixKey = preZipFixKey != null && alreadyRan.Contains(preZipFixKey) && !alreadyRan.Contains(GetRelativeScriptPath(script.LogPath));
-            if (ShouldAlwaysRun(script.Name) || (!alreadyRan.Contains(GetRelativeScriptPath(script.LogPath)) && !ranUnderPreZipFixKey))
+            var record = RunOnceRecordOf(script, alreadyRan);
+            if (record == null)
             {
                 if (_checkpointing.HasCompletedScript(DbScope, checkpointSlot.ToString(), script.LogPath))
                 {
@@ -4394,7 +4394,8 @@ ORDER BY po.ObjectName"
             {
                 script.HasBeenQuenched = true;
                 SafeProgressLog($"    Skipping (previously quenched) {script.LogPath}");
-                if (ranUnderPreZipFixKey && !_whatIfOnly)
+                LogRespelledRecord(script, record);
+                if (record != GetRelativeScriptPath(script.LogPath))
                     MarkScriptCompleted(destCmd, script, slot);
             }
         }
@@ -4404,6 +4405,46 @@ ORDER BY po.ObjectName"
 
         _debugFileLocation = "";
         LogScriptErrors(scripts);
+    }
+
+    // The record that says a run-once script has run: its path, the path respelled in case, or the key a zip once recorded.
+    private string RunOnceRecordOf(SqlScript script, List<string> alreadyRan)
+    {
+        if (ShouldAlwaysRun(script.Name)) return null;
+        var record = RunOnceRecords.For(GetRelativeScriptPath(script.LogPath), alreadyRan, PackageScriptPaths);
+        if (record != null) return record;
+        var preZipFixKey = GetPreZipFixScriptPath(script.LogPath);
+        return preZipFixKey != null && alreadyRan.Contains(preZipFixKey) ? preZipFixKey : null;
+    }
+
+    private HashSet<string> _packageScriptPaths;
+
+    private HashSet<string> PackageScriptPaths => _packageScriptPaths ??=
+        _template.ScriptFolders.SelectMany(f => f.Scripts).Select(s => GetRelativeScriptPath(s.LogPath)).ToHashSet(StringComparer.Ordinal);
+
+    private void LogRespelledRecord(SqlScript script, string record)
+    {
+        var path = GetRelativeScriptPath(script.LogPath);
+        if (record != path && string.Equals(record, path, StringComparison.OrdinalIgnoreCase))
+            SafeProgressLog($"    '{path}' has already run, recorded as '{record}': the two differ only in case, so it is not run again");
+    }
+
+    private void RefuseRunOnceScriptsOneRecordCannotTellApart(IDbCommand command)
+    {
+        if (!_trackRunOnceMigrations) return;
+        foreach (var (slot, scripts) in new[]
+                 {
+                     ("Before", _template.BeforeScripts), ("Between Table And Keys", _template.BetweenTablesAndKeysScripts),
+                     ("After Table", _template.AfterTableScripts), ("After", _template.AfterScripts)
+                 })
+        {
+            var pairs = RunOnceRecords.OneRecordForTwo(command, _product.Platform, scripts.Where(s => !ShouldAlwaysRun(s.Name)).Select(s => GetRelativeScriptPath(s.LogPath)));
+            if (pairs.Count == 0) continue;
+            throw new RunFailedException($"Template '{_template.Name}': the {slot} scripts "
+                                         + string.Join("; ", pairs.Select(p => $"'{p.First}' and '{p.Second}'"))
+                                         + $" are one name to {TrackingTableName()} (collation {pairs[0].Collation}{(_product.Platform.GetBasePlatform() == Platform.MySQL ? $", first {RunOnceRecords.MySqlKeyLength} characters" : "")}), which records what has run, so one of the two would run again on every deploy. "
+                                         + "Rename one. Nothing in this database was changed.");
+        }
     }
 
     private void RemoveObsoleteCompletedScriptEntries(IDbCommand destCmd, string slot, List<SqlScript> scripts, List<string> alreadyRan)
@@ -4524,14 +4565,46 @@ ORDER BY po.ObjectName"
                 _template.Name, DbScope.SchemaName ?? "");
             destCmd.ExecuteNonQuery();
         }
-        catch (DbException ex) when (IsMissingTable(ex) || IsDuplicateKey(ex))
+        catch (DbException ex) when (IsMissingTable(ex))
         {
-            // Never kindled, or already recorded.
+            // Never kindled.
+        }
+        catch (DbException ex) when (IsDuplicateKey(ex))
+        {
+            ReplaceRecordOfTheSameKey(destCmd, script, slot);
         }
         catch (DbException ex)
         {
             script.HasBeenQuenched = false;
             script.Error = new Exception($"The script applied, but could not be recorded as run, so the next deploy would run it again: {ex.Message}. "
+                                         + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableGrants()}.", ex);
+        }
+    }
+
+    // The key can ignore case, so what is in the way is the script's record under another spelling, or its own. Left as it is,
+    // the script would not be found recorded and would run again. In one transaction: a lost record is a second run.
+    private void ReplaceRecordOfTheSameKey(IDbCommand destCmd, SqlScript script, string slot)
+    {
+        void Run(string sql)
+        {
+            destCmd.CommandText = sql;
+            destCmd.ExecuteNonQuery();
+        }
+
+        var path = GetRelativeScriptPath(script.LogPath);
+        try
+        {
+            Run(_product.Platform.GetBasePlatform() == Platform.SqlServer ? "BEGIN TRANSACTION" : "START TRANSACTION");
+            Run(GetDeleteCompletedScriptSql(_product.Name, slot, path, _template.Name, DbScope.SchemaName ?? "", exactSpelling: false));
+            Run(GetInsertCompletedScriptSql(path, _product.Name, slot, _template.Name, DbScope.SchemaName ?? ""));
+            Run("COMMIT");
+        }
+        catch (DbException ex)
+        {
+            try { Run(_product.Platform.GetBasePlatform() == Platform.SqlServer ? "IF @@TRANCOUNT > 0 ROLLBACK" : "ROLLBACK"); }
+            catch (DbException) { /* the first error is the one to report */ }
+            script.HasBeenQuenched = false;
+            script.Error = new Exception($"The script has run, but its record could not be written under its present path, so the next deploy could run it again: {ex.Message}. "
                                          + $"Grant the deploy login SELECT, INSERT and DELETE on {TrackingTableGrants()}.", ex);
         }
     }
@@ -5050,8 +5123,9 @@ ORDER BY po.ObjectName"
         var entries = new List<WhatIfConsoleEntry>();
         foreach (var script in scripts)
         {
-            if (!ShouldAlwaysRun(script.Name) && alreadyRan.Contains(GetRelativeScriptPath(script.LogPath)))
+            if (RunOnceRecordOf(script, alreadyRan) is { } record)
             {
+                LogRespelledRecord(script, record);
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
                 WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }

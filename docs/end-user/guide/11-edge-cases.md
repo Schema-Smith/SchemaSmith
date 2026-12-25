@@ -46,7 +46,7 @@ State-based deployment excels at structural changes: add a column, change a data
 
 ### How tracking works
 
-Migration scripts live in script folders assigned to any of the migration slots. SchemaQuench tracks each script in a `CompletedMigrationScripts` table using the script's relative path as the key. Once a script runs successfully against a database, it won't run again on subsequent deployments.
+Migration scripts live in script folders assigned to any of the migration slots. SchemaQuench tracks each script in a `CompletedMigrationScripts` table using the script's relative path as the key. Once a script runs successfully against a database, it won't run again on subsequent deployments. Changing only the case of its path doesn't change that.
 
 This makes migration scripts safe to leave in your schema package permanently. They serve as a historical record of imperative changes -- a built-in audit trail that stays with your project.
 

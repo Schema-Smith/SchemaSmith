@@ -734,6 +734,7 @@ namespace Schema.Domain
             var folderQueue = new TaskQueueManager<ScriptFolder>(Environment.ProcessorCount * 2);
             ScriptFolders.ForEach(folder => folderQueue.AddToQueue(folder, f => f.LoadSqlFiles(templateDir, tokens, platform)));
             folderQueue.WaitForAll();
+            LeaveEachScriptToItsOwnFolder(templateDir);
 
             DatabaseIdentificationScript = SqlScript.TokenReplace(DatabaseIdentificationScript ?? "", tokens);
             VersionStampScript = SqlScript.TokenReplace(VersionStampScript ?? "", tokens);
@@ -883,6 +884,18 @@ namespace Schema.Domain
                 f.ObjectType != ScriptObjectType.Publications &&
                 f.ObjectType != ScriptObjectType.Casts &&
                 f.ObjectType != ScriptObjectType.EventTriggers).ToList();
+        }
+
+        // A zip finds a folder's files whatever their case, so of two folders declared apart only by case each held the
+        // scripts of both, and one's gate did not keep its script from running with the other.
+        private void LeaveEachScriptToItsOwnFolder(string templateDir)
+        {
+            bool Holds(ScriptFolder folder, SqlScript script) =>
+                script.LogPath.Replace('\\', '/').StartsWith($"{Path.Join(LongPathSupport.StripLongPathPrefix(templateDir), folder.FolderPath).Replace('\\', '/')}/", StringComparison.Ordinal);
+
+            foreach (var alike in ScriptFolders.GroupBy(f => f.FolderPath ?? "", StringComparer.OrdinalIgnoreCase).Where(g => g.Count() > 1))
+                foreach (var folder in alike)
+                    folder.Scripts.RemoveAll(s => !Holds(folder, s) && alike.Any(other => Holds(other, s)));
         }
 
         /// <summary>

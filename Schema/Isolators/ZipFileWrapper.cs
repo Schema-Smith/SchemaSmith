@@ -91,7 +91,9 @@ public class ZipFileWrapper : IFile, IDisposable
         if (string.IsNullOrEmpty(NormalizePath(path)))
             throw new FileNotFoundException($"Invalid entry requested: '{path}'");
 
-        var entry = ZipEntries!.FirstOrDefault(e => NormalizePath(e.FullName).EqualsIgnoringCase(NormalizePath(path)));
+        // A zip can hold two entries that differ only in case, so the exact name goes first.
+        var entry = ZipEntries!.FirstOrDefault(e => NormalizePath(e.FullName) == NormalizePath(path))
+                    ?? ZipEntries!.FirstOrDefault(e => NormalizePath(e.FullName).EqualsIgnoringCase(NormalizePath(path)));
         if (entry == null)
             throw new FileNotFoundException($"Entry '{path}' not found in zip file '{_zipFilePath}'.");
 

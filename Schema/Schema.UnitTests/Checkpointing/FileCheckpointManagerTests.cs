@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NSubstitute;
@@ -272,6 +273,36 @@ public class FileCheckpointManagerTests
             Assert.That(parsed.StartedAt.Kind, Is.EqualTo(DateTimeKind.Utc));
             Assert.That(parsed.StartedAt, Is.InRange(before, DateTime.UtcNow.AddSeconds(1)));
         });
+    }
+
+    // A file system that keeps case holds both files, and each deploys its own object.
+    [Test]
+    public void TwoScriptsWhoseNamesDifferOnlyInCase_AreEachRun_AndEachSkippedByAResume()
+    {
+        const string upper = "Templates/Main/Views/Vw.sql", lower = "Templates/Main/Views/vw.sql";
+        var ran = new List<string>();
+        var first = new FileCheckpointManager(_tempDir);
+        foreach (var path in new[] { lower, upper }) TrackScript(first, DbScope(), "Object", path, () => ran.Add(path));
+        Assert.That(ran, Is.EqualTo(new[] { lower, upper }), "the first run");
+
+        ran.Clear();
+        var resumed = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        foreach (var path in new[] { lower, upper }) TrackScript(resumed, DbScope(), "Object", path, () => ran.Add(path));
+        Assert.That(ran, Is.Empty, "a resume");
+    }
+
+    // On Windows and macOS the path's spelling is not the file's identity: a checkpoint holding the old one still counts.
+    [Test]
+    public void AScriptRespelledOnlyInCase_IsTheSameOneToAResume_WhereTheFolderIgnoresCase()
+    {
+        var folder = Path.Join(_tempDir, "Views");
+        Directory.CreateDirectory(folder);
+        var first = new FileCheckpointManager(_tempDir);
+        first.MarkScriptCompleted(DbScope(), "Object", Path.Join(folder, "Vw.sql"));
+
+        var resumed = new FileCheckpointManager(_tempDir, adoptExisting: true);
+
+        Assert.That(resumed.HasCompletedScript(DbScope(), "Object", Path.Join(_tempDir, "views", "vw.sql")), Is.EqualTo(Directory.Exists(Path.Join(_tempDir, "views"))));
     }
 
     [Test]
