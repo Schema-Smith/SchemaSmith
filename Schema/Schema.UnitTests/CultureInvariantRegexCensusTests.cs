@@ -30,4 +30,21 @@ public class CultureInvariantRegexCensusTests
 
         Assert.That(offenders, Is.Empty, "case-insensitive regexes without RegexOptions.CultureInvariant:\n" + string.Join("\n", offenders));
     }
+
+    // The analyzers refuse a comparison that leaves the culture out, not one that asks for the host's.
+    [Test]
+    public void NoNameOrKey_IsComparedByTheHostsCulture()
+    {
+        var files = RepoSources.CSharpFiles(includeTestProjects: false);
+        Assert.That(files, Is.Not.Empty, "found no product sources to scan");
+
+        var offenders = files
+            .SelectMany(file => File.ReadLines(file).Select((line, i) => (file, line, number: i + 1)))
+            .Where(l => (l.line.Contains("StringComparer.CurrentCulture") || l.line.Contains("StringComparison.CurrentCulture"))
+                        && !l.line.TrimStart().StartsWith("//"))
+            .Select(l => $"{Path.GetRelativePath(RepoSources.Root, l.file)}:{l.number}: {l.line.Trim()}")
+            .ToList();
+
+        Assert.That(offenders, Is.Empty, "a Turkish host reads \"id\" and \"ID\" as two names here:\n" + string.Join("\n", offenders));
+    }
 }
