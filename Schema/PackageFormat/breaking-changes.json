@@ -163,6 +163,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MySQL and MariaDB: `--Validate` warns about a `TIME` value with a sign in its fraction",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB: `--Validate` checks the vector indexes of a template with `IndexOnlyTableQuenches`",
       "packageFormat": false
     },

@@ -3,7 +3,9 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 using Schema.Delivery;
+using Schema.Domain;
 using Schema.Isolators;
 
 namespace Schema.Validation.Checks;
@@ -16,13 +18,19 @@ namespace Schema.Validation.Checks;
 /// <item><c>SS-DATA-001</c> (Error): the content is not in its declared <c>ContentEncoding</c>.</item>
 /// <item><c>SS-DATA-002</c>: there is no file at the path, or the path leaves the template. An Error, or a Warning
 /// when a <c>ShouldApplyExpression</c> gates the delivery, which reads the file only when the gate is true.</item>
+/// <item><c>SS-DATA-003</c> (Warning): MySQL and MariaDB, a <c>TIME</c> value whose fraction has a sign of its own, as
+/// DataTongs 2.8.0 wrote a negative one.</item>
 /// </list>
 /// </summary>
 public sealed class DataDeliveryContentCheck : ISchemaCheck
 {
     public const string Code = "SS-DATA-001";
     public const string MissingFileCode = "SS-DATA-002";
+    public const string SignedFractionCode = "SS-DATA-003";
     private const string Category = "DataDelivery";
+
+    // A whole value, in a JSON string or an XML cell.
+    private static readonly Regex SignedFraction = new(@"(?<=["">])-\d{2,3}:[0-5]\d:[0-5]\d\.-\d{1,6}(?=[""<])", RegexOptions.Compiled | RegexOptions.CultureInvariant);
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {
@@ -46,7 +54,13 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                         continue;
                     }
 
-                    var holds = Shape(file.ReadAllText(path));
+                    var content = file.ReadAllText(path) ?? "";
+                    if (ctx.Platform.GetBasePlatform() == Platform.MySQL && SignedFraction.Matches(content) is { Count: > 0 } signed)
+                        yield return new Finding(Severity.Warning, SignedFractionCode, Category, location,
+                            $"'{delivery.ContentFile}' holds {signed.Count} TIME value{(signed.Count == 1 ? "" : "s")} with a sign in the fraction, such as '{signed[0].Value}'. " +
+                            "DataTongs 2.8.0 wrote a negative TIME that way, and a deploy stores it without its fraction or without its sign. Extract the data again.");
+
+                    var holds = Shape(content);
                     // An unknown encoding is SS-JSON-001's to report; what the file holds cannot be judged against it.
                     if (!string.IsNullOrWhiteSpace(delivery.ContentEncoding) && !delivery.ContentEncoding.Equals("Json", StringComparison.OrdinalIgnoreCase)
                         && !delivery.ContentEncoding.Equals("Xml", StringComparison.OrdinalIgnoreCase)) continue;

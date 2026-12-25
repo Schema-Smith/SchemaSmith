@@ -33,7 +33,7 @@ public class DataDeliveryContentCheckTests
     public void TearDown() => FactoryContainer.Clear();
 
     private List<Finding> Check(string declaredEncoding, string content, string contentFile = "TableContents/dbo.MediaType.tabledata",
-        string mergeType = "Insert/Update", string shouldApply = null)
+        string mergeType = "Insert/Update", string shouldApply = null, Platform platform = Platform.SqlServer)
     {
         _mockFile.Exists(ContentPath).Returns(content != null);
         _mockFile.ReadAllText(ContentPath).Returns(content);
@@ -41,8 +41,23 @@ public class DataDeliveryContentCheckTests
         table.DataDelivery.Add(new DataDelivery { ContentFile = contentFile, ContentEncoding = declaredEncoding, MergeType = mergeType, ShouldApplyExpression = shouldApply });
         var template = new Template { Name = "Main", FilePath = Path.Join(TemplateRoot, "Template.json") };
         template.Tables.Add(table);
-        var ctx = new ValidationContext(new Product { Name = "Acme", Platform = Platform.SqlServer }, new List<Template> { template }, PackagePath);
+        var ctx = new ValidationContext(new Product { Name = "Acme", Platform = platform }, new List<Template> { template }, PackagePath);
         return new DataDeliveryContentCheck().Run(ctx).ToList();
+    }
+
+    // DataTongs 2.8.0 wrote a negative TIME's fraction with a sign of its own; a deploy stores such a value without the
+    // fraction, or without its sign, and says nothing.
+    [TestCase(Platform.MySQL, null, "[{\"t\":\"-00:00:01.-50\"},{\"t\":\"-838:59:58.-999999\"}]", 2)]
+    [TestCase(Platform.MariaDb, "Xml", "<rows><row><c n=\"t\">-00:00:01.-50</c></row></rows>", 1)]
+    [TestCase(Platform.MySQL, null, "[{\"t\":\"-00:00:01.500000\",\"n\":\"see -00:00:01.-50 below\"}]", 0)]
+    [TestCase(Platform.PostgreSQL, null, "[{\"t\":\"-00:00:01.-50\"}]", 0)]
+    public void ATimeWithASignInItsFraction_IsAWarning(Platform platform, string encoding, string content, int values)
+    {
+        var findings = Check(encoding, content, platform: platform);
+
+        Assert.That(findings.Select(f => (f.Code, f.Severity)), Is.EqualTo(values == 0 ? [] : new[] { ("SS-DATA-003", Severity.Warning) }));
+        if (values > 0)
+            Assert.That(findings[0].Message, Does.Contain("'-00:00:01.-50'").And.Contain($"{values} TIME value").And.Contain("Extract the data again").And.Contain("TableContents/dbo.MediaType.tabledata"));
     }
 
     private const string Json = "[{\"media_type_id\":1}]";
