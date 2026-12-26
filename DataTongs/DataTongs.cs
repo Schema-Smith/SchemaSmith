@@ -1140,6 +1140,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         MergeScriptHelper.RefuseSridClash(_platform, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList());
 
         var mariaDb = isMariaDb ?? IsMariaDb(cmd);
+        if (mariaDb) MarkJsonReadAsText(cmd, databaseName, tableName, columns);
         var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, mariaDb)).ToList();
         var jsonObjectClause = string.Join(",\n            ", jsonObjectArgs);
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
@@ -1169,6 +1170,23 @@ ORDER BY {orderColumns};";
             }
         }
         return json.Append(']').ToString();
+    }
+
+    // Delivery reads a column with a json_valid check as JSON. JSON_OBJECT does not always: MariaDB 10.4 writes every such column as a
+    // string of its text, and later versions one whose check is the user's own, so each value came back from a delivery as that
+    // string. One stored value shows what this server does with the column.
+    private static void MarkJsonReadAsText(IDbCommand cmd, string databaseName, string tableName, List<ColumnInfo> columns)
+    {
+        if (!columns.Any(c => c.DataType.Contains("text", StringComparison.OrdinalIgnoreCase) || c.DataType.Contains("char", StringComparison.OrdinalIgnoreCase))) return;
+        var json = MergeScriptHelper.JsonColumnNames(Platform.MariaDb, cmd, databaseName, tableName);
+        foreach (var column in columns.Where(c => json.Contains(c.Name)))
+        {
+            var name = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
+            cmd.CommandText = $"SELECT JSON_OBJECT('v', {name}), {name} FROM `{Identifier.EscapeDelimited(databaseName, Platform.MySQL)}`." +
+                              $"`{Identifier.EscapeDelimited(tableName, Platform.MySQL)}` WHERE {name} IS NOT NULL LIMIT 1";
+            using var reader = cmd.ExecuteReader();
+            column.JsonReadAsText = reader.Read() && JsonText.IsStringOf(reader.GetString(0), "v", reader.GetString(1));
+        }
     }
 
     private static bool IsMariaDb(IDbCommand cmd)
@@ -1360,6 +1378,8 @@ ORDER BY c.ORDINAL_POSITION;";
         var quotedName = MySqlNameMatch.Literal(column.Name);
         var columnRef = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
         var dataType = column.DataType.ToLowerInvariant();
+        // Its own text, every digit as stored, and JSON_OBJECT takes the result as JSON.
+        if (column.JsonReadAsText) return $"{quotedName}, JSON_COMPACT({columnRef})";
 
         return dataType switch
         {
@@ -1542,5 +1562,6 @@ SELECT c.column_name, c.udt_name
         public string DataType { get; init; } = "";
         public bool ZeroFill { get; init; }
         public int DatetimePrecision { get; init; }
+        public bool JsonReadAsText { get; set; }
     }
 }

@@ -211,6 +211,7 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file not found: '{contentPath}'");
                         continue;
                     }
+                    content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})")
                         : new DeliveryContent(content, delivery.ContentEncoding ?? "Json");
@@ -521,6 +522,7 @@ public class DataDeliveryProcessor : IDataDelivery
             context.ExecuteScript?.Invoke(tableName, script);
             if (isMySql) Run(context, "COMMIT");
             delivered = true;
+            if (script.Contains(MergeScriptHelper.HeldAsTextRows, StringComparison.Ordinal)) ReportHeldAsText(context, tableName);
         }
         finally
         {
@@ -533,6 +535,18 @@ public class DataDeliveryProcessor : IDataDelivery
                 TryRun(context, $"IF OBJECTPROPERTY(OBJECT_ID(N'{target.Replace("'", "''")}'), 'TableHasIdentity') = 1 SET IDENTITY_INSERT {target} OFF");
             }
         }
+    }
+
+    // The rows may also hold a real change from a value to the string of its text, which cannot be told apart, so they are counted.
+    private static void ReportHeldAsText(DataDeliveryContext context, string tableName)
+    {
+        if (context.Command == null) return;
+        context.Command.Parameters?.Clear();
+        context.Command.CommandText = $"SELECT {MergeScriptHelper.HeldAsTextRows}";
+        var rows = Convert.ToInt64(context.Command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        if (rows > 0)
+            context.ProgressLog?.Invoke($"      {tableName}: {rows} {(rows == 1 ? "row keeps" : "rows keep")} a JSON value that the content file holds as a string of its text, " +
+                                        "as an earlier DataTongs wrote it on MariaDB. Extract the table again so that the file holds the value itself.");
     }
 
     private static void Run(DataDeliveryContext context, string sql)
@@ -605,6 +619,17 @@ public class DataDeliveryProcessor : IDataDelivery
 
     private static bool IsXml(DataDelivery delivery) =>
         string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
+
+    // Before 10.4.3 MariaDB shows a JSON column as LONGTEXT, and a string delivered to it lost its quotes, which left text that is not JSON.
+    private static string WithJsonStrings(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)
+    {
+        if (context.WhatIf || context.Command == null || context.MySqlServerVersionNum > 1004 || !MergeScriptHelper.IsMariaDbVersionNum(context.MySqlServerVersionNum)) return content;
+        var declared = (table.DeliverableColumns ?? []).Where(c => string.Equals(c.DataType?.Trim(), "JSON", StringComparison.OrdinalIgnoreCase))
+            .Select(c => Identifier.Unwrap(c.Name.Trim(), Platform.MySQL)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (declared.Count == 0) return content;
+        declared.ExceptWith(MergeScriptHelper.JsonColumnNames(Platform.MySQL, context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name));
+        return MergeScriptHelper.QuoteBareJsonStrings(content, IsXml(delivery), declared);
+    }
 
     private static DeliveryContent ContentOf(Dictionary<(IDeliverableTable Table, int Index), DeliveryContent> tableDataMap,
         IDeliverableTable table, int index, DataDelivery delivery) =>

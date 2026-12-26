@@ -2243,14 +2243,31 @@ ORDER BY rulename;";
         // and neither says so.
         var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersionNum);
         var chunked = TryChunkMySqlPayload(hasJsonTable, tokenizeScripts, tableData, out var payloadRows);
+        var isMariaDb = IsMariaDbVersionNum(rowSourceVersionNum);
+        var heldAsText = !isMariaDb || !mergeUpdate ? new HashSet<string>() : JsonHeldAsText(tokenizeScripts ? null : tableData, columns);
+        var start = tokenizeScripts || heldAsText.Count == 0 ? "" : $"SET {HeldAsTextRows} = 0;\n";
         var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,
             KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
-            portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && IsMariaDbVersionNum(rowSourceVersionNum));
+            portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText);
         if (chunked)
-            return BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter);
+            return start + BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter);
 
         var statements = (mergeUpdate ? merge.Update() : "") + merge.Insert() + (mergeDelete ? "\n" + merge.Delete(mergeFilter) : "");
-        return BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken);
+        return start + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken);
+    }
+
+    /// <summary>The session variable in which a MariaDB merge counts the rows left because the file holds their JSON value as a string of its text.</summary>
+    internal const string HeldAsTextRows = "@_ss_json_held_as_text";
+
+    // The JSON columns in which some row's string is itself JSON text; every one where the data is not known yet. A file without
+    // such a string needs neither the wider comparison nor the count, which reads the rows once more.
+    private static HashSet<string> JsonHeldAsText(string tableData, List<MySqlColumnInfo> columns)
+    {
+        var json = columns.Where(c => c.IsJson).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (json.Count == 0 || tableData == null) return json;
+        return JsonText.ParseArray(tableData).OfType<JObject>().SelectMany(row => row.Properties())
+            .Where(p => json.Contains(p.Name) && p.Value.Type == JTokenType.String && JsonText.IsJson((string)p.Value))
+            .Select(p => p.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
 
     // The key columns a delivery matches on. A key column the data does not carry (an AUTO_INCREMENT id left to the server)
@@ -2292,6 +2309,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private readonly HashSet<string> _nullSafe;
         private readonly bool _portableCollation;
         private readonly bool _hasTextTwins;
+        private readonly bool _isMariaDb;
+        private readonly ISet<string> _heldAsText;
 
         /// <param name="databaseName">The table's database.</param>
         /// <param name="tableName">The table.</param>
@@ -2300,8 +2319,10 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         /// <param name="keyColumns">The key to match on; empty when the data carries none.</param>
         /// <param name="portableCollation">A script written on one server for another names only collations every version has.</param>
         /// <param name="hasTextTwins">The row source is MariaDB's JSON_TABLE, which carries each typed value as text too.</param>
+        /// <param name="isMariaDb">The target is MariaDB, which compares two JSON documents as <see cref="SameDocumentMySql"/> says.</param>
+        /// <param name="heldAsText">The JSON columns in which a delivered string that is the stored value's own text leaves the value.</param>
         public RowMergeMySql(string databaseName, string tableName, List<MySqlColumnInfo> columns, string source, string keyColumns,
-            bool portableCollation, bool hasTextTwins)
+            bool portableCollation, bool hasTextTwins, bool isMariaDb, ISet<string> heldAsText = null)
         {
             _table = MyObjectName(databaseName, tableName);
             _source = source;
@@ -2310,6 +2331,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             _nullSafe = NullSafeKeysMySql(keyColumns);
             _portableCollation = portableCollation;
             _hasTextTwins = hasTextTwins;
+            _isMariaDb = isMariaDb;
+            _heldAsText = heldAsText;
         }
 
         private MySqlColumnInfo Column(string name) =>
@@ -2341,7 +2364,9 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                 : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"K.{MyQuote(k)} AS `_ss_key_{i}`"))}\n  FROM {_source}\n" +
                   $"  JOIN {_table} K ON {Match("jt", "K")}\n  LIMIT 18446744073709551615) AS jt";
             var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
-            return $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
+            var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
+            var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
+            return count + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
                    $"WHERE NOT ({string.Join("\n      AND ", updatable.Select(Unchanged))});\n";
         }
@@ -2350,13 +2375,15 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // both engines: MariaDB's JSON is a LONGTEXT alias with no native cast.
         private string UpdateValue(MySqlColumnInfo c) =>
             c.IsJson
-                ? $"IF(JSON_EXTRACT(Target.{MyQuote(c.Name)}, '$') <=> JSON_EXTRACT({Value(c)}, '$'), Target.{MyQuote(c.Name)}, {Value(c)})"
+                ? $"IF({SameDocumentMySql($"Target.{MyQuote(c.Name)}", Value(c), _isMariaDb, IsHeldAsText(c))}, Target.{MyQuote(c.Name)}, {Value(c)})"
                 : Value(c);
+
+        private bool IsHeldAsText(MySqlColumnInfo c) => c.IsJson && _heldAsText?.Contains(c.Name) == true;
 
         private string Value(MySqlColumnInfo c) => AssignedValueMySql(c, _hasTextTwins);
 
         private string Unchanged(MySqlColumnInfo c) =>
-            SameValueMySql(c, $"Target.{MyQuote(c.Name)}") + (_hasTextTwins ? AndReadWhole(c) : "");
+            SameValueMySql(c, $"Target.{MyQuote(c.Name)}", _isMariaDb, IsHeldAsText(c)) + (_hasTextTwins ? AndReadWhole(c) : "");
 
         /// <summary>Inserts the rows whose key is not in the table, with <paramref name="asNull"/> columns as NULL.</summary>
         public string Insert(ISet<string> asNull = null)
@@ -2540,14 +2567,11 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
         // on MariaDB from 10.11.17 and 11.4.11 (MDEV-33083). So rows already present exactly as delivered are left out. Text
         // is compared as utf8mb4 bytes, because a case-insensitive or PAD SPACE collation would call a real change equal,
-        // and a missed change is worse than an unneeded update; JSON is compared as documents, and as bytes as well, because
-        // MariaDB finds a document that is one string unequal to itself.
-        private static string SameValueMySql(MySqlColumnInfo c, string live)
+        // and a missed change is worse than an unneeded update; JSON is compared as documents.
+        private static string SameValueMySql(MySqlColumnInfo c, string live, bool isMariaDb, bool heldAsText)
         {
             var delivered = BuildSingleSelectExpressionMySql(c, "jt.");
-            if (c.IsJson)
-                return $"(JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')" +
-                       $" OR CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({delivered} USING utf8mb4) AS BINARY))";
+            if (c.IsJson) return SameDocumentMySql(live, delivered, isMariaDb, heldAsText);
             if (MySqlCharacterTypes.Contains(c.DataType))
                 return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({AsStoredMySql(c, delivered)} USING utf8mb4) AS BINARY)";
             // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.
@@ -2558,6 +2582,22 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                 return $"({live} <=> {delivered} OR COALESCE(ABS({live} - {delivered}) <= POW(2, FLOOR(LOG2(ABS({delivered}))) - 24), FALSE))";
             return $"{live} <=> {delivered}";
         }
+
+        // JSON_EXTRACT(x, '$') writes a document in the server's one form. On MariaDB the two texts are compared: compared as JSON, a
+        // document that is one string is unequal to itself, and 10.4 can crash (signal 11).
+        private static string SameDocumentMySql(string live, string delivered, bool isMariaDb, bool heldAsText)
+        {
+            if (!isMariaDb) return $"JSON_EXTRACT({live}, '$') <=> JSON_EXTRACT({delivered}, '$')";
+            var same = $"{Utf8Bytes($"JSON_EXTRACT({live}, '$')")} <=> {Utf8Bytes($"JSON_EXTRACT({delivered}, '$')")}";
+            return heldAsText ? $"({same} OR {HeldAsTextMySql(live, delivered)})" : same;
+        }
+
+        // A string that is the stored value's own text: 2026.12.0 extracted every value of some MariaDB columns so, and writing it
+        // over the value would put the string in its place. JSON_VALUE reads it, because JSON_UNQUOTE damages 4-byte characters.
+        private static string HeldAsTextMySql(string live, string delivered) =>
+            $"COALESCE(JSON_TYPE({delivered}) = 'STRING' AND {Utf8Bytes(live)} = {Utf8Bytes($"JSON_VALUE({delivered}, '$')")}, FALSE)";
+
+        private static string Utf8Bytes(string text) => $"CAST(CONVERT({text} USING utf8mb4) AS BINARY)";
 
         // The engine drops a CHAR's trailing spaces, and a VARCHAR's past its length, without refusing the value.
         private static string AsStoredMySql(MySqlColumnInfo c, string text) => c.DataType.ToLowerInvariant() switch
@@ -2860,8 +2900,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // An object or array value for a text column is written as a string holding its own text (#567): JSON_TABLE and the
     // recursive-CTE shred read a structured value into a text column as NULL, and reading it as JSON and casting it back
     // would re-normalise it (MySQL writes {"a": 1} and reads 2.50 as 2.5). Only values directly in a row are rewritten.
-    // everyValue does the same to strings, numbers and booleans; a null is left as it is.
-    internal static string StringifyRowStructures(string json, ISet<string> keys, bool everyValue = false)
+    // everyValue does the same to strings, numbers and booleans; a null is left as it is. bareStrings does it to a string that is
+    // not itself JSON text.
+    internal static string StringifyRowStructures(string json, ISet<string> keys, bool everyValue = false, bool bareStrings = false)
     {
         if (json == null || keys.Count == 0) return json;
         var sb = new StringBuilder(json.Length + 64);
@@ -2882,9 +2923,16 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                 }
                 continue;
             }
-            if (everyValue && depth == 2 && valueKey != null && keys.Contains(valueKey) && (ch is '"' or '-' or 't' or 'f' or (>= '0' and <= '9')))
+            if (depth == 2 && valueKey != null && keys.Contains(valueKey) && ((everyValue && (ch is '"' or '-' or 't' or 'f' or (>= '0' and <= '9'))) || (bareStrings && ch == '"')))
             {
                 var past = EndOfScalar(json, i);
+                if (!everyValue && JsonText.IsJson(UnescapedKey(json.Substring(i + 1, past - i - 2))))
+                {
+                    sb.Append(json, i, past - i);
+                    i = past - 1;
+                    valueKey = null;
+                    continue;
+                }
                 sb.Append('"').Append(json.Substring(i, past - i).Replace("\\", "\\\\").Replace("\"", "\\\"")).Append('"');
                 i = past - 1;
                 valueKey = null;
@@ -2921,6 +2969,22 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             sb.Append(ch);
         }
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// A content file with each string under the named columns that is not JSON text written as the JSON string it is
+    /// (<c>text</c> as <c>"text"</c>). For a column the package declares JSON and the server shows as text: a string that is JSON text
+    /// is left, because DataTongs writes every value of such a column so.
+    /// </summary>
+    internal static string QuoteBareJsonStrings(string content, bool isXml, ISet<string> columns)
+    {
+        if (string.IsNullOrWhiteSpace(content) || columns.Count == 0) return content;
+        if (!isXml) return StringifyRowStructures(content, columns, bareStrings: true);
+        var document = System.Xml.Linq.XDocument.Parse(content, System.Xml.Linq.LoadOptions.PreserveWhitespace);
+        var bare = document.Descendants("row").SelectMany(row => row.Elements("c"))
+            .Where(c => columns.Contains((string)c.Attribute("n") ?? "") && !JsonText.IsJson(c.Value)).ToList();
+        foreach (var c in bare) c.Value = Newtonsoft.Json.JsonConvert.ToString(c.Value);
+        return bare.Count == 0 ? content : document.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
     }
 
     private static string UnescapedKey(string key) =>

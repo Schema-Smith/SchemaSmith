@@ -318,8 +318,8 @@ public class MergeScriptHelperTests
         });
     }
 
-    private static MergeScriptHelper.RowMergeMySql MergeOf(List<MergeScriptHelper.MySqlColumnInfo> columns, string keys = "`Id`") =>
-        new("db", "t", columns, "(SELECT 1) AS jt", keys, portableCollation: false, hasTextTwins: false);
+    private static MergeScriptHelper.RowMergeMySql MergeOf(List<MergeScriptHelper.MySqlColumnInfo> columns, string keys = "`Id`", bool isMariaDb = false, params string[] heldAsText) =>
+        new("db", "t", columns, "(SELECT 1) AS jt", keys, portableCollation: false, hasTextTwins: false, isMariaDb, heldAsText.ToHashSet());
 
     private static int CountOf(string haystack, string needle)
     {
@@ -3137,6 +3137,48 @@ public class MergeScriptHelperTests
 
     // Paired with JsonColumnNullDeliveryTests: a JSON null read into a JSON column was stored as the JSON value null on
     // MySQL 8.0.11-8.0.20 and MariaDB 10.3 on (every row source there yields it), where current MySQL stores SQL NULL.
+    [TestCase("[{\"id\":\"a\",\"doc\":\"text\"}]", "[{\"id\":\"a\",\"doc\":\"\\\"text\\\"\"}]", TestName = "QuoteBareJsonStrings_QuotesTextThatIsNotJson_InThatColumnOnly")]
+    [TestCase("[{\"DOC\":\"say \\\"x\\\"\"}]", "[{\"DOC\":\"\\\"say \\\\\\\"x\\\\\\\"\\\"\"}]", TestName = "QuoteBareJsonStrings_KeepsAnEscapeInsideTheString")]
+    [TestCase("[{\"doc\":\"\\\"text\\\"\"},{\"doc\":\"1\"},{\"doc\":\"{\\\"a\\\": 1.50}\"},{\"doc\":null},{\"doc\":2.50}]", null, TestName = "QuoteBareJsonStrings_LeavesJsonText_AndEveryOtherValue")]
+    public void QuoteBareJsonStrings_Json(string content, string expected) =>
+        Assert.That(MergeScriptHelper.QuoteBareJsonStrings(content, false, new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "doc" }), Is.EqualTo(expected ?? content));
+
+    [Test]
+    public void QuoteBareJsonStrings_Xml_QuotesTextThatIsNotJson_AndLeavesTheRest()
+    {
+        const string content = "<rows><row><c n=\"id\">a</c><c n=\"doc\">te&lt;xt</c></row><row><c n=\"doc\">\"x\"</c></row><row><c n=\"doc\">1</c></row></rows>";
+        Assert.That(MergeScriptHelper.QuoteBareJsonStrings(content, true, new HashSet<string> { "doc" }), Is.EqualTo(content.Replace(">te&lt;xt<", ">\"te&lt;xt\"<")));
+    }
+
+    // MariaDB 10.4 crashed comparing one JSON_EXTRACT result with another, so there neither is compared as JSON.
+    [Test]
+    public void RowMergeMySql_OnMariaDb_ComparesTheTextOfTwoDocuments_NeverTheDocuments()
+    {
+        var update = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "j", DataType = "longtext", IsJson = true }], isMariaDb: true).Update();
+        const string same = "CAST(CONVERT(JSON_EXTRACT(Target.`j`, '$') USING utf8mb4) AS BINARY) <=> CAST(CONVERT(JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
+        Assert.Multiple(() =>
+        {
+            Assert.That(CountOf(update, same), Is.EqualTo(2), "the value kept or replaced, and the row filter:\n" + update);
+            Assert.That(update, Does.Not.Contain("<=> JSON_EXTRACT"));
+            Assert.That(update, Does.Not.Contain("JSON_VALUE").And.Not.Contain(MergeScriptHelper.HeldAsTextRows), "a file that holds no value as text gets no wider comparison and no count");
+        });
+    }
+
+    // A string of the stored value's own text leaves the value, in that column alone, and the rows are counted before the update.
+    [Test]
+    public void RowMergeMySql_OnMariaDb_LeavesAndCountsAValueTheFileHoldsAsText_OnlyInTheColumnsThatHoldOne()
+    {
+        var update = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "j", DataType = "longtext", IsJson = true },
+            new() { Name = "k", DataType = "longtext", IsJson = true }], isMariaDb: true, heldAsText: "j").Update();
+        const string held = " = CAST(CONVERT(JSON_VALUE(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
+        Assert.Multiple(() =>
+        {
+            Assert.That(CountOf(update, held), Is.EqualTo(3), "the count, the value kept or replaced, and the row filter:\n" + update);
+            Assert.That(CountOf(update, "JSON_VALUE("), Is.EqualTo(3), "no other column takes it:\n" + update);
+            Assert.That(update, Does.StartWith($"SET {MergeScriptHelper.HeldAsTextRows} = {MergeScriptHelper.HeldAsTextRows} + (SELECT COUNT(*)"));
+        });
+    }
+
     // Every read of a delivered JSON column, the insert and the row compare alike, maps it to SQL NULL.
     [Test]
     public void BuildSingleSelectExpressionMySql_AJsonColumn_ReadsAJsonNullAsSqlNull()
@@ -3364,7 +3406,7 @@ public class MergeScriptHelperTests
     public void RowMergeMySql_AKeyLongerThanItsColumn_MatchesNoRow(string type, string expected)
     {
         var merge = new MergeScriptHelper.RowMergeMySql("db", "t", [new() { Name = "k", DataType = type, CharMaxLength = 20 }, new() { Name = "a", DataType = "int" }],
-            "(SELECT 1) AS jt", "`k`", portableCollation: false, hasTextTwins: false);
+            "(SELECT 1) AS jt", "`k`", portableCollation: false, hasTextTwins: false, isMariaDb: false);
         Assert.Multiple(() =>
         {
             Assert.That(merge.Update(), Does.Contain(expected));
@@ -3389,5 +3431,5 @@ public class MergeScriptHelperTests
     private static MergeScriptHelper.RowMergeMySql TextKeyMerge(string characterSet, string collation, bool portable) =>
         new("db", "t",
             [new() { Name = "k", DataType = "varchar", CharMaxLength = 20, CharacterSet = characterSet, Collation = collation }, new() { Name = "a", DataType = "int" }],
-            "(SELECT 1) AS jt", "`k`", portable, hasTextTwins: false);
+            "(SELECT 1) AS jt", "`k`", portable, hasTextTwins: false, isMariaDb: false);
 }

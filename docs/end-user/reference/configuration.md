@@ -336,6 +336,7 @@ MySQL/MariaDB connection property 'ConnectionReset=False' was ignored: every con
 
 - **`--NoEncrypt`** turns encryption off; **`--Encrypt`** forces it on. The switch sets the correct property for the target engine (SQL Server `Encrypt`, PostgreSQL `SSL Mode`, MySQL/MariaDB `SslMode`) and wins over `ConnectionProperties`. Use `--NoEncrypt` for an older or hardened SQL Server instance that classic `sqlcmd` reaches unencrypted but whose TLS handshake the modern driver cannot complete.
 - Or set it explicitly through `ConnectionProperties` (`Encrypt` for SQL Server, `SslMode`/`SSL Mode` for MySQL/PostgreSQL), or with the equivalent `--Target__ConnectionProperties__Encrypt=false` override.
+- **Checking the server's certificate on MySQL and MariaDB:** set `SslMode` to `VerifyFull`, and `SslCa` to the certificate file of the authority that issued the server's certificate. Without `SslCa` the authority must be one the machine already trusts, so a certificate the server made for itself is refused. `Preferred` and `Required` encrypt without checking. `DeferCertificateValidation=True`, which works only without `SslCa`, accepts a certificate that no authority confirms and lets a MariaDB 11.4 or later server vouch for it during the login. Leave it off on a network you do not trust.
 
 ### Full connection string override
 

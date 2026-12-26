@@ -11,4 +11,7 @@ public interface IDeliverableColumn
 {
     string Name { get; }
     bool Nullable { get; }
+
+    /// <summary>The type the package declares, or null where the implementation does not carry it.</summary>
+    string DataType => null;
 }

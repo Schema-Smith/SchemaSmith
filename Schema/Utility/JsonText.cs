@@ -63,6 +63,13 @@ public static class JsonText
         }
     }
 
+    /// <summary>Whether the object's member is a string holding exactly this text, rather than the value the text is.</summary>
+    public static bool IsStringOf(string json, string member, string text)
+    {
+        using var document = System.Text.Json.JsonDocument.Parse(json, new System.Text.Json.JsonDocumentOptions { MaxDepth = 1000 });
+        return document.RootElement.GetProperty(member) is { ValueKind: System.Text.Json.JsonValueKind.String } value && value.GetString() == text;
+    }
+
     /// <summary>
     /// The JSON text with the whitespace between tokens removed. Done on the text, not by parsing and writing it back,
     /// so every number keeps its digits exactly as written; whitespace inside a string is kept.

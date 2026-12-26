@@ -250,11 +250,12 @@ fi
 # FLOOR_RESUME=1 leaves out the bands that have passed on the same inputs, in an earlier or a stopped run, so a sweep can
 # also be made of filtered runs: the gate is recorded by the run after which every band has passed.
 # Each band's result, with its times, goes to bands.txt as the band ends, so a stopped sweep leaves what it knows.
-RED=0; band=""
+# A project that fails names its band RED at once, and the last line names every red band: search for RED, nothing else.
+RED=0; red_bands=""; band=""
 end_band() {
   [ -n "$band" ] || return 0
   local result=green
-  [ "$FAILED" = "0" ] || { result=RED; RED=1; }
+  [ "$FAILED" = "0" ] || { result=RED; RED=1; red_bands="$red_bands $band"; }
   mkdir -p "$TRX_DIR"
   echo "$band: $result, $band_started to $(date '+%m-%d %H:%M:%S')" | tee -a "$TRX_DIR/bands.txt" | sed 's/^/  /'
   [ "$result" != "green" ] || [ -z "$inputs" ] || gate_py band-pass floor "$band_name" "$inputs"
@@ -366,6 +367,7 @@ for f in "${FLOORS[@]}"; do
     else
       FAILED=1
       echo "  $(basename "$proj" .csproj): ${summary:-NO RESULT} (exit $rc)"
+      echo "  $band: RED so far, by $(basename "$proj" .csproj)"
       echo "$out" | "$py" -B scripts/suite_processes.py summary --failures-only | head -24 | sed 's/^/    /'
       echo "$out" | grep -aE 'Error occurred while kindling|Unknown column|Unknown system variable|error in your SQL syntax|SetUp failed' | head -8 | sed 's/^/    /'
       # The full output, so a failure that does not reproduce alone still has its message.
@@ -403,7 +405,7 @@ elif [ "$FAILED" = "0" ]; then
   echo "PASS: every version floor is green."
   echo "Run scripts/check-sweep-record.sh and the pre-push lint too -- this covers only the engine floors."
 else
-  echo "FAIL: at least one floor is red. Fix before pushing; a CI round-trip costs a full three-engine matrix."
+  echo "FAIL: RED:$red_bands. Fix before pushing; a CI round-trip costs a full three-engine matrix."
 fi
 [ "$FAILED" = "0" ] && [ -z "$left" ] && gate_record floor
 exit $FAILED

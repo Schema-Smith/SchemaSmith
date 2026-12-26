@@ -196,7 +196,9 @@ public class TableFileNameReconciliationTests
         finally
         {
             ExecSource("DROP VIEW IF EXISTS public.\"Pair\", public.pair");
-            ExecServer($"DROP DATABASE IF EXISTS \"{TargetDb}\" WITH (FORCE)");
+            // WITH (FORCE) is PostgreSQL 13; ending the sessions first works on every supported version.
+            ExecServer($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{TargetDb}' AND pid <> pg_backend_pid()");
+            ExecServer($"DROP DATABASE IF EXISTS \"{TargetDb}\"");
         }
     }
 

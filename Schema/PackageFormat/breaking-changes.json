@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MariaDB: `SslMode` `VerifyCA` or `VerifyFull` needs a certificate the machine trusts",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: a column change under a schema-bound security policy holds the changed tables until it is done",
       "packageFormat": false
     },

@@ -90,6 +90,38 @@ public abstract class JsonColumnNullDeliverySharedTests : ObjectScriptDeployFixt
             });
     }
 
+    // 2026.12.0 wrote a JSON value of some MariaDB columns as a string of its text. Such a string leaves the value it is the text of,
+    // and because a real change to that string looks the same, the log says how many rows were left.
+    [Test]
+    public void AStringOfTheStoredValuesText_LeavesTheRow_AndTheLogCountsThem()
+    {
+        if (Platform != Schema.Domain.Platform.MariaDb) Assert.Ignore("Only MariaDB wrote such a file.");
+        // More rows than one piece of the payload where the server has no JSON_TABLE.
+        var more = string.Join("", Enumerable.Range(10, 700).Select(i => $", {{ \"id\": {i}, \"j\": \"{i}\" }}"));
+        WritePackageFor("jn_rows", "true",
+            "[ { \"id\": 1, \"j\": \"{\\\"a\\\": 1}\" }, { \"id\": 2, \"j\": \"\\\"x\\\"\" }, { \"id\": 3, \"j\": \"false\" }, { \"id\": 4, \"j\": \"plain\" }" + more + " ]");
+        Deploy(deliverData: false);
+        Exec("INSERT INTO jn_rows VALUES (1, '{\"a\": 1}'), (2, '\"x\"'), (3, 'true'), (4, '\"plain\"')" + string.Concat(Enumerable.Range(10, 700).Select(i => $", ({i}, '{i}')")));
+
+        var held = Deploy(expectSuccess: false, deliverData: true);
+        var rows = Scalar("SELECT GROUP_CONCAT(j ORDER BY id SEPARATOR ' | ') FROM jn_rows WHERE id < 10");
+        var numbers = Count("SELECT COUNT(*) FROM jn_rows WHERE id >= 10 AND JSON_TYPE(j) = 'INTEGER'");
+        WriteFile("", "jn_rows.tabledata", """[ { "id": 1, "j": { "a": 1 } }, { "id": 2, "j": "x" }, { "id": 3, "j": "false" }, { "id": 4, "j": "plain" } ]""");
+        var right = Deploy(expectSuccess: false, deliverData: true);
+
+        const string line = "holds as a string of its text";
+        Assert.Multiple(() =>
+        {
+            Assert.That(held.Failure?.Error, Is.Null, "the delivery failed: " + ErrorLines(held));
+            Assert.That(rows, Is.EqualTo("{\"a\": 1} | \"x\" | \"false\" | \"plain\""), "only the row whose value differs from the string's text is written");
+            Assert.That(numbers, Is.EqualTo(700), "a number whose text the file holds stays a number");
+            Assert.That(held.Log.Count(l => l?.Contains(line) == true), Is.EqualTo(1), "one line for the table: " + string.Join("\n", held.Log));
+            Assert.That(held.Log.Any(l => l?.Contains("jn_rows: 702 rows keep a JSON value that the content file " + line) == true), Is.True, "the table and the rows left: " + string.Join("\n", held.Log.Where(l => l?.Contains(line) == true)));
+            Assert.That(right.Failure?.Error, Is.Null, "the second delivery failed: " + ErrorLines(right));
+            Assert.That(right.Log.Where(l => l?.Contains(line) == true), Is.Empty, "a file that holds the values themselves leaves nothing to say");
+        });
+    }
+
     private void WritePackageFor(string table, string nullable, string payload)
     {
         WritePackage("");

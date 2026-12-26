@@ -830,14 +830,128 @@ public abstract class DataTongsEndToEndSharedTests
                 if (!string.IsNullOrWhiteSpace(batch))
                     Exec(batch);
 
+            // MariaDB keeps a JSON column as the text it was given, and JSON_EXTRACT, read where JSON_TABLE cannot be used, writes a
+            // space after each colon and comma.
+            var spaced = Platform == Platform.MariaDb && !script.Contains("JSON_TABLE(");
+            string Text(string row) => spaced ? $"JSON_COMPACT({row}.doc)" : $"CAST({row}.doc AS CHAR)";
             command.CommandText = $@"SELECT COALESCE(GROUP_CONCAT(CONCAT(s.id, ': ', COALESCE(CAST(d.doc AS CHAR), '<NULL>'), ' ', COALESCE(d.note, '')) ORDER BY s.id SEPARATOR ', '), '')
                 FROM `{_testDb}`.`{sourceTable}` s LEFT JOIN `{_testDb}`.`{targetTable}` d ON d.id = s.id
-                WHERE d.id IS NULL OR NOT (JSON_TYPE(s.doc) <=> JSON_TYPE(d.doc)) OR NOT (CAST(s.doc AS CHAR) <=> CAST(d.doc AS CHAR)) OR NOT (s.note <=> d.note)";
+                WHERE d.id IS NULL OR NOT (JSON_TYPE(s.doc) <=> JSON_TYPE(d.doc)) OR NOT ({Text("s")} <=> {Text("d")}) OR NOT (s.note <=> d.note)";
             Assert.That(Convert.ToString(command.ExecuteScalar()), Is.Empty, "the list names each row that did not arrive equal; the file: " + xml);
         }
         finally
         {
             foreach (var table in new[] { sourceTable, targetTable }) Exec($"DROP TABLE IF EXISTS `{_testDb}`.`{table}`");
+        }
+    }
+
+    // Runs below MariaDB 10.6 too. MariaDB 10.4 has the check that marks a column as JSON, but its JSON_OBJECT wrote such a column as a
+    // string of its text, so every value was delivered as that string. From 10.5 the same held for a text column with a check of its
+    // own. And comparing two JSON_EXTRACT results in the merge ended the 10.4 server itself.
+    [TestCase("Json")]
+    [TestCase("Xml")]
+    public void AnExtractedJsonColumn_DeliveredBack_KeepsEveryValue_AndUpdatesNoRowThatHasIt(string encoding)
+    {
+        if (Platform == Platform.MySQL && _serverVersionNum < 800) Assert.Ignore("Data delivery requires JSON_TABLE on MySQL (8.0).");
+        using var command = _connection.CreateCommand();
+        var name = $"_e2e_jrt_{Guid.NewGuid():N}"[..28];
+        string source = $"`{_testDb}`.`{name}_s`", target = $"`{_testDb}`.`{name}_t`", writes = $"`{_testDb}`.`{name}_w`";
+        void Exec(string sql)
+        {
+            command.CommandText = sql;
+            command.ExecuteNonQuery();
+        }
+        try
+        {
+            foreach (var table in new[] { source, target })
+                Exec($"CREATE TABLE {table} (id INT PRIMARY KEY, doc JSON NULL, own LONGTEXT NULL, plain LONGTEXT NULL, CONSTRAINT `{name}_{(table == source ? "cs" : "ct")}` CHECK (json_valid(`own`)))");
+            string[] documents = ["{\"a\":1,\"b\":[1.50,null]}", "\"text\"", "\"1\"", "\"null\"", "\"{}\"", "1", "true", "[]"];
+            foreach (var table in new[] { source, target })
+                Exec($"INSERT INTO {table} VALUES " + string.Join(", ", documents.Select((d, i) => $"({i}, '{d}', '{d}', '{d}')")) + ", (99, NULL, NULL, NULL)");
+            Exec($"CREATE TABLE {writes} (id INT NOT NULL)");
+            Exec($"CREATE TRIGGER `{_testDb}`.`{name}_u` AFTER UPDATE ON {target} FOR EACH ROW INSERT INTO {writes} VALUES (NEW.id)");
+
+            var content = _dataTongs.GetTableDataJson(command, _dataTongs.GetSelectColumns(command, _testDb, name + "_s"), _testDb, name + "_s", "`id`", null);
+            if (encoding == "Xml") content = _dataTongs.ToDeliveryXml(command, content, _testDb, name + "_s");
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, name + "_t", content, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum, contentEncoding: encoding);
+            // SchemaQuench installs the helper in every database it deploys to.
+            if (script.Contains("SchemaSmith_JsonScalarStr")) ForgeKindler.KindleTheForge(command, Platform);
+            void Deliver()
+            {
+                foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries))
+                    if (!string.IsNullOrWhiteSpace(batch))
+                        Exec(batch);
+            }
+            // A MariaDB JSON column keeps its text, which the row source may space differently.
+            string Text(string row, string column) => Platform == Platform.MariaDb && column != "plain" ? $"JSON_COMPACT({row}.{column})" : $"CAST({row}.{column} AS CHAR)";
+            string Changed()
+            {
+                command.CommandText = "SELECT COALESCE(GROUP_CONCAT(CONCAT_WS(' ', s.id, s.plain, 'is now', d.doc, d.own, d.plain) ORDER BY s.id SEPARATOR ' | '), '') " +
+                    $"FROM {source} s LEFT JOIN {target} d ON d.id = s.id WHERE d.id IS NULL OR " +
+                    string.Join(" OR ", new[] { "doc", "own", "plain" }.Select(c => $"NOT ({Text("s", c)} <=> {Text("d", c)})"));
+                return Convert.ToString(command.ExecuteScalar());
+            }
+
+            Deliver();
+            command.CommandText = $"SELECT COUNT(*) FROM {writes}";
+            var updated = Convert.ToInt32(command.ExecuteScalar());
+            var overTheSameRows = Changed();
+            Exec($"DELETE FROM {target}");
+            Deliver();
+            Assert.Multiple(() =>
+            {
+                Assert.That(overTheSameRows, Is.Empty, "rows that already held the values; the file: " + content);
+                Assert.That(updated, Is.EqualTo(0), "rows written although they held the delivered values");
+                Assert.That(Changed(), Is.Empty, "rows delivered into the empty table; the file: " + content);
+            });
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS {source}, {target}, {writes}");
+        }
+    }
+
+    // A content file 2026.12.0 extracted from MariaDB 10.4 holds each JSON value as a string of its text. Delivered over the rows it came
+    // from, it changes none of them; a value that did change is written.
+    [Test]
+    public void AFileHoldingJsonValuesAsStringsOfTheirText_LeavesTheRowsThatHoldThem()
+    {
+        if (Platform != Platform.MariaDb) Assert.Ignore("Only MariaDB wrote such a file.");
+        using var command = _connection.CreateCommand();
+        var table = $"_e2e_jold_{Guid.NewGuid():N}"[..28];
+        string Rows()
+        {
+            command.CommandText = $"SELECT GROUP_CONCAT(CONCAT(id, ' ', own) ORDER BY id SEPARATOR ' | ') FROM `{_testDb}`.`{table}`";
+            return Convert.ToString(command.ExecuteScalar());
+        }
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` (id INT PRIMARY KEY, own LONGTEXT CHARACTER SET utf8mb4 NULL, n INT, CHECK (json_valid(`own`)))";
+            command.ExecuteNonQuery();
+            string[] stored = ["{\"a\": 1,\"p\":\"x/y\"}", "\"text\"", "1", "true", "[1, 2]", "\"caf\u00e9 \U0001f600\"", "2"];
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{table}` VALUES " + string.Join(", ", stored.Select((d, i) => $"({i}, '{d}', 1)"));
+            command.ExecuteNonQuery();
+            var before = Rows();
+            var file = "[" + string.Join(",", stored.Select((d, i) => $"{{\"id\":{i},\"own\":{Newtonsoft.Json.JsonConvert.SerializeObject(i == 6 ? "3" : d)},\"n\":2}}")) + "]";
+
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, table, file, "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: DeliveryVersionNum);
+            if (script.Contains("SchemaSmith_JsonScalarStr")) ForgeKindler.KindleTheForge(command, Platform);
+            foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            Assert.That(Rows(), Is.EqualTo(before.Replace("6 2", "6 \"3\"")), "every row was written, for its column n");
+            command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{table}` WHERE n = 2";
+            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(stored.Length), "setup: the update reached every row");
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{table}`";
+            command.ExecuteNonQuery();
         }
     }
 

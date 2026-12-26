@@ -25,6 +25,32 @@ public class TestDatabaseDropUseTests
             .Where(line => !line.StartsWith("//", StringComparison.Ordinal))
             .Where(line => SqlServerDrop.IsMatch(line) || (file.Contains("/SqlServer/", StringComparison.Ordinal) && AnyDrop.IsMatch(line)));
 
+    // PostgreSQL 13's form. The floor is 12, where the drop is a syntax error after the test's own work has passed.
+    internal static IEnumerable<string> ForcedDropsIn(string text) =>
+        text.Split('\n').Select(line => line.Trim())
+            .Where(line => !line.StartsWith("//", StringComparison.Ordinal))
+            .Where(line => Regex.IsMatch(line.Split(" //")[0], @"\bDROP\s+DATABASE\b.*\bFORCE\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+
+    [Test]
+    public void NoTestDatabase_IsDroppedWithForce_WhichPostgreSql12DoesNotHave()
+    {
+        var tests = Tests();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(tests, Is.Not.Empty, "the search found no integration test to read");
+            Assert.That(tests.SelectMany(f => ForcedDropsIn(f.Text).Select(line => $"{f.File}: {line}")), Is.Empty,
+                "end the database's sessions with pg_terminate_backend, then drop it plainly");
+        });
+    }
+
+    [TestCase("Run($\"DROP DATABASE IF EXISTS \\\"{db}\\\" WITH (FORCE)\");", true)]
+    [TestCase("Run($\"DROP DATABASE {db} (FORCE)\");", true)]
+    [TestCase("Run($\"DROP DATABASE {db}\"); // WITH (FORCE) is PostgreSQL 13", false)]
+    [TestCase("// DROP DATABASE x WITH (FORCE)", false)]
+    public void TheSearch_KnowsAForcedDrop(string line, bool forced) =>
+        Assert.That(ForcedDropsIn(line).Any(), Is.EqualTo(forced));
+
     private static IReadOnlyList<(string File, string Text)> Tests() =>
         RepoSources.CSharpFiles(includeTestProjects: true)
             .Select(path => (File: Path.GetRelativePath(RepoSources.Root, path).Replace('\\', '/'), Path: path))

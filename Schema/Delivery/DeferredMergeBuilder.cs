@@ -68,7 +68,7 @@ internal static class DeferredMergeBuilder
             {
                 var columns = MergeScriptHelper.GetColumnInfoMySql(cmd, schema, table, excludeAutoIncrement: false);
                 var merge = new MergeScriptHelper.RowMergeMySql(schema, table, columns, "",
-                    MergeScriptHelper.KeysInDataMySql(cmd, schema, table, unit.KeyColumns, columns), portableCollation: false, hasTextTwins: false);
+                    MergeScriptHelper.KeysInDataMySql(cmd, schema, table, unit.KeyColumns, columns), portableCollation: false, hasTextTwins: false, isMariaDb: false);
                 clears.Add(merge.ClearAdded(deferred, unit.AddedRows));
                 deletes.Insert(0, merge.DeleteAdded(unit.AddedRows));
                 continue;
@@ -491,7 +491,7 @@ internal static class DeferredMergeBuilder
         // Pass 1 only adds the rows the table lacks; pass 2 merges every row, this time with the deferred columns.
         var merge = new MergeScriptHelper.RowMergeMySql(db, table, columns, jsonSource,
             MergeScriptHelper.KeysInDataMySql(cmd, db, table, keyColumns, columns), portableCollation: false,
-            hasTextTwins: MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum) && MergeScriptHelper.IsMariaDbVersionNum(versionNum));
+            hasTextTwins: MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum) && MergeScriptHelper.IsMariaDbVersionNum(versionNum), isMariaDb: MergeScriptHelper.IsMariaDbVersionNum(versionNum));
         if (addedRows != null && !merge.HasKey)
             throw new InvalidOperationException($"`{db}`.`{table}` references rows that are delivered with it, so its rows are added first and the references " +
                                                 "filled after, which needs a key to find them by, and neither the table nor the data has one. Set MatchColumns.");
