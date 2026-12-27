@@ -116,7 +116,17 @@ BEGIN
        OR (s."ObjectType" = 'foreignKey' AND s."Enforced" AND NOT s."LiveEnforced")
        OR (s."Enforced" AND s."Validated" AND s."LiveEnforced" AND NOT s."LiveValidated");
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
-  IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
+  IF p_WhatIf THEN
+    CALL "SchemaSmith"."RecordWouldChanges"(sql_script);
+  ELSE
+    -- Validated by now, a constraint is done with its note: one someone leaves NOT VALID from here on is theirs.
+    DELETE FROM "SchemaSmith"."ExpressionMap" m
+     USING temp_constraint_states s, pg_catalog.pg_constraint con
+     WHERE m."ObjectKind" = 'CONSTRAINT' AND m."Slot" = 'validation'
+       AND m."ObjectSchema" = s."TableSchema" AND m."ObjectTable" = s."TableName" AND m."ObjectName" = s."Name"
+       AND con.conrelid = to_regclass("SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName"))
+       AND con.conname = s."Name" AND con.convalidated;
+  END IF;
 
   DROP TABLE IF EXISTS temp_constraint_states;
 END $$;

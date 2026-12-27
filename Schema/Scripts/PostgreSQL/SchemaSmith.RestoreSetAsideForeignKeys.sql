@@ -210,14 +210,15 @@ BEGIN
               END LOOP;
               RAISE;
             -- Rows written before the deploy failed break it: it comes back NOT VALID, as it still guards every row written
-            -- from now on, and the run says so.
+            -- from now on, and the run says so. Noted, so the next deploy validates it.
             ELSIF SQLSTATE = '23503' AND (v_Key."ForDelivery" OR p_AfterFailure) THEN
               DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys"
                WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
               EXECUTE rtrim(v_Sql, ';') || ' NOT VALID;';
+              CALL "SchemaSmith"."NotePendingValidation"(v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName");
               INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
                 VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'created', 'restoredNotValidated');
-              RAISE NOTICE 'WARNING: Foreign key %.% is back as it was before this deploy, and not validated: stored rows break it. Once they fit, validate it with: ALTER TABLE % VALIDATE CONSTRAINT %;',
+              RAISE NOTICE 'WARNING: Foreign key %.% is back as it was before this deploy, and not validated: stored rows break it, and every deploy that declares this key fails until they fit. Once they do, the next deploy validates it, or run: ALTER TABLE % VALIDATE CONSTRAINT %;',
                 v_Child, quote_ident(v_Key."KeyName"), v_Child, quote_ident(v_Key."KeyName");
             ELSIF SQLSTATE = '23503' AND v_RecordedNotValid THEN
               v_Failed := COALESCE(v_Failed || '; ', '') || v_Child || '.' || quote_ident(v_Key."KeyName")

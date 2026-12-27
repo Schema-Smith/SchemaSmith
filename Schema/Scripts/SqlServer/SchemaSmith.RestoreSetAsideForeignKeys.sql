@@ -193,7 +193,8 @@ BEGIN
                  OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
               DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
             -- Rows written before the deploy failed break it: it comes back without a check of the rows, as it still guards
-            -- every row written from now on, and the run says so.
+            -- every row written from now on, and the run says so. Noted in ExpressionMap, so the next deploy validates it
+            -- (ConstraintStateQuench); not a NOT FOR REPLICATION key, which the engine never trusts.
             ELSE IF ERROR_NUMBER() = 547 AND (@v_RsForDelivery = 1 OR @AfterFailure = 1)
             BEGIN
               BEGIN TRY
@@ -202,11 +203,20 @@ BEGIN
                 DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
                 SET @v_RsSql = REPLACE(@v_RsSql, ' WITH CHECK ADD CONSTRAINT ', ' WITH NOCHECK ADD CONSTRAINT ')
                 EXEC(@v_RsSql)
+                IF @v_RsNfr = 0
+                BEGIN
+                  DELETE FROM SchemaSmith.ExpressionMap
+                   WHERE [ObjectSchema] = @v_RsSchema AND [ObjectTable] = @v_RsTable AND [ObjectKind] = 'CONSTRAINT' AND [ObjectName] = @v_RsKey AND [Slot] = 'validation'
+                  INSERT INTO SchemaSmith.ExpressionMap ([ObjectSchema], [ObjectTable], [ObjectKind], [ObjectName], [Slot], [AuthoredText], [CanonicalText], [PlatformName], [EngineVersion], [UpdatedUtc])
+                    VALUES (@v_RsSchema, @v_RsTable, 'CONSTRAINT', @v_RsKey, 'validation', 'pending', '', 'SqlServer', CONVERT(VARCHAR(50), SERVERPROPERTY('ProductVersion')), SYSUTCDATETIME())
+                END
                 INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
                   VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'created', 'restoredNotValidated')
                 COMMIT TRANSACTION
                 IF @v_RsXactAbort = 0 SET XACT_ABORT OFF
-                SET @v_RsNotValidated = 'WARNING: Foreign key ' + @v_RsLabel + ' is back as it was before this deploy, and not validated: stored rows break it. Once they fit, validate it with: ALTER TABLE '
+                SET @v_RsNotValidated = 'WARNING: Foreign key ' + @v_RsLabel + ' is back as it was before this deploy, and not validated: stored rows break it' + CASE WHEN @v_RsNfr = 0
+                                        THEN ', and every deploy that declares this key fails until they fit. Once they do, the next deploy validates it, or run: ALTER TABLE '
+                                        ELSE '. Once they fit, check them with: ALTER TABLE ' END
                                         + @v_RsChild + ' WITH CHECK CHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';'
                 RAISERROR('%s', 10, 100, @v_RsNotValidated) WITH NOWAIT
               END TRY

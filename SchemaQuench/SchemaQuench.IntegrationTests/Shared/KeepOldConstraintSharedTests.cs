@@ -60,7 +60,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     private string _startingTablesFailure;
 
     /// <summary>How many tests start from a parent and a child: one set of the two is deployed for each.</summary>
-    protected virtual int ForeignKeyTests => ChangedKeyComesOffForRows ? 15 : 7;
+    protected virtual int ForeignKeyTests => ChangedKeyComesOffForRows ? 17 : 7;
 
     private void DeployStartingTables()
     {
@@ -256,12 +256,12 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
                            { "Name": "uq_{{Parent}}_k", "Unique": true, "IndexColumns": "k" } ] }
             """);
 
-    private void WriteChild(string relatedColumn, string typeOfPid = "INT") =>
+    private void WriteChild(string relatedColumn, string typeOfPid = "INT", string moreOfKey = "") =>
         WriteFile("Tables", Child + ".json", $$"""
             { {{TableIdentityJson(Child)}},
               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "{{typeOfPid}}", "Nullable": true } ],
               "Indexes": [ { "Name": "{{PrimaryKeyName(Child)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
-              "ForeignKeys": [ { "Name": "{{Key}}", "Columns": "pid", {{RelatedTableJson(Parent)}}, "RelatedColumns": "{{relatedColumn}}" } ] }
+              "ForeignKeys": [ { "Name": "{{Key}}", "Columns": "pid", {{RelatedTableJson(Parent)}}, "RelatedColumns": "{{relatedColumn}}"{{moreOfKey}} } ] }
             """);
 
     /// <summary>The referenced table in a foreign key's JSON.</summary>
@@ -524,6 +524,51 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         Exec($"DELETE FROM {Qualified(Child)}");
         Exec(warning![warning.IndexOf("ALTER TABLE", System.StringComparison.Ordinal)..]);
         Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(1), "the statement the log gives validates it once the rows fit");
+    }
+
+    // The old key goes back over a delivered row that breaks it, and the package goes back to declaring that key.
+    private void AnOldKeyPutBackOverARowThatBreaksIt()
+    {
+        ADeployedKeyAndAParentRow();
+        WriteChildThatDelivers("[ { \"id\": 1, \"pid\": 77 } ]");
+        Deploy(expectSuccess: false, deliverData: true);
+        Assert.That(KeyIsValidated(Child, Key), Is.Zero, "setup: the old key is back, not validated");
+        WriteChild("id");
+    }
+
+    [Test]
+    public void AnOldKeyPutBackUnvalidated_FailsEveryDeployUntilTheRowsFit()
+    {
+        AnOldKeyPutBackOverARowThatBreaksIt();
+
+        foreach (var deploy in new[] { "first", "second" })
+            Assert.That(Deploy(expectSuccess: false).Failure?.Error ?? "it succeeded", Does.Contain(Key), $"the {deploy} deploy after it names the key the stored row breaks");
+
+        Exec($"DELETE FROM {Qualified(Child)}");
+        var preview = string.Join("\n", Deploy(whatIf: true).Log);
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview, Does.Contain("Validating").And.Contain(Key), "a preview says it validates the key");
+            Assert.That(KeyIsValidated(Child, Key), Is.EqualTo(1), "the deploy validates it once the rows fit");
+        });
+        Exec(ReAddKeyUnvalidatedSql());
+        Deploy();
+        Assert.That(KeyIsValidated(Child, Key), Is.Zero, "one someone else leaves so afterwards is not touched");
+    }
+
+    [Test]
+    public void AnOldKeyPutBackUnvalidated_StaysSoWhenThePackageDeclaresIt()
+    {
+        AnOldKeyPutBackOverARowThatBreaksIt();
+
+        WriteChild("id", moreOfKey: ", \"Validated\": false");
+        Deploy();
+        WriteChild("id");
+        Deploy();
+
+        Assert.That(KeyIsValidated(Child, Key), Is.Zero, "declared once, it is the package's own state and no longer unfinished");
     }
 
     [Test]

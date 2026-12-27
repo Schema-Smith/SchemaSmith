@@ -92,6 +92,7 @@ BEGIN TRY
   -- After the keys exist: enforcement and validation are state on a constraint that must already be there.
   IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
        OR EXISTS (SELECT 1 FROM #CheckConstraints WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
+       OR EXISTS (SELECT 1 FROM SchemaSmith.ExpressionMap WITH (NOLOCK) WHERE [ObjectKind] = 'CONSTRAINT' AND [Slot] = 'validation')
     EXEC SchemaSmith.ConstraintStateQuench @WhatIf
   ELSE RAISERROR('Skipping constraint enforcement and validation: no foreign key or check constraint declares it', 10, 100) WITH NOWAIT
   -- After every pass that creates an object: an extended property, a description included, belongs to something

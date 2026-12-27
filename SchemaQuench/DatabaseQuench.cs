@@ -2009,6 +2009,7 @@ END CATCH";
           ELSE RAISERROR('Skipping edge constraints: none declared and none on a declared table', 10, 100) WITH NOWAIT
         IF EXISTS (SELECT 1 FROM #ForeignKeys WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
              OR EXISTS (SELECT 1 FROM #CheckConstraints WITH (NOLOCK) WHERE [Enforced] IS NOT NULL OR [Validated] IS NOT NULL)
+             OR EXISTS (SELECT 1 FROM [{db}].SchemaSmith.ExpressionMap WITH (NOLOCK) WHERE [ObjectKind] = 'CONSTRAINT' AND [Slot] = 'validation')
           EXEC [{db}].SchemaSmith.ConstraintStateQuench @WhatIf = {SqlFlag(_whatIfOnly)}
         ELSE RAISERROR('Skipping constraint enforcement and validation: no foreign key or check constraint declares it', 10, 100) WITH NOWAIT
         IF EXISTS (SELECT 1 FROM #Tables WITH (NOLOCK) WHERE [Description] IS NOT NULL)
