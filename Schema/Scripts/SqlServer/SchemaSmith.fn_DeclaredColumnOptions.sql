@@ -16,7 +16,7 @@ AS
          -- there is not part of the type, and RTRIM takes only spaces.
          [TypeOnly] = LEFT(d.[Declared], n.[AfterName] - 1)
                       + RTRIM(REPLACE(REPLACE(REPLACE(SUBSTRING(d.[Declared], n.[AfterName],
-                              ISNULL((SELECT MIN(v.[At]) FROM (VALUES (NULLIF(p.[IdentityAt], 0)), (NULLIF(p.[RowGuidAt], 0)), (NULLIF(p.[ReplicationAt], 0))) v([At])), LEN(d.[Declared]))),
+                              ISNULL((SELECT MIN(v.[At]) FROM (VALUES (p.[IdentityAt]), (p.[RowGuidAt]), (p.[ReplicationAt])) v([At]) WHERE v.[At] > 0), LEN(d.[Declared]))),
                               CHAR(9), ' '), CHAR(10), ' '), CHAR(13), ' '))
     FROM (SELECT [Declared] = RTRIM(@DataType)) d
     CROSS APPLY (SELECT [AfterName] = CASE WHEN CHARINDEX(']', d.[Declared]) = 0 THEN 1 ELSE LEN(d.[Declared]) - CHARINDEX(']', REVERSE(d.[Declared])) + 1 END) n

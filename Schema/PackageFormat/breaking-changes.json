@@ -3,6 +3,16 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "`{{SchemaName}}` in a table's file is replaced in any letter case",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL" ],
+      "where": "table",
+      "properties": [ "DataDelivery", "ForeignKeys" ],
+      "fingerprint": "{{schemaname}} in a case other than {{SchemaName}} in a table file of a schema template. 2026.12.0 left it as text.",
+      "rewrite": "Write {{SchemaName}}. In a MergeFilter, first look at the rows the filter covers: the next delivery that deletes removes those the content file does not have."
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
       "packageFormat": false
     },

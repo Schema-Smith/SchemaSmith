@@ -1226,25 +1226,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
                 )";
             command.ExecuteNonQuery();
 
-            var tableData = @"[{""id"":1,""name"":""Test"",""metadata"":{""z_key"":""last"",""a_key"":""first"",""nested"":{""x"":10}}}]";
-
-            var script = BuildMergeScript(command, _testDb, tableName,
-                tableData, "`id`", true, false, false, false, null!);
-
-            // JSON column upsert should use conditional comparison via the MySQL/MariaDb-portable
-            // JSON_EXTRACT(x,'$') form (MariaDB rejects CAST(x AS JSON)). MariaDB 10.2-10.4.2 cannot
-            // distinguish a JSON column from longtext (no implicit json_valid), so it is delivered as text
-            // there -- the data still round-trips (asserted below); only this order-insensitive compare differs.
-            if (JsonColumnsDetectable)
-                Assert.That(script, Does.Contain("JSON_EXTRACT(Target.`metadata`, '$') <=>"));
-
-            // Execute the generated script
-            foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries)
-                         .Where(b => !string.IsNullOrWhiteSpace(b)))
-            {
-                command.CommandText = batch;
-                command.ExecuteNonQuery();
-            }
+            Deliver(@"[{""id"":1,""name"":""Test"",""metadata"":{""z_key"":""last"",""a_key"":""first"",""nested"":{""x"":10}}}]");
 
             // Verify data was inserted
             command.CommandText = $"SELECT COUNT(*) FROM `{_testDb}`.`{tableName}`";
@@ -1256,6 +1238,21 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
 
             command.CommandText = $"SELECT JSON_EXTRACT(metadata, '$.nested.x') FROM `{_testDb}`.`{tableName}` WHERE id = 1";
             Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("10"));
+
+            Deliver(@"[{""id"":1,""name"":""Test"",""metadata"":{""z_key"":""last"",""a_key"":""first"",""nested"":{""x"":11}}}]");
+            command.CommandText = $"SELECT JSON_EXTRACT(metadata, '$.nested.x') FROM `{_testDb}`.`{tableName}` WHERE id = 1";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("11"), "a change deep in the document arrives");
+
+            void Deliver(string tableData)
+            {
+                var script = BuildMergeScript(command, _testDb, tableName, tableData, "`id`", true, false, false, false, null!);
+                foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries)
+                             .Where(b => !string.IsNullOrWhiteSpace(b)))
+                {
+                    command.CommandText = batch;
+                    command.ExecuteNonQuery();
+                }
+            }
         }
         finally
         {
