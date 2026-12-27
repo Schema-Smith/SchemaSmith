@@ -530,5 +530,6 @@ def main(argv):
 
 if __name__ == "__main__":
     # The shell reads these lines into names and filters: Windows' default CRLF would leave a carriage return in each.
-    sys.stdout.reconfigure(newline="\n")
+    # UTF-8, because a test name can hold characters the Windows console code page lacks.
+    sys.stdout.reconfigure(encoding="utf-8", newline="\n")
     sys.exit(main(sys.argv[1:]))

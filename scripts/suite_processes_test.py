@@ -414,6 +414,23 @@ class OutcomeTests(unittest.TestCase):
             with open(os.path.join(root, "2", "new-tests.txt"), encoding="utf-8") as f:
                 self.assertEqual(f.read().split(), ["comes", "twice"])
 
+class PrintedNames(unittest.TestCase):
+    # A full-width character in a test's name ended the comparison on a Windows console, after a gate that had passed.
+    def test_a_name_the_console_code_page_lacks_is_printed(self):
+        import subprocess
+        name = "Deploys(\"\uff07\")"
+        with tempfile.TemporaryDirectory() as root:
+            for run, tests in (("1", ["stays"]), ("2", ["stays", name])):
+                os.mkdir(os.path.join(root, run))
+                open(os.path.join(root, run, sp.GREEN), "w").close()
+                with open(os.path.join(root, run, "per-test-start-times.tsv"), "w", encoding="utf-8") as f:
+                    f.write("start_utc\tend_utc\tseconds\tresult\tfile\ttest\n" + "".join(f"s\te\t1\tWarning\tf\t{t}\n" for t in tests))
+            done = subprocess.run([sys.executable, "-B", os.path.join(ROOT, "scripts", "suite_processes.py"), "outcomes", "--results",
+                                   os.path.join(root, "2"), "--root", root], capture_output=True, check=False,
+                                  env={**os.environ, "PYTHONIOENCODING": "cp1252", "PYTHONUTF8": "0"})
+        self.assertEqual(done.returncode, 0, done.stderr.decode("utf-8", "replace"))
+        self.assertIn(name, done.stdout.decode("utf-8"))
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=1)
