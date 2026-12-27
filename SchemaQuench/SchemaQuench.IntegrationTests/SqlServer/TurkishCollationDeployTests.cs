@@ -67,6 +67,8 @@ public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScript
     {
         static string Table(string name) => $$"""{ "Schema": "[dbo]", "Name": "[{{name}}]", "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false } ] }""";
         static Dictionary<string, string> Accept(string names) => new() { ["Target:DestructiveChangePolicy"] = "fail", ["Target:AcceptDestructive"] = names };
+        // The other tests' tables would leave the package here too, and be refused with these.
+        Exec("DROP TABLE IF EXISTS dbo.tk_child; DROP TABLE IF EXISTS dbo.tk_parent; DROP TABLE IF EXISTS dbo.tk_ae");
         WritePackage("");
         WriteFile("Tables", "upper.json", Table("tk_Twin"));
         WriteFile("Tables", "lower.json", Table("tk_twin"));

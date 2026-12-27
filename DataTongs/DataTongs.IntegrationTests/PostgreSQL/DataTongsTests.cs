@@ -231,7 +231,9 @@ INSERT INTO public.""TestTable"" (""Id"", ""Name"", ""Description"")
 
             file.Received(2).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("public.TestTable.tabledata")), Arg.Is<string>(s => s.ContainsIgnoringCase("\"Description\":\"This is a test item.\",\"Id\":1,\"Name\":\"Test Item 1\"}")));
-            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("Populate public.TestTable.sql")), Arg.Is<string>(s => s.ContainsIgnoringCase("v_json JSON = '{{public.TestTable.tabledata}}';")));
+            // Outside a template nothing can declare a content token, so the script holds the rows.
+            file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("Populate public.TestTable.sql")),
+                Arg.Is<string>(s => s.Contains("v_json JSON = '[{") && s.Contains("\"Name\":\"Test Item 3\"}]';") && !s.Contains("{{")));
             errorLog.DidNotReceive().Error(Arg.Any<string>());
             progressLog.DidNotReceive().Error(Arg.Is<string>(s => s.ContainsIgnoringCase("No match columns found")));
 
