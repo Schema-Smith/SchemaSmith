@@ -138,6 +138,36 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         Assert.That(fourth.Values, Is.All.EqualTo(ScriptOutcome.Unchanged), "the re-run view is stamped again: " + Describe(fourth));
     }
 
+    // The audit row that says which table changed was read up to the first dot or parenthesis of the table's own name.
+    [TestCase("unchanged_t (old)")]
+    [TestCase("unchanged_t.old")]
+    public void ASelectStarView_OverATableWithADotOrAParenthesisInItsName_PicksUpTheColumnToo(string table)
+    {
+        var quoted = Platform switch { Platform.SqlServer => $"[dbo].[{table}]", Platform.PostgreSQL => $"\"public\".\"{table}\"", _ => $"`{table}`" };
+        var plainRef = Platform switch { Platform.SqlServer => "dbo.unchanged_t", Platform.PostgreSQL => "public.unchanged_t", _ => "`unchanged_t`" };
+        var starView = Regex.Replace(Scripts["Views"], @"SELECT `?x`? FROM " + Regex.Escape(plainRef), $"SELECT * FROM {quoted}", RegexOptions.IgnoreCase);
+        Assert.That(starView, Does.Contain($"SELECT * FROM {quoted}"), "setup: the view reads every column of the table");
+        string Odd(string json) => new Regex("unchanged_t").Replace(json, table, 1).Replace("PK_unchanged_t", "PK_odd").Replace("pk_unchanged_t", "pk_odd");
+        try
+        {
+            WritePackage(Scripts);
+            WriteFile("Tables", "odd.json", Odd(TableJson));
+            WriteFile("Views", "v_unchanged_over.sql", starView.Replace("v_unchanged", "v_unchanged_over"));
+            Deploy();
+            Deploy();
+            Assert.That(ViewColumns("v_unchanged_over"), Is.EqualTo(2), "setup");
+
+            WriteFile("Tables", "odd.json", Odd(WidenedTableJson()));
+            var third = Deploy();
+            Assert.That(ViewColumns("v_unchanged_over"), Is.EqualTo(3), "the view shows the column its table gained: " + third.Describe());
+        }
+        finally
+        {
+            Exec(DropOverView);
+            Exec($"DROP TABLE IF EXISTS {quoted}");
+        }
+    }
+
     // A view over that view keeps the old column list too, though its text may name no table the deploy changed. One that
     // also reads the table is found with the view it reads, and it sorts first: it must still be re-created after it.
     [TestCase(false)]

@@ -3887,9 +3887,9 @@ ORDER BY po.ObjectName"
         if (rows == null) return;
         foreach (var row in rows.Where(r => r.Action == "dropped" && r.ObjectType is "view" or "function" or "procedure"))
         {
-            var dot = row.ObjectName.IndexOf('.');
-            if (dot <= 0) continue;
-            foreach (var script in ScriptsCreating(row.ObjectName[..dot], row.ObjectName[(dot + 1)..]))
+            // A schema or a module may have a dot in its name, so each dot may be the one between them.
+            var name = row.ObjectName;
+            foreach (var script in Enumerable.Range(1, Math.Max(0, name.Length - 1)).Where(i => name[i] == '.').SelectMany(dot => ScriptsCreating(name[..dot], name[(dot + 1)..])))
             {
                 RetractOutcome(script);
                 script.HasBeenQuenched = false;
@@ -3964,13 +3964,14 @@ ORDER BY po.ObjectName"
     // it reads, since a view re-created ahead of the one it reads would take that one's old shape.
     private void RequeueViewsOverChangedTables(IDbCommand command, IReadOnlyList<ChangeAuditRow> rows)
     {
+        var hasSchema = _product.Platform.GetBasePlatform() != Platform.MySQL;
         var changed = rows.Where(r => r.ObjectType is "table" or "column" && r.Action is "created" or "modified" or "dropped" or "renamed" or "rebuilt")
-            .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
+            .SelectMany(r => TableNamesIn(r.ObjectType, r.ObjectName, hasSchema))
             .Concat(_columnsStillToReplace.Select(c => c.Table)).ToList();
         if (changed.Count == 0) return;
         // A table or column only added was there already for the views that ran after that step.
         var changedSinceViewsRan = rows.Where(r => r.ObjectType is "table" or "column" && r.Action is "modified" or "dropped" or "rebuilt")
-            .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
+            .SelectMany(r => TableNamesIn(r.ObjectType, r.ObjectName, hasSchema))
             .Concat(_columnsStillToReplace.Select(c => c.Table)).ToHashSet(_tablesChangedThisRun.Comparer);
         lock (_tablesChangedGate)
         {
@@ -4042,14 +4043,16 @@ ORDER BY po.ObjectName"
     internal static bool Mentions(string text, string name) =>
         Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static readonly Regex AuditNamePart = new(@"\[([^\]]+)\]|""([^""]+)""|`([^`]+)`|([^.\s\[\]""`]+)", RegexOptions.Compiled);
-
-    // A table row names [schema.]table, a column row [schema.]table.column; the table is the bare name either way.
-    private static string TableNameOf(string objectType, string objectName)
+    // A table row names [schema.]table, a column row [schema.]table.column. A name with a dot of its own can be read in more
+    // than one way, and then every reading counts: running a view once too often leaves it as it was.
+    internal static IEnumerable<string> TableNamesIn(string objectType, string objectName, bool hasSchema)
     {
-        var parts = AuditNamePart.Matches(objectName.Split(" (")[0]).Select(m => m.Groups.Values.Skip(1).First(g => g.Success).Value).ToList();
-        var index = objectType == "column" ? parts.Count - 2 : parts.Count - 1;
-        return index >= 0 ? parts[index] : null;
+        var parts = Regex.Replace(objectName, @"[\[\]""`]", "").Split('.');
+        var end = objectType == "column" ? parts.Length - 1 : parts.Length;
+        var first = hasSchema && end > 1 ? 1 : 0;
+        for (var start = first; start < end; start++)
+            for (var stop = objectType == "column" ? start + 1 : end; stop <= end; stop++)
+                yield return string.Join('.', parts[start..stop]);
     }
 
     private bool NamesAChangedTable(SqlScript script)

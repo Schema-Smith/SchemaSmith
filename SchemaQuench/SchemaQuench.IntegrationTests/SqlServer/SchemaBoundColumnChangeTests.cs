@@ -29,7 +29,8 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
 
     private static readonly string[] Drops =
     [
-        "DROP VIEW IF EXISTS [dbo].[vw_sbc_actors]", "DROP TABLE IF EXISTS [dbo].[sbc_audit]",
+        "DROP VIEW IF EXISTS [dbo].[vw_sbc_actors]", "DROP VIEW IF EXISTS [dbo].[vw_sbc.actors]",
+        "IF SCHEMA_ID('sbc.app') IS NOT NULL EXEC('DROP VIEW IF EXISTS [sbc.app].[vw_sbc]; DROP SCHEMA [sbc.app]')", "DROP TABLE IF EXISTS [dbo].[sbc_audit]",
         "DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'SchemaBoundColumnChange'"
     ];
 
@@ -55,6 +56,28 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
               "Indexes": [ { "Name": "[PK_sbc_audit]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
             """);
         if (withView) WriteFile("SchemaBound Views", "vw_sbc_actors.sql", ViewScript);
+    }
+
+    // The view was dropped for the column change and not put back in that deploy: the row naming it was split at its first dot.
+    [TestCase("dbo", "vw_sbc.actors")]
+    [TestCase("sbc.app", "vw_sbc")]
+    public void AColumnChange_UnderASchemaBoundViewWithADotInItsName_PutsTheViewBack(string schema, string view)
+    {
+        Exec($"IF SCHEMA_ID('{schema}') IS NULL EXEC('CREATE SCHEMA [{schema}]')");
+        var script = ViewScript.Replace("[dbo].[vw_sbc_actors]", $"[{schema}].[{view}]");
+        WritePackage(50, withView: false);
+        WriteFile("SchemaBound Views", "dotted.sql", script);
+        Deploy();
+
+        WritePackage(100, withView: false);
+        WriteFile("SchemaBound Views", "dotted.sql", script);
+        var result = Deploy(dropSchemaBoundDependents: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ActorLength(), Is.EqualTo(100), "the column change lands");
+            Assert.That(Count($"SELECT COUNT(*) FROM sys.views WHERE object_id = OBJECT_ID('[{schema}].[{view}]')"), Is.EqualTo(1), "the view is back; audit: " + result.DescribeAudit());
+        });
     }
 
     private long ActorLength() => Count("SELECT max_length FROM sys.columns WHERE object_id = OBJECT_ID('dbo.sbc_audit') AND name = 'actor'");

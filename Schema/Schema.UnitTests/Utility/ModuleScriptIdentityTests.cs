@@ -26,6 +26,20 @@ public class ModuleScriptIdentityTests
         });
     }
 
+    // Cut at the dot inside its brackets, a view read as another one the package does not have, and its deploy stopped.
+    [TestCase(Platform.SqlServer, "CREATE VIEW [rep_eu].[v1.0] AS SELECT 1 AS a", "rep_eu", "v1.0")]
+    [TestCase(Platform.SqlServer, "CREATE VIEW [rep.eu] . [v1] AS SELECT 1 AS a", "rep.eu", "v1")]
+    [TestCase(Platform.SqlServer, "CREATE VIEW [v1.0] AS SELECT 1 AS a", "dbo", "v1.0")]
+    [TestCase(Platform.SqlServer, "CREATE VIEW [dbo].[a]].b] AS SELECT 1 AS a", "dbo", "a].b")]
+    [TestCase(Platform.PostgreSQL, "CREATE VIEW \"a\"\"b\" AS SELECT 1 AS a", "public", "a\"b")]
+    [TestCase(Platform.PostgreSQL, "CREATE VIEW \"rep.eu\".\"v1.0\" AS SELECT 1 AS a", "rep.eu", "v1.0")]
+    [TestCase(Platform.MySQL, "CREATE VIEW `v1.0` AS SELECT 1 AS a", null, "v1.0")]
+    public void ADotInsideAQuotedName_IsPartOfTheName(Platform platform, string script, string schema, string name)
+    {
+        var id = Parse(platform, script);
+        Assert.That((id.Schema, id.Name), Is.EqualTo((schema, name)));
+    }
+
     [Test]
     public void SqlServer_UnqualifiedName_DefaultsToDbo_AndProcShorthandCounts()
     {

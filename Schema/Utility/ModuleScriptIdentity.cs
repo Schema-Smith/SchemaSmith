@@ -28,9 +28,9 @@ public sealed class ModuleScriptIdentity
     /// <summary>For a function or procedure: its argument list as written, which on PostgreSQL is part of which one it is.</summary>
     public string Arguments { get; init; }
 
-    private const string SqlServerToken = @"(\[[^\]]+\]|""[^""]+""|[\w$#@]+)";
-    private const string PostgreSqlToken = @"(""[^""]+""|[\w$]+)";
-    private const string MySqlToken = @"(`[^`]+`|""[^""]+""|[\w$]+)";
+    private const string SqlServerToken = @"(\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+""|[\w$#@]+)";
+    private const string PostgreSqlToken = @"(""(?:[^""]|"""")+""|[\w$]+)";
+    private const string MySqlToken = @"(`(?:[^`]|``)+`|""(?:[^""]|"""")+""|[\w$]+)";
 
     private static readonly Regex SqlServerCreate = new(
         $@"(?<!\w)(?:CREATE\s+(?:OR\s+ALTER\s+)?|ALTER\s+)(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<name>{SqlServerToken}(\s*\.\s*{SqlServerToken})?)(?<rest>[\s\S]*)",
@@ -186,7 +186,8 @@ public sealed class ModuleScriptIdentity
 
     private static (string Schema, string Name) SplitName(string qualified, Platform basePlatform)
     {
-        var parts = Regex.Split(qualified.Trim(), @"\s*\.\s*(?=(?:\[|""|`|[\w$#@]))").Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
+        var token = basePlatform switch { Platform.SqlServer => SqlServerToken, Platform.PostgreSQL => PostgreSqlToken, _ => MySqlToken };
+        var parts = Regex.Matches(qualified, token).Select(m => m.Value).ToArray();
         var name = Unquote(parts[^1], basePlatform);
         var schema = parts.Length > 1 ? Unquote(parts[^2], basePlatform) : basePlatform switch
         {
