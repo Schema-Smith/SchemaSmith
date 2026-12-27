@@ -41,6 +41,15 @@ public static class ContentKeys
         return names.Select(resolver.ColumnOf);
     }
 
+    /// <summary>The content with each key cut as PostgreSQL cuts the column's name.</summary>
+    /// <exception cref="DataException">Two keys of one row are cut to the same name.</exception>
+    internal static string AsPostgreSqlStores(string content, bool isXml, string table)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return content;
+        var resolver = new Resolver([], table, PostgreSqlStoredNames.Of);
+        return isXml ? AlignXml(content, resolver) : AlignJson(content, resolver);
+    }
+
     /// <summary>Refuses a delivery that would write no column, where the server's own error names neither the table nor the cause.</summary>
     /// <param name="keys">The keys the content's rows carry; null where they are not known.</param>
     /// <exception cref="DataException">The table has no column to write, or no key names one.</exception>
@@ -83,10 +92,12 @@ public static class ContentKeys
         private readonly HashSet<string> _exact;
         private readonly ILookup<string, string> _byName;
         private readonly string _table;
+        private readonly Func<string, string> _stored;
 
-        public Resolver(IReadOnlyCollection<string> columns, string table)
+        public Resolver(IReadOnlyCollection<string> columns, string table, Func<string, string> stored = null)
         {
             _table = table;
+            _stored = stored;
             // A spatial column's SRID is written beside it under "<column>.STSrid".
             _exact = columns.Concat(columns.Select(c => c + SridSuffix)).ToHashSet(StringComparer.Ordinal);
             _byName = _exact.ToLookup(c => c, StringComparer.InvariantCultureIgnoreCase);
@@ -94,6 +105,7 @@ public static class ContentKeys
 
         public string ColumnOf(string key)
         {
+            if (_stored != null) return _stored(key);
             if (_exact.Contains(key)) return key;
             var fits = _byName[key].ToList();
             if (fits.Count > 1)

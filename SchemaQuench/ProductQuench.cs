@@ -2355,7 +2355,7 @@ public class ProductQuench
             };
             var param = command.CreateParameter();
             param.ParameterName = "@name";
-            param.Value = databaseName;
+            param.Value = _product.Platform == Platform.PostgreSQL ? PostgreSqlStoredNames.Of(databaseName) : databaseName;
             param.DbType = DbType.String;
             command.Parameters.Add(param);
             var result = command.ExecuteScalar();

@@ -5,6 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
@@ -52,8 +53,10 @@ public class DataDeliveryProcessor : IDataDelivery
         var log = context.ProgressLog ?? (_ => { });
         var logError = context.ProgressLogError ?? (_ => { });
 
+        var isPostgreSql = string.Equals(platform, "PostgreSQL", StringComparison.OrdinalIgnoreCase);
         var tablesToDeliver = context.Tables
             .Where(DataDeliveryHelper.HasDeliverable)
+            .Select(t => isPostgreSql ? new PostgreSqlStoredTable(t) : t)
             .OrderBy(t => DataDeliveryHelper.GetTableKey(t, platform))
             .ToList();
 
@@ -211,6 +214,8 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file not found: '{contentPath}'");
                         continue;
                     }
+                    if (isPostgreSql && table.DeliverableColumns.Any(c => Encoding.UTF8.GetByteCount(c.Name) >= PostgreSqlStoredNames.MaxBytes))
+                        content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey);
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})")

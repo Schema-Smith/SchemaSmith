@@ -1232,9 +1232,8 @@ public sealed class CoherenceCheck : ISchemaCheck
     }
 
     /// <summary>
-    /// A name longer than the engine takes. PostgreSQL truncates one over 63 bytes with only a NOTICE: the object is
-    /// created under the shorter name, the next deploy looks for the declared one, misses it, and fails creating it
-    /// again. The limit is in bytes (NAMEDATALEN - 1), so a multi-byte name reaches it sooner than its length suggests.
+    /// A name longer than the engine takes. PostgreSQL truncates one over 63 bytes with only a NOTICE, so the object has
+    /// another name than the package gives it, and two names alike for 63 bytes are one. The limit is in bytes (NAMEDATALEN - 1), so a multi-byte name reaches it sooner than its length suggests.
     /// MySQL and MariaDB refuse a name over 64 characters (1059 / 1103) and SQL Server one over 128 (Msg 103), so there
     /// the deploy stops part-way through instead.
     /// </summary>
@@ -1250,8 +1249,8 @@ public sealed class CoherenceCheck : ISchemaCheck
                 if (bytes <= PostgreSqlMaxIdentifierBytes) continue;
                 yield return new Finding(Severity.Error, IdentifierTooLongCode, Category, location,
                     $"{kind} '{name}' is {bytes} bytes long. PostgreSQL truncates identifiers to {PostgreSqlMaxIdentifierBytes} " +
-                    "bytes, so it would be stored under a shorter name and the next deploy, not finding the declared one, " +
-                    $"would fail creating it again. Shorten it to {PostgreSqlMaxIdentifierBytes} bytes or fewer.");
+                    $"bytes, so it would be stored as '{PostgreSqlStoredNames.Of(bare)}', and another name that starts the same " +
+                    $"way would be the same object. Shorten it to {PostgreSqlMaxIdentifierBytes} bytes or fewer.");
                 continue;
             }
             // SQL Server's sysname counts UTF-16 code units; MySQL counts characters.

@@ -948,6 +948,7 @@ public partial class DatabaseQuench
                 // this iteration before any slot runs. Evaluated per target; read-only under WhatIf.
                 ApplyFolderGates(command);
                 ApplyVersionScriptTokens();
+                DeclareNamesAsPostgreSqlStoresThem();
                 RefuseDuplicateDeclarations(command, "Nothing in this database was changed.");
                 RefuseTriggersThisServerLoses(command);
                 RefuseRunOnceScriptsOneRecordCannotTellApart(command);
@@ -1354,6 +1355,21 @@ public partial class DatabaseQuench
         _iteration.SequenceSchema = SubstituteVersionTokens(IterationSequenceSchema);
     }
 
+    // PostgreSQL cuts a name over 63 bytes with a notice only, so the next deploy did not find what the first one made.
+    internal void DeclareNamesAsPostgreSqlStoresThem()
+    {
+        if (_product.Platform != Platform.PostgreSQL) return;
+        var cut = new SortedDictionary<string, string>(StringComparer.Ordinal);
+        string Stored(string model) => PostgreSqlStoredNames.InModel(model, (declared, stored) => cut[declared] = stored);
+        _iteration.TableSchema = Stored(IterationTableSchema);
+        _iteration.MaterializedViewSchema = Stored(IterationMaterializedViewSchema);
+        _iteration.DomainTypeSchema = Stored(IterationDomainTypeSchema);
+        _iteration.EnumTypeSchema = Stored(IterationEnumTypeSchema);
+        _iteration.SequenceSchema = Stored(IterationSequenceSchema);
+        foreach (var (declared, stored) in cut)
+            SafeProgressLog($"  PostgreSQL keeps the first {PostgreSqlStoredNames.MaxBytes} bytes of a name: '{declared}' is deployed as '{stored}'");
+    }
+
     private List<SqlScript> SubstituteVersionTokens(List<SqlScript> scripts)
     {
         // The iteration's scripts are its own copies (IterationCopier), so substitute in place: a copy made here
@@ -1519,7 +1535,7 @@ public partial class DatabaseQuench
             : "SELECT COUNT(*) FROM pg_namespace WHERE nspname = @name";
         var param = command.CreateParameter();
         param.ParameterName = "@name";
-        param.Value = _schemaName;
+        param.Value = _product.Platform == Platform.PostgreSQL ? PostgreSqlStoredNames.Of(_schemaName) : _schemaName;
         param.DbType = DbType.String;
         command.Parameters.Add(param);
         var result = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);

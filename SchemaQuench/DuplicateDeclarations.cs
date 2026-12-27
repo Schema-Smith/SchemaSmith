@@ -35,11 +35,7 @@ internal static class DuplicateDeclarations
     {
         if (string.IsNullOrEmpty(name)) return "";
         // PostgreSQL creates every name quoted, so only the cut at 63 bytes makes two of them one.
-        if (platform == Platform.PostgreSQL)
-        {
-            var bytes = Encoding.UTF8.GetBytes(name);
-            return Convert.ToHexString(bytes, 0, Math.Min(bytes.Length, 63));
-        }
+        if (platform == Platform.PostgreSQL) return Convert.ToHexString(Encoding.UTF8.GetBytes(PostgreSqlStoredNames.Of(name)));
         var plain = name.TrimEnd().Replace('ı', 'i');
         return Convert.ToHexString(CultureInfo.InvariantCulture.CompareInfo
             .GetSortKey(plain, CompareOptions.IgnoreCase | CompareOptions.IgnoreNonSpace | CompareOptions.IgnoreKanaType | CompareOptions.IgnoreWidth).KeyData);

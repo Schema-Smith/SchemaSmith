@@ -34,6 +34,13 @@ public class DuplicateDeclarationsTests
     }
 
     [Test]
+    public void OnPostgreSql_NamesCutBeforeALetterThatDoesNotFit_AreCandidates()
+    {
+        var name = new string('a', 62);
+        Assert.That(Groups(Platform.PostgreSQL, Declared(name + "é"), Declared(name + "Ł")), Is.EqualTo(new[] { $"{name}é+{name}Ł" }));
+    }
+
+    [Test]
     public void NamesInTwoSchemasOrTwoOwners_AreNotCandidates()
     {
         object one = new(), two = new();

@@ -3345,8 +3345,8 @@ public class CoherenceCheckTests(string culture)
 
         Assert.Multiple(() =>
         {
-            Assert.That(finding.Severity, Is.EqualTo(Severity.Error), "the second deploy fails");
-            Assert.That(finding.Message, Does.Contain(name).And.Contain("64 bytes"), finding.Message);
+            Assert.That(finding.Severity, Is.EqualTo(Severity.Error), "the object gets another name than the package says");
+            Assert.That(finding.Message, Does.Contain(name).And.Contain("64 bytes").And.Contain($"stored as '{new string('c', 63)}'"), finding.Message);
         });
     }
 
