@@ -359,6 +359,24 @@ namespace Schema.UnitTests.Domain
             Assert.That(ex!.Message, Does.Contain("rename to 'Customers~v1.json'"));
         }
 
+        // A dot in a table's own name is no schema: the file SchemaTongs writes for it has to load.
+        [TestCase("Order.Lines.json", "[Order.Lines]")]
+        [TestCase("Order.Lines~v1.json", "Order.Lines")]
+        [TestCase("Order.Lines%3F.json", "Order.Lines?")]
+        public void SchemaTemplate_TableFilenameWithTheTablesOwnDot_Allowed(string fileName, string tableName)
+        {
+            var (templateFile, tablesPath) = Paths();
+            _mockFile.Exists(templateFile).Returns(true);
+            _mockFile.ReadAllText(templateFile).Returns(@"{ ""Name"": ""TenantBody"", ""SchemaIdentificationScript"": ""SELECT 'tenant_a'"" }");
+            _mockDirectory.Exists(tablesPath).Returns(true);
+            var tableFile = Path.Join(tablesPath, fileName);
+            _mockDirectory.GetFiles(tablesPath, "*.json", SearchOption.AllDirectories).Returns(new[] { tableFile });
+            _mockFile.Exists(tableFile).Returns(true);
+            _mockFile.ReadAllText(tableFile).Returns($@"{{ ""Name"": ""{tableName}"", ""Columns"": [] }}");
+
+            Assert.That(Template.Load("Main", MakeProduct(Platform.SqlServer)).Tables, Has.Count.EqualTo(1));
+        }
+
         [Test]
         public void RegularTemplate_TableFilenameWithSchemaPrefix_Allowed()
         {

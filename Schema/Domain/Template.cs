@@ -1304,7 +1304,7 @@ namespace Schema.Domain
         /// <c>dbo.Customers.json</c>) for tables, materialized views, and indexed views — the
         /// schema is supplied per-iteration via <c>{{SchemaName}}</c>, so a literal prefix is
         /// semantically wrong. Strips a single trailing <c>.json</c> extension before checking
-        /// for further dots in the bare name.
+        /// for further dots in the bare name. A dot that is part of the object's own name, as its content gives it, is no prefix.
         /// </summary>
         private void ValidateSchemaTemplateFilenames(string templateDir)
         {
@@ -1325,11 +1325,14 @@ namespace Schema.Domain
                     var bareName = Path.GetFileNameWithoutExtension(fileName);
                     var objectName = bareName.Split(TableFileName.SchemaTemplateVariantSeparator)[0];
                     if (!objectName.Contains('.')) continue;
+                    var content = ReadContent(file);
+                    var name = content?.Value<string>("Name");
+                    if (!string.IsNullOrWhiteSpace(name) && FileNameEncoder.Encode(TableFileName.NormalizeIdentifier(name)).Equals(objectName, StringComparison.OrdinalIgnoreCase)) continue;
 
                     throw new PackageException(
                         $"Template '{Name}' (file: {FilePath}) is a schema template; the {ownerKind} " +
                         $"file '{fileName}' has a schema-qualified name. Schema templates require " +
-                        $"unqualified filenames — rename to '{SuggestedName(file, bareName, objectName)}' " +
+                        $"unqualified filenames — rename to '{SuggestedName(content, name, bareName, objectName)}' " +
                         $"(the schema is supplied per iteration via {{{{SchemaName}}}}; a variant label follows " +
                         $"a '{TableFileName.SchemaTemplateVariantSeparator}', as in 'Customers{TableFileName.SchemaTemplateVariantSeparator}v1.json').");
                 }
@@ -1337,20 +1340,21 @@ namespace Schema.Domain
         }
 
         // The name the file's own content gives it; without readable content, the last dotted segment is the best guess.
-        private static string SuggestedName(string file, string bareName, string objectName)
+        private static string SuggestedName(JObject content, string name, string bareName, string objectName) =>
+            string.IsNullOrWhiteSpace(name)
+                ? $"{objectName[(objectName.LastIndexOf('.') + 1)..]}{bareName[objectName.Length..]}.json"
+                : TableFileName.Canonical("", name, content.Value<string>("VariantName") ?? "", schemaLess: true, inSchemaTemplate: true);
+
+        private static JObject ReadContent(string file)
         {
             try
             {
-                var content = JsonText.ParseObject(ProductFileWrapper.GetFromFactory().ReadAllText(file));
-                var name = content.Value<string>("Name");
-                if (!string.IsNullOrWhiteSpace(name))
-                    return TableFileName.Canonical("", name, content.Value<string>("VariantName") ?? "", schemaLess: true, inSchemaTemplate: true);
+                return JsonText.ParseObject(ProductFileWrapper.GetFromFactory().ReadAllText(file));
             }
             catch (JsonReaderException)
             {
-                // Fall through to the guess.
+                return null;
             }
-            return $"{objectName[(objectName.LastIndexOf('.') + 1)..]}{bareName[objectName.Length..]}.json";
         }
 
         // Every engine refuses a nullable primary-key column (PostgreSQL on every deploy after the first), and nobody
