@@ -16,7 +16,7 @@ CREATE PROCEDURE SchemaSmith.CdcIndexGuard
     @DropIndexesRemovedFromProduct BIT,
     @DropUnknownIndexes BIT,
     -- An index this product owns is not unknown (it is DropIndexesRemovedFromProduct's).
-    @ProductName NVARCHAR(50) = NULL
+    @ProductName NVARCHAR(200) = NULL
 AS
 BEGIN
   SET NOCOUNT ON

@@ -17,6 +17,9 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
     private const string Intruder = "OwnershipRefusalIntruder";
     private const string Table = "ownership_refusal_probe";
     private const string Renamed = "ownership_refusal_renamed";
+    private const string Third = "ownership_refusal_third";
+    private const string Fifty = "OwnershipRefusalProductWithANameOfFiftyCharacters_";
+    protected const string LongName = Fifty + "One";
 
     private string _productName = Owner;
     protected sealed override string ProductName => _productName;
@@ -33,6 +36,9 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
     /// <summary>False where a table carries its own mark, which goes with it.</summary>
     protected virtual bool OwnershipIsBesideTheTable => true;
 
+    /// <summary>False where a product name in another letter case is another product, which may not declare the table.</summary>
+    protected virtual bool ProductNamesIgnoreCase => true;
+
     /// <summary>How many indexes of this name the probe table has.</summary>
     protected abstract long IndexCount(string index);
 
@@ -42,17 +48,22 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
     /// <summary>How many indexes named ix_lower the table has, where <see cref="ExpressionIndex"/> declares one.</summary>
     protected virtual long ExpressionIndexCount() => 0;
 
-    [SetUp]
     [OneTimeTearDown]
+    public virtual void LeaveNothingBehind() => DropTableAndOwnership();
+
+    [SetUp]
     public void DropTableAndOwnership()
     {
         Exec($"DROP TABLE IF EXISTS {Quote(Table)}");
         Exec($"DROP TABLE IF EXISTS {Quote(Renamed)}");
+        Exec($"DROP TABLE IF EXISTS {Quote(Third)}");
         ClearOwnership(Owner, Intruder);
+        ClearOwnership(Owner.ToLowerInvariant(), LongName);
+        ClearOwnership(Fifty + "Two", Fifty);
         _productName = Owner;
     }
 
-    private void WriteTable(string product, string columns, string indexes, string name = Table, string oldName = null)
+    protected void WriteTable(string product, string columns, string indexes, string name = Table, string oldName = null)
     {
         _productName = product;
         WritePackage("");
@@ -63,7 +74,7 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
             """);
     }
 
-    private long TableCount(string table) => Count(
+    protected long TableCount(string table) => Count(
         $"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = '{TableSchema}' AND TABLE_NAME = '{table}'");
 
     private long ColumnCount(string column) => Count(
@@ -147,6 +158,64 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
         // It is guarded again.
         WriteTable(Owner, "", "");
         Assert.That(Deploy(expectSuccess: false).Log, Has.Some.Contains("owned by"), "the first product is now the one refused");
+    }
+
+    // The recorded owner was compared by the database's collation, and on SQL Server by its first 50 characters, so each
+    // of two such products dropped the other's table as removed from its own package.
+    [TestCase(Owner, "ownershiprefusalowner")]
+    [TestCase(LongName, Fifty + "Two")]
+    public void TwoProductsWithNearlyTheSameName_EachDropOnlyTheirOwnTables(string first, string second)
+    {
+        WriteTable(first, "", "");
+        Deploy(dropRemovedTables: true);
+        WriteTable(second, "", "", Renamed);
+        var secondDeploy = Deploy(dropRemovedTables: true);
+        Assert.That(TableCount(Table), Is.EqualTo(1), "the second product dropped the first one's table: " + string.Join(" | ", secondDeploy.Log));
+
+        WriteTable(first, "", "", Third);
+        Deploy(dropRemovedTables: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(TableCount(Renamed), Is.EqualTo(1), "the first product dropped the second one's table");
+            Assert.That(TableCount(Table), Is.Zero, "a table its own product no longer declares is still dropped");
+        });
+    }
+
+    // A product whose name is written in another case goes on with the tables it declares, and owns them under the new spelling.
+    [Test]
+    public void AProductNameInAnotherCase_TakesOverTheTablesItDeclares()
+    {
+        WriteTable(Owner, "", "");
+        Deploy(dropRemovedTables: true);
+
+        WriteTable(Owner.ToLowerInvariant(), "", "");
+        if (!ProductNamesIgnoreCase)
+        {
+            Assert.That(Deploy(expectSuccess: false).Log, Has.Some.Contains("owned by"), "another case is another product here");
+            return;
+        }
+        Deploy(dropRemovedTables: true);
+
+        WriteTable(Owner.ToLowerInvariant(), "", "", Renamed);
+        Deploy(dropRemovedTables: true);
+        Assert.That(TableCount(Table), Is.Zero, "the table was recorded under the new spelling, so leaving the package drops it");
+    }
+
+    // The record cannot say whether the table is this product's under its old spelling or another product's, so it stays.
+    [Test]
+    public void ATableRemovedWhileTheProductNameChangesCase_StaysAndTheLogNamesIt()
+    {
+        WriteTable(Owner, "", "");
+        Deploy(dropRemovedTables: true);
+
+        WriteTable(Owner.ToLowerInvariant(), "", "", Renamed);
+        var preview = Deploy(whatIf: true, dropRemovedTables: true);
+        var deploy = Deploy(dropRemovedTables: true);
+
+        Assert.That(TableCount(Table), Is.EqualTo(1), "the table stays: " + string.Join(" | ", deploy.Log));
+        foreach (var run in new[] { preview, deploy })
+            Assert.That(run.Log.Count(l => l != null && l.Contains("Kept table") && l.Contains(Table) && l.Contains($"[{Owner}]")),
+                Is.EqualTo(ProductNamesIgnoreCase ? 1 : 0), "the log names the kept table and its recorded product: " + string.Join(" | ", run.Log));
     }
 
     [Test]

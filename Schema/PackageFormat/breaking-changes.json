@@ -13,6 +13,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a table that leaves the package in the first deploy after the upgrade stays when the product's name is longer than 50 characters",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
       "packageFormat": false
     },

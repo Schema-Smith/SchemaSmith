@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.StampTableOwnership', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.StampTableOwnership
 GO
 CREATE PROCEDURE SchemaSmith.StampTableOwnership
-  @ProductName NVARCHAR(50),
+  @ProductName NVARCHAR(200),
   @WhatIf BIT = 0
 AS
 BEGIN
@@ -22,6 +22,20 @@ BEGIN
                            WHERE NOT EXISTS (SELECT * FROM #TableProperties tp WITH (NOLOCK) WHERE t.[Schema] = tp.[Schema] AND t.[Name] = QUOTENAME(tp.TableName) AND tp.PropertyName = 'ProductName')
                              AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NOT NULL  -- and the table physically exists
                              AND t.[MemoryOptimized] = 0  -- memory-optimized tables reject extended properties; their ownership is tracked in SchemaSmith.ProductOwnership below
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+
+  -- Leaving the package drops a table only when its recorded product is exactly this one, so a record in another letter
+  -- case, or cut at 50 characters by a release up to 2026.12.0, is rewritten while the package still declares the table.
+  RAISERROR('Correct ProductName extended property recorded in another spelling', 10, 100) WITH NOWAIT
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('EXEC sp_updateextendedproperty @name = N''ProductName'', @value = N''' + REPLACE(@ProductName, '''', '''''') + ''', ' +
+                                                              '@level0type = N''Schema'', @level0name = N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(t.[Schema]), '''', '''''') + ''', ' +
+                                                              '@level1type = N''Table'', @level1name = N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(t.[Name]), '''', '''''') + ''';' AS NVARCHAR(MAX))
+                           FROM #Tables t WITH (NOLOCK)
+                           JOIN #TableProperties tp WITH (NOLOCK) ON t.[Schema] = tp.[Schema] AND t.[Name] = QUOTENAME(tp.TableName) AND tp.PropertyName = 'ProductName'
+                           WHERE CAST(tp.[value] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+                             AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NOT NULL
+                             AND t.[MemoryOptimized] = 0
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -68,7 +82,7 @@ BEGIN
   IF @WhatIf = 0
   BEGIN
     INSERT INTO SchemaSmith.ProductOwnership ([Schema], [TableName], [IndexName], [ProductName], [PreventDrop])
-      SELECT t.[Schema], SchemaSmith.fn_StripBracketWrapping(t.[Name]), '', @ProductName, ISNULL(t.[PreventDrop], 0)
+      SELECT t.[Schema], SchemaSmith.fn_StripBracketWrapping(t.[Name]), '', LEFT(@ProductName, 100), ISNULL(t.[PreventDrop], 0)
         FROM #Tables t WITH (NOLOCK)
         WHERE t.[MemoryOptimized] = 1
           AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NOT NULL
@@ -78,14 +92,14 @@ BEGIN
                               AND po.[IndexName] = '')
 
     UPDATE po
-      SET po.[ProductName] = @ProductName, po.[PreventDrop] = ISNULL(t.[PreventDrop], 0)
+      SET po.[ProductName] = LEFT(@ProductName, 100), po.[PreventDrop] = ISNULL(t.[PreventDrop], 0)
       FROM SchemaSmith.ProductOwnership po
       JOIN #Tables t WITH (NOLOCK) ON t.[Schema] COLLATE DATABASE_DEFAULT = po.[Schema]
                                   AND SchemaSmith.fn_StripBracketWrapping(t.[Name]) COLLATE DATABASE_DEFAULT = po.[TableName]
       WHERE t.[MemoryOptimized] = 1
         AND po.[IndexName] = ''
         AND OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NOT NULL
-        AND (po.[ProductName] <> @ProductName OR po.[PreventDrop] <> ISNULL(t.[PreventDrop], 0))
+        AND (CAST(po.[ProductName] AS VARBINARY(400)) <> CAST(LEFT(@ProductName, 100) AS VARBINARY(400)) OR po.[PreventDrop] <> ISNULL(t.[PreventDrop], 0))
   END
 
   -- Prune ownership rows for memory-optimized tables that no longer exist -- dropped by absence earlier in
@@ -97,6 +111,6 @@ BEGIN
     DELETE po
       FROM SchemaSmith.ProductOwnership po
       JOIN #SchemaList sl WITH (NOLOCK) ON sl.[Schema] = po.[Schema] COLLATE DATABASE_DEFAULT
-      WHERE po.[ProductName] = @ProductName COLLATE DATABASE_DEFAULT
+      WHERE po.[ProductName] = LEFT(@ProductName, 100) COLLATE DATABASE_DEFAULT
         AND OBJECT_ID(po.[Schema] + '.' + QUOTENAME(po.[TableName]) + '') IS NULL
 END

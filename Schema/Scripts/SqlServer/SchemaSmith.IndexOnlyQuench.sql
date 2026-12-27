@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.IndexOnlyQuench', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.IndexOnlyQuench
 GO
 CREATE PROCEDURE SchemaSmith.IndexOnlyQuench
-  @ProductName NVARCHAR(50),
+  @ProductName NVARCHAR(200),
   @TableDefinitions NVARCHAR(MAX),
   @WhatIf BIT = 0,
   @DropUnknownIndexes BIT = 0,
@@ -927,7 +927,7 @@ BEGIN TRY
   -- Read before the renames for the CDC guard below, and again after them for everything else.
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(50), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
     INTO #IndexProperties
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
@@ -1010,7 +1010,7 @@ BEGIN TRY
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   DELETE FROM #IndexProperties
   INSERT INTO #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(50), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
   WHERE x.[Name] COLLATE DATABASE_DEFAULT = 'ProductName'

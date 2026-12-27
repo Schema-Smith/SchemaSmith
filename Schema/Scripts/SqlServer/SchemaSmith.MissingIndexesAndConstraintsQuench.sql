@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.MissingIndexesAndConstraintsQuench', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.MissingIndexesAndConstraintsQuench
 GO
 CREATE PROCEDURE SchemaSmith.MissingIndexesAndConstraintsQuench
-    @ProductName NVARCHAR(50),
+    @ProductName NVARCHAR(200),
     @WhatIf BIT = 0,
     @OnlineApply VARCHAR(7) = 'OFF',
     @OnlineApplyMaxDuration INT = NULL

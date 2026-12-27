@@ -198,6 +198,9 @@ BEGIN
         SELECT e.ObjectId, e.SchemaName, e.ViewName
         FROM @ExistingViews e
         WHERE e.TemplateName = @TemplateName
+        AND EXISTS (SELECT 1 FROM sys.extended_properties ep
+                     WHERE ep.class = 1 AND ep.major_id = e.ObjectId AND ep.minor_id = 0 AND ep.name = 'SchemaSmith_Product'
+                       AND CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400)))
         AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName);
 
     OPEN remove_cursor;
@@ -237,6 +240,29 @@ BEGIN
     END;
     CLOSE remove_cursor;
     DEALLOCATE remove_cursor;
+
+    -- The same product but for its spelling: it may be another product's view, so it is kept and named, as a table is.
+    DECLARE respelled_cursor CURSOR LOCAL FAST_FORWARD FOR
+        SELECT e.SchemaName, e.ViewName, CAST(ep.value AS NVARCHAR(200))
+        FROM @ExistingViews e
+        JOIN sys.extended_properties ep ON ep.class = 1 AND ep.major_id = e.ObjectId AND ep.minor_id = 0 AND ep.name = 'SchemaSmith_Product'
+        WHERE @DropViewsRemovedFromProduct = 1
+        AND e.TemplateName = @TemplateName
+        AND CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+        AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName)
+        ORDER BY e.SchemaName, e.ViewName;
+    DECLARE @recordedProduct NVARCHAR(200);
+    OPEN respelled_cursor;
+    FETCH NEXT FROM respelled_cursor INTO @ivSchema, @ivName, @recordedProduct;
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+        SET @msg = N'Kept indexed view ' + @ivSchema + N'.' + @ivName + N': it is recorded for product [' + @recordedProduct + N'], not [' + @ProductName
+                 + N'], so leaving this package does not drop it. If it is this product''s, drop it by hand.';
+        EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+        FETCH NEXT FROM respelled_cursor INTO @ivSchema, @ivName, @recordedProduct;
+    END;
+    CLOSE respelled_cursor;
+    DEALLOCATE respelled_cursor;
 
     -- A view with no template recorded may be another template's, which records itself when it deploys, so it is kept
     -- and named. Only the template that declares it can settle whose it is.
@@ -389,6 +415,10 @@ BEGIN
                 EXEC sp_addextendedproperty 'SchemaSmith_Template', @TemplateName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
             ELSE IF @recordedTemplate <> @TemplateName
                 EXEC sp_updateextendedproperty 'SchemaSmith_Template', @TemplateName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
+            IF EXISTS (SELECT 1 FROM sys.extended_properties ep
+                        WHERE ep.class = 1 AND ep.major_id = OBJECT_ID(@ivQualified) AND ep.minor_id = 0 AND ep.name = 'SchemaSmith_Product'
+                          AND CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400)))
+                EXEC sp_updateextendedproperty 'SchemaSmith_Product', @ProductName, 'SCHEMA', @ivSchema, 'VIEW', @ivName;
         END;
 
         -- Create/update indexes

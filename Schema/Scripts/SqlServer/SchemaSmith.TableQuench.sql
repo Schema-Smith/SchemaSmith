@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.TableQuench', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.TableQuench
 GO
 CREATE PROCEDURE SchemaSmith.TableQuench
-    @ProductName NVARCHAR(50),
+    @ProductName NVARCHAR(200),
     @TableDefinitions NVARCHAR(MAX),
     @WhatIf BIT = 0,
     @DropUnknownIndexes BIT = 0,

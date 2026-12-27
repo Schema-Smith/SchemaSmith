@@ -157,7 +157,7 @@ BEGIN
             IF p_AfterFailure = 0 AND p_DropForeignKeysRemovedFromProduct = 1 AND SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey
                AND EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
                             WHERE SchemaSmith_OwnedNameMatches(po.ObjectName, v_SaChildTable, v_SaKeyName) = 1
-                              AND po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                              AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = v_DbKey
                               AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'FOREIGN KEY' COLLATE utf8mb4_unicode_ci)
                AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f

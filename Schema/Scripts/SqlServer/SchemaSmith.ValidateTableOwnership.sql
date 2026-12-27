@@ -9,7 +9,7 @@
 IF OBJECT_ID('SchemaSmith.ValidateTableOwnership', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.ValidateTableOwnership
 GO
 CREATE PROCEDURE SchemaSmith.ValidateTableOwnership
-  @ProductName NVARCHAR(50),
+  @ProductName NVARCHAR(200),
   @WhatIf BIT = 0
 AS
 BEGIN
@@ -26,7 +26,7 @@ BEGIN
     CROSS APPLY (SELECT [Name] = CASE WHEN OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL AND ISNULL(t.[OldName], '') <> ''
                                            AND OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
                                       THEN t.[OldName] ELSE t.[Name] END) tgt
-    CROSS APPLY (SELECT CONVERT(NVARCHAR(50), ep.[value]) COLLATE DATABASE_DEFAULT AS [Owner]
+    CROSS APPLY (SELECT CONVERT(NVARCHAR(200), ep.[value]) COLLATE DATABASE_DEFAULT AS [Owner]
                    FROM sys.extended_properties ep
                    WHERE ep.class = 1
                      AND ep.minor_id = 0
@@ -40,6 +40,8 @@ BEGIN
                      AND QUOTENAME(po.[TableName]) COLLATE DATABASE_DEFAULT = tgt.[Name]
                      AND OBJECT_ID(t.[Schema] + '.' + tgt.[Name]) IS NOT NULL) o
     WHERE o.[Owner] <> @ProductName
+      -- Releases up to 2026.12.0 recorded the first 50 characters of a longer name, and a memory-optimized table's record holds 100.
+      AND NOT (DATALENGTH(o.[Owner]) IN (100, 200) AND o.[Owner] = LEFT(@ProductName, DATALENGTH(o.[Owner]) / 2))
 
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Table ' + REPLACE(REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ' no longer exists: creating it clears the ownership record of product [' + REPLACE(REPLACE(po.[ProductName] COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') + ']'', 10, 100) WITH NOWAIT;' AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)

@@ -152,6 +152,42 @@ public abstract class EventQuench_DropByAbsenceSharedTests : BaseTableQuenchTest
         conn.Close();
     }
 
+    // Another product whose name differs only in case dropped this one's event as removed from its own package. The recorded
+    // name follows the declaring product's spelling, so an event that really leaves is still dropped.
+    [TestCase("EvtTwinProduct")]
+    [TestCase("EvtTwinProductWithANameLongerThanFiftyCharacters_", Description = "the event step refused a name over 50 characters")]
+    public void EventQuench_AnEventRecordedForAnotherSpellingOfTheProduct_IsDroppedOnlyOnceThisOneHasDeclaredIt(string name)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"{name}_{uid}";
+        var respelled = product.ToLowerInvariant();
+        var evt = $"evt_twin_{uid}";
+
+        using var conn = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+
+        try
+        {
+            RunEventQuench(cmd, OneEvent(evt), product, dropRemoved: true);
+            RunEventQuench(cmd, "[]", respelled, dropRemoved: true);
+            Assert.That(LiveEventExists(cmd, evt), Is.True, "the event is recorded for the other spelling");
+            cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Kept event {evt}: %'";
+            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1), "the log names it");
+
+            RunEventQuench(cmd, OneEvent(evt), respelled, dropRemoved: true);
+            RunEventQuench(cmd, "[]", respelled, dropRemoved: true);
+            Assert.That(LiveEventExists(cmd, evt), Is.False, "declared under the new spelling, then removed");
+        }
+        finally
+        {
+            DropEvent(cmd, evt);
+            DeleteOwnership(cmd, product);
+        }
+        conn.Close();
+    }
+
     // The discriminator from the roadmap's controlled sequence: case D (one other event still declared)
     // always worked. Keeping it here means a fix that somehow only repaired the empty case, or only the
     // non-empty one, cannot pass.

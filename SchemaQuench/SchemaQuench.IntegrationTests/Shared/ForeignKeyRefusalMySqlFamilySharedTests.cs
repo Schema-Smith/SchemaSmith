@@ -137,6 +137,33 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         });
     }
 
+    // The key was looked up by a comparison that ignores case, so it counted as this product's and as removed: the rebuild
+    // set another product's key aside and never put it back.
+    [Test]
+    public void AKeyRecordedForAnotherSpellingOfTheProduct_ComesBackAfterATableRebuild()
+    {
+        WritePackage("");
+        WriteRebuilt("VARCHAR(50)");
+        Deploy();
+        Exec($"CREATE TABLE {Q(Other)} (id INT NOT NULL PRIMARY KEY, rid INT NULL, CONSTRAINT {OtherKey} FOREIGN KEY (rid) REFERENCES {Q(Rebuilt)} (id))");
+        Exec($"INSERT INTO `{MainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) "
+             + $"VALUES ('{ProductName.ToUpperInvariant()}', '', '{MainDb}', 'FOREIGN KEY', '{Other}.{OtherKey}')");
+        try
+        {
+            var before = CreateTime(Rebuilt);
+            NextSecond();
+            WriteRebuilt("VARCHAR(60)");
+            var run = Deploy();
+
+            Assert.That(CreateTime(Rebuilt), Is.Not.EqualTo(before), "setup: the table was rebuilt" + Why(run));
+            Assert.That(ForeignKeyCount(Other, OtherKey), Is.EqualTo(1), "the other product's key is back" + Why(run));
+        }
+        finally
+        {
+            Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ObjectType = 'FOREIGN KEY' AND ObjectName = '{Other}.{OtherKey}'");
+        }
+    }
+
     [Test]
     public void ADeclaredKeyATableRebuildSetAside_ChangedSoTheRowsRefuseIt_ComesBackAsItWas()
     {

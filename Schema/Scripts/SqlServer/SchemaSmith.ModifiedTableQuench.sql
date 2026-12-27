@@ -9,7 +9,7 @@
 IF OBJECT_ID('SchemaSmith.ModifiedTableQuench', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.ModifiedTableQuench
 GO
 CREATE PROCEDURE SchemaSmith.ModifiedTableQuench
-  @ProductName NVARCHAR(50),
+  @ProductName NVARCHAR(200),
   @WhatIf BIT = 0,
   @DropUnknownIndexes BIT = 0,
   @DropTablesRemovedFromProduct BIT = 1,
@@ -92,7 +92,7 @@ BEGIN TRY
   
   RAISERROR('Collect table level extended properties', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#TableProperties') IS NOT NULL DROP TABLE #TableProperties
-  SELECT [Schema], objname COLLATE DATABASE_DEFAULT AS TableName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(50), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
+  SELECT [Schema], objname COLLATE DATABASE_DEFAULT AS TableName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
     INTO #TableProperties
     FROM #SchemaList WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping([Schema]), 'Table', default, default, default) x
@@ -213,7 +213,7 @@ BEGIN TRY
       'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''table'', N''' + REPLACE((tp.[Schema] + '.' + QUOTENAME(tp.TableName)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
       FROM #TableProperties tp
       WHERE tp.PropertyName = 'ProductName'
-        AND tp.[value] = @ProductName
+        AND CAST(tp.[value] AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400))
         AND NOT EXISTS (SELECT 1
                           FROM #TableProperties px WITH (NOLOCK)
                           WHERE px.[Schema] = tp.[Schema]
@@ -232,7 +232,7 @@ BEGIN TRY
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Retaining table ' + REPLACE(REPLACE(tp.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(tp.TableName, '''', ''''''), '%', '%%') + ' - removed from product but protected by PreventDrop'', 10, 100) WITH NOWAIT;' AS NVARCHAR(MAX))
                            FROM #TableProperties tp WITH (NOLOCK)
                            WHERE tp.PropertyName = 'ProductName'
-                             AND tp.[value] = @ProductName
+                             AND CAST(tp.[value] AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400))
                              AND EXISTS (SELECT 1
                                            FROM #TableProperties px WITH (NOLOCK)
                                            WHERE px.[Schema] = tp.[Schema]
@@ -254,7 +254,7 @@ BEGIN TRY
     FROM #TableProperties tp
     WHERE @DropTablesRemovedFromProduct = 1
       AND tp.PropertyName = 'ProductName'
-      AND tp.[value] = @ProductName
+      AND CAST(tp.[value] AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400))
       AND NOT EXISTS (SELECT 1
                         FROM #TableProperties px WITH (NOLOCK)
                         WHERE px.[Schema] = tp.[Schema]
@@ -275,11 +275,28 @@ BEGIN TRY
                            FROM #TableProperties tp WITH (NOLOCK)
                            WHERE @DropTablesRemovedFromProduct = 1
                              AND tp.PropertyName = 'ProductName'
-                             AND tp.[value] = @ProductName
+                             AND CAST(tp.[value] AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400))
                              AND NOT EXISTS (SELECT 1 FROM #TableProperties px WITH (NOLOCK)
                                               WHERE px.[Schema] = tp.[Schema] AND px.TableName = tp.TableName AND px.PropertyName = 'PreventDrop' AND px.[value] = 'true')
                              AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
                              AND CAST(CAST(CAST(tp.TableName COLLATE DATABASE_DEFAULT AS VARCHAR(MAX)) AS NVARCHAR(MAX)) AS VARBINARY(MAX)) <> CAST(CAST(tp.TableName AS NVARCHAR(MAX)) AS VARBINARY(MAX))
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+
+  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, the owner is this
+  -- product; compared exactly it is not. It may be another product's table, so it is kept and named.
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Kept table ' + REPLACE(REPLACE((tp.[Schema] + '.' + QUOTENAME(tp.TableName)) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') +
+                                  ': it is recorded for product [' + REPLACE(REPLACE(tp.[value], '''', ''''''), '%', '%%') + '], not [' + REPLACE(REPLACE(@ProductName, '''', ''''''), '%', '%%') +
+                                  '], so leaving this package does not drop it. If it is this product''''s, drop it by hand.'', 10, 100) WITH NOWAIT;'
+                           FROM #TableProperties tp WITH (NOLOCK)
+                           WHERE @DropTablesRemovedFromProduct = 1
+                             AND tp.PropertyName = 'ProductName'
+                             AND (tp.[value] = @ProductName OR (DATALENGTH(tp.[value]) = 100 AND tp.[value] = LEFT(@ProductName, 50)))
+                             AND CAST(tp.[value] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+                             AND NOT EXISTS (SELECT 1 FROM #TableProperties px WITH (NOLOCK)
+                                              WHERE px.[Schema] = tp.[Schema] AND px.TableName = tp.TableName AND px.PropertyName = 'PreventDrop' AND px.[value] = 'true')
+                             AND NOT EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = tp.[Schema] AND t.[Name] = QUOTENAME(tp.TableName))
+                             AND tp.TableName NOT LIKE 'MSSQL[_]DroppedLedger%'
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @v_SQL IS NOT NULL EXEC(@v_SQL)
 
@@ -349,7 +366,7 @@ BEGIN TRY
 
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#IndexProperties') IS NOT NULL DROP TABLE #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(50), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
     INTO #IndexProperties
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x

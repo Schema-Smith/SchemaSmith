@@ -3838,6 +3838,21 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
          WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
            AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
            AND po.ObjectType = 'TABLE';
+
+        -- Leaving the package drops only what is recorded for exactly this product, so a record in another spelling of the
+        -- name (letter case, accents) is rewritten while the package still declares the table.
+        IF EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4) AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)) THEN
+            UPDATE SchemaSmith_ProductOwnership po
+              JOIN _SchemaSmith_Tables t
+                ON SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))
+                OR (po.ObjectType <> 'TABLE' AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)))) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+             SET po.ProductName = p_ProductName
+             WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+               AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+               AND po.ObjectType IN ('TABLE', 'INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT');
+        END IF;
     END IF;
 
     -- =======================
@@ -3859,7 +3874,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO _SchemaSmith_WouldDropTables (TableName)
         SELECT po.ObjectName
         FROM SchemaSmith_ProductOwnership po
-        WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
           AND COALESCE(po.PreventDrop, 0) = 0
@@ -3905,7 +3920,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           FROM SchemaSmith_ProductOwnership po
           JOIN _SchemaSmith_ExistingBaseTables ist
             ON ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin
-         WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+         WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
            AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
            AND po.ObjectType = 'TABLE'
            AND COALESCE(po.PreventDrop, 0) = 0
@@ -3918,7 +3933,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         FROM SchemaSmith_ProductOwnership po
         INNER JOIN _SchemaSmith_CatPartitioned ip
             ON ip.TableKey = SchemaSmith_IdentifierKey(po.ObjectName) AND ip.Partitioned = 1
-        WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
           AND COALESCE(po.PreventDrop, 0) = 0
@@ -3971,7 +3986,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(kcu.TABLE_NAME)
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(kcu.CONSTRAINT_NAME)
            AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
-        WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
           AND COALESCE(po.PreventDrop, 0) = 0
@@ -4043,7 +4058,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                         ELSE CONCAT('DROP TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(po.ObjectName), '`')
                         END
             FROM SchemaSmith_ProductOwnership po
-            WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType = 'TABLE'
               AND COALESCE(po.PreventDrop, 0) = 0
@@ -4064,7 +4079,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
             SELECT CONNECTION_ID(), 'table', po.ObjectName, 'wouldDrop'
             FROM SchemaSmith_ProductOwnership po
-            WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType = 'TABLE'
               AND COALESCE(po.PreventDrop, 0) = 0
@@ -4095,7 +4110,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                      ELSE CONCAT('DROP TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(po.ObjectName), '`')
                      END
             FROM SchemaSmith_ProductOwnership po
-            WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType = 'TABLE'
               AND COALESCE(po.PreventDrop, 0) = 0
@@ -4160,7 +4175,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             DELETE po FROM SchemaSmith_ProductOwnership po
             INNER JOIN _SchemaSmith_TablesToDrop d
                 ON SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(d.TableName)
-            WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType = 'TABLE';
 
@@ -4168,12 +4183,28 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             INNER JOIN _SchemaSmith_TablesToDrop d
                 ON SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(d.TableName))) = SchemaSmith_IdentifierKey(d.TableName)
                AND SUBSTRING(po.ObjectName, CHAR_LENGTH(d.TableName) + 1, 1) = '.'
-            WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT');
 
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TablesToDrop;
         END IF;
+
+        -- The same product but for the spelling of its name: it may be another product's table, so it is kept and named.
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  Kept table ', po.ObjectName, ': it is recorded for product [', po.ProductName, '], not [', p_ProductName,
+                                       '], so leaving this package does not drop it. If it is this product''s, drop it by hand.')
+        FROM SchemaSmith_ProductOwnership po
+        WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+          AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+          AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+          AND po.ObjectType = 'TABLE'
+          AND COALESCE(po.PreventDrop, 0) = 0
+          AND EXISTS (SELECT 1 FROM _SchemaSmith_ExistingBaseTables ist
+                       WHERE ist.TableKey = CONVERT(IF(@@lower_case_table_names = 0, po.ObjectName, LOWER(po.ObjectName)) USING utf8mb4) COLLATE utf8mb4_bin)
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t
+                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName))
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(po.ObjectName));
 
         -- #270: report tables removed from the product but retained because PreventDrop is set.
         -- The protected table still exists and is still absent from _SchemaSmith_Tables in both the
@@ -4182,7 +4213,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('Table ', po.ObjectName, ' removed from product but PreventDrop is set — skipping drop (protected)')
         FROM SchemaSmith_ProductOwnership po
-        WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType = 'TABLE'
           AND COALESCE(po.PreventDrop, 0) = 1

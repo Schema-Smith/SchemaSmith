@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.ForeignKeyQuench', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.ForeignKeyQuench
 GO
 CREATE PROCEDURE SchemaSmith.ForeignKeyQuench
-    @ProductName NVARCHAR(50),
+    @ProductName NVARCHAR(200),
     @WhatIf BIT = 0,
     -- OnlineApply has no lower-lock form for adding a foreign key, so under Prefer or Require it runs as written and says so.
     @OnlineApply VARCHAR(7) = 'OFF'

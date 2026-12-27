@@ -17,6 +17,7 @@ public class OwnershipRefusalTests : OwnershipRefusalSharedTests
     protected override string ConfigPrefix => "PostgreSQL";
     protected override string Quote(string name) => name;
     protected override string TableSchema => "public";
+    protected override bool ProductNamesIgnoreCase => false;
 
     protected override long IndexCount(string index) => Count(
         $"SELECT COUNT(*) FROM pg_indexes WHERE schemaname = 'public' AND tablename = 'ownership_refusal_probe' AND indexname = '{index}'");

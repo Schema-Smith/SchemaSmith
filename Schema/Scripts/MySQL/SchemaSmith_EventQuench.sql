@@ -7,7 +7,7 @@ DROP PROCEDURE IF EXISTS `SchemaSmith_EventQuench`;
 DELIMITER //
 
 CREATE PROCEDURE `SchemaSmith_EventQuench`(
-    IN p_ProductName VARCHAR(50) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+    IN p_ProductName VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_DatabaseName VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_EventDefinitions LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT,
@@ -261,6 +261,20 @@ BEGIN
                           'AND CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci = ', QUOTE(Name), ')')
               FROM _SchemaSmith_Events WHERE ShouldApply = 1;
 
+        -- A record in another spelling of this product's name is rewritten while the package still declares the event: the
+        -- drop by absence below takes only what is recorded for exactly this product.
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT e.Id * 100 + 51,
+                   CONCAT('UPDATE SchemaSmith_ProductOwnership SET ProductName = ', QUOTE(p_ProductName), ' WHERE Id = ', po.Id)
+              FROM _SchemaSmith_Events e
+              JOIN SchemaSmith_ProductOwnership po
+                ON CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
+             WHERE e.ShouldApply = 1
+               AND po.ObjectType = 'EVENT'
+               AND CONVERT(po.ObjectSchema USING utf8mb4) COLLATE utf8mb4_general_ci = p_DatabaseName
+               AND CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_general_ci = p_ProductName
+               AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY);
+
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT Id * 100 + 60,
                    CONCAT('INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) ',
@@ -291,7 +305,19 @@ BEGIN
               FROM SchemaSmith_ProductOwnership po
              WHERE po.ObjectType = 'EVENT'
                AND CONVERT(po.ObjectSchema USING utf8mb4) COLLATE utf8mb4_general_ci = p_DatabaseName
+               AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+               AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Events e
+                                WHERE CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci
+                                  AND e.ShouldApply = 1);
+
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT('  Kept event ', po.ObjectName, ': it is recorded for product [', po.ProductName, '], not [', p_ProductName,
+                                           '], so leaving this package does not drop it. If it is this product''s, drop it by hand.')
+              FROM SchemaSmith_ProductOwnership po
+             WHERE po.ObjectType = 'EVENT'
+               AND CONVERT(po.ObjectSchema USING utf8mb4) COLLATE utf8mb4_general_ci = p_DatabaseName
                AND CONVERT(po.ProductName USING utf8mb4) COLLATE utf8mb4_general_ci = p_ProductName
+               AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Events e
                                 WHERE CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci
                                   AND e.ShouldApply = 1);

@@ -5,7 +5,7 @@
 IF OBJECT_ID('SchemaSmith.DropTablesRemovedFromProduct', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.DropTablesRemovedFromProduct
 GO
 CREATE PROCEDURE SchemaSmith.DropTablesRemovedFromProduct
-  @ProductName NVARCHAR(50),
+  @ProductName NVARCHAR(200),
   @WhatIf BIT = 0
 AS
 BEGIN
