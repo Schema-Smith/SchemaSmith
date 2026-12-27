@@ -15,7 +15,7 @@ public enum SchemaNameViolationKind
     ControlCharacter,
     /// <summary>One of <see cref="SchemaDiscoveryRules.DisallowedCharacters"/>.</summary>
     DisallowedCharacter,
-    /// <summary>The same name returned twice (case-insensitively).</summary>
+    /// <summary>The same name returned twice, as the database compares names.</summary>
     Duplicate
 }
 
@@ -75,9 +75,11 @@ public static class SchemaDiscoveryRules
     /// Null and blank entries are skipped, as the deploy skips them. Per name the checks run in the deploy's
     /// order: reserved, control character, disallowed character, then duplicate.
     /// </summary>
-    public static SchemaNameViolation Validate(IEnumerable<string> names, Platform platform)
+    /// <param name="databaseKeepsCaseApart">For SQL Server: whether the database's collation tells <c>Sales</c> from <c>sales</c>
+    /// (<see cref="SqlServerNameCase.KeptApart"/>). PostgreSQL always does.</param>
+    public static SchemaNameViolation Validate(IEnumerable<string> names, Platform platform, bool databaseKeepsCaseApart = false)
     {
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(databaseKeepsCaseApart || platform == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
         foreach (var name in names)
         {
             if (string.IsNullOrWhiteSpace(name)) continue;

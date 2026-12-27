@@ -389,17 +389,15 @@ namespace Schema.UnitTests.Domain
         }
 
         [Test]
-        public void GetOrCreatePerDbTokenCache_KeyIsCaseInsensitiveOnServerAndDatabase()
+        public void GetOrCreatePerDbTokenCache_TakesAServerInAnyCase_AndADatabaseAsSpelled()
         {
-            // SQL Server / PG database names are commonly case-insensitive in connection strings;
-            // the dispatcher's (server, databaseName) inputs should not produce sibling cache
-            // entries that differ only by casing.
             var template = new Template { Name = "T" };
 
-            var lower = template.GetOrCreatePerDbTokenCache("SRV-A", "DB-A");
-            var upper = template.GetOrCreatePerDbTokenCache("srv-a", "db-a");
+            var cache = template.GetOrCreatePerDbTokenCache("SRV-A", "App");
 
-            Assert.That(upper, Is.SameAs(lower));
+            Assert.That(template.GetOrCreatePerDbTokenCache("srv-a", "App"), Is.SameAs(cache));
+            // #975: App and app are two databases where the server keeps case apart.
+            Assert.That(template.GetOrCreatePerDbTokenCache("SRV-A", "app"), Is.Not.SameAs(cache));
         }
     }
 }

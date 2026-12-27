@@ -94,8 +94,20 @@ internal static class DeploymentHistory
         command.Parameters.Clear();
         Add(command, "Product", product);
         Add(command, "Cutoff", Unkinded(nowUtc.AddDays(-retentionDays)));
-        command.CommandText = $"DELETE FROM {Table(platform)} WHERE {Column(platform, "Product")} = @Product AND {Column(platform, "StartedUtc")} < @Cutoff";
+        command.CommandText = $"DELETE FROM {Table(platform)} WHERE {Is(platform, "Product")} AND {Column(platform, "StartedUtc")} < @Cutoff";
         command.ExecuteNonQuery();
+    }
+
+    // The column's collation takes Shop and shop for one name, so the bytes decide; the plain comparison stays for the index.
+    private static string Is(Platform platform, string column)
+    {
+        var name = Column(platform, column);
+        return $"{name} = @{column}" + platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => $" AND CAST({name} AS VARBINARY(256)) = CAST(@{column} AS VARBINARY(256))",
+            Platform.PostgreSQL => "",
+            _ => $" AND CAST(CONVERT({name} USING utf8mb4) AS BINARY) = CAST(CONVERT(@{column} USING utf8mb4) AS BINARY)"
+        };
     }
 
     private static object Unkinded(DateTime utc) => DateTime.SpecifyKind(utc, DateTimeKind.Unspecified);
@@ -114,7 +126,7 @@ internal static class DeploymentHistory
         Add(command, "Template", template ?? "");
         Add(command, "SchemaName", schema ?? "");
         var c = (string name) => Column(platform, name);
-        var filter = $"WHERE {c("Product")} = @Product AND {c("Template")} = @Template AND COALESCE({c("SchemaName")}, '') = @SchemaName AND {c("Outcome")} = 'Started'";
+        var filter = $"WHERE {Is(platform, "Product")} AND {Is(platform, "Template")} AND COALESCE({c("SchemaName")}, '') = @SchemaName AND {c("Outcome")} = 'Started'";
         var select = $"{c("RunId")}, {c("StartedUtc")}, {c("Actor")}";
         command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
             ? $"SELECT TOP (1) {select} FROM {Table(platform)} {filter} ORDER BY {c("StartedUtc")} DESC"

@@ -353,11 +353,13 @@ public class ProductQuench
                     .Select(c => c.Value)
                     .Where(v => !string.IsNullOrWhiteSpace(v))
                     .Select(v => v!.Trim())
+                    .Distinct(StringComparer.Ordinal)
                     .ToList(),
                 Schemas = child.GetSection(SettingsKeys.TemplateTarget.Schemas).GetChildren()
                     .Select(c => c.Value)
                     .Where(v => !string.IsNullOrWhiteSpace(v))
                     .Select(v => v!.Trim())
+                    .Distinct(StringComparer.Ordinal)
                     .ToList(),
                 CreateIfMissing = bool.TryParse(createIfMissingRaw, out var c) && c
             };
@@ -852,7 +854,7 @@ public class ProductQuench
     // has to match case-insensitively there, and two tables differing only in case are one table. On SQL Server the server's
     // collation says whether two database names differing only in case are one. Read once, from the
     // primary server, which is the only one these engines deploy to.
-    private bool ServerFoldsNames()
+    internal virtual bool ServerFoldsNames()
     {
         if (_serverFoldsNames.HasValue) return _serverFoldsNames.Value;
         if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL)
@@ -1868,7 +1870,7 @@ public class ProductQuench
     // #753: a template's deploy drops a table by absence only when no other template of the product declares it in that
     // database. Every template is mapped, the ones a Target.Templates filter leaves out included, after the Before
     // Product scripts (which may create a database) and before any template deploys.
-    private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.Ordinal);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
     private IReadOnlyCollection<(string Schema, string Name)> _packageTables = [];
     private IReadOnlyCollection<string> _packageTemplates = [];
@@ -1880,7 +1882,16 @@ public class ProductQuench
     private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
     private ILog EnumerationErrors => _quietEnumeration ? SilentLog.Instance : _errorLog;
 
-    private static string DatabaseKey(string server, string database) => $"{server}\u001f{database}";
+    private static string DatabaseKey(string server, string database) => $"{server?.ToLowerInvariant()}\u001f{database}";
+
+    // Two spellings of one name are one database only where the server ignores case, which is asked only when there are two.
+    private IEnumerable<(string Template, string Schema)> TemplatesIn(string server, string database)
+    {
+        var key = DatabaseKey(server, database);
+        var spelled = _templatesByDatabase.Keys.Where(k => string.Equals(k, key, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (spelled.Exists(k => k != key) && !ServerFoldsNames()) spelled.RemoveAll(k => k != key);
+        return spelled.SelectMany(k => _templatesByDatabase[k]);
+    }
 
     internal void MapTemplateDatabases(IReadOnlyCollection<Template> templates)
     {
@@ -1956,9 +1967,8 @@ public class ProductQuench
             }
         }
 
-        if (_templatesByDatabase.TryGetValue(DatabaseKey(unit.Server, unit.DatabaseName), out var here))
-            foreach (var (name, schema) in here.Where(e => e.Template != template.Name).Distinct())
-                Add(_templatesByName[name], schema, skipIterationTables: false);
+        foreach (var (name, schema) in TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Distinct())
+            Add(_templatesByName[name], schema, skipIterationTables: false);
         foreach (var name in _unmappedTemplates.Where(n => n != template.Name))
         {
             _keptForUnmapped.Add(name);

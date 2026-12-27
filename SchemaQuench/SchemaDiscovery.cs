@@ -63,24 +63,28 @@ public static class SchemaDiscovery
 
         command.CommandText = template.SchemaIdentificationScript;
         var results = new List<string>();
-        using var reader = command.ExecuteReader();
-        if (reader.FieldCount != 1)
+        using (var reader = command.ExecuteReader())
         {
-            throw new InvalidOperationException(
-                $"SchemaIdentificationScript for template '{template.Name}' returned {reader.FieldCount} columns; " +
-                "discovery expects a single-column result set of schema names. " +
-                "Adjust the script's SELECT to project exactly one column (the schema name).");
-        }
-        while (reader.Read())
-        {
-            var raw = reader[0];
-            if (raw != null && raw != DBNull.Value) results.Add(raw.ToString());
+            if (reader.FieldCount != 1)
+            {
+                throw new InvalidOperationException(
+                    $"SchemaIdentificationScript for template '{template.Name}' returned {reader.FieldCount} columns; " +
+                    "discovery expects a single-column result set of schema names. " +
+                    "Adjust the script's SELECT to project exactly one column (the schema name).");
+            }
+            while (reader.Read())
+            {
+                var raw = reader[0];
+                if (raw != null && raw != DBNull.Value) results.Add(raw.ToString());
+            }
         }
 
         // ONE rule: SchemaDiscoveryRules (Schema/) is what anything else reading this script's output calls too, so
         // the deploy and a consumer cannot disagree about which names are acceptable. It skips null/blank entries
         // and reports the FIRST violation in order, which is what reading row by row and throwing did.
         var violation = SchemaDiscoveryRules.Validate(results, platform);
+        if (violation?.Kind == SchemaNameViolationKind.Duplicate && platform == Platform.SqlServer && SqlServerNameCase.KeptApart(command))
+            violation = SchemaDiscoveryRules.Validate(results, platform, databaseKeepsCaseApart: true);
         if (violation != null)
             throw new InvalidOperationException(
                 $"SchemaIdentificationScript for template '{template.Name}' returned {violation.Detail}");

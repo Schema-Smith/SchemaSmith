@@ -687,6 +687,27 @@ public class ProductQuenchTests
         });
     }
 
+    // Listed twice, one tenant was deployed twice at once, and the second stopped with "Another deploy ... is running".
+    [Test]
+    public void ReadTemplateTargets_ANameListedTwice_IsOneTarget()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string>
+            {
+                ["Target:TemplateTargets:T:Schemas:0"] = "acme",
+                ["Target:TemplateTargets:T:Schemas:1"] = "Acme",
+                ["Target:TemplateTargets:T:Schemas:2"] = " acme",
+                ["Target:TemplateTargets:T:Databases:0"] = "db",
+                ["Target:TemplateTargets:T:Databases:1"] = "db"
+            }!)
+            .Build();
+
+        var target = ProductQuench.ReadTemplateTargets(config)["T"];
+
+        Assert.That(target.Schemas, Is.EqualTo(new[] { "acme", "Acme" }), "names in another case can be two schemas");
+        Assert.That(target.Databases, Is.EqualTo(new[] { "db" }));
+    }
+
     [Test]
     public void ReadTemplateTargets_AbsentSection_ReturnsEmpty()
     {

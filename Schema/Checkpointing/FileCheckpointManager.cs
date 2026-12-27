@@ -6,6 +6,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Linq;
+using System.Security.Cryptography;
 using System.Text;
 using Schema.Isolators;
 using Schema.Utility;
@@ -77,14 +78,14 @@ public class FileCheckpointManager : ICheckpointing
     // product to another database keeps its resume point.
     public void DeleteCheckpointsOfThisRun(string productName)
     {
-        foreach (var checkpoint in _dbCheckpoints.Where(kv => kv.Key.StartsWith(productName + "|", StringComparison.OrdinalIgnoreCase)).Select(kv => kv.Value).ToList())
+        foreach (var checkpoint in _dbCheckpoints.Where(kv => kv.Key.StartsWith(productName + "|", StringComparison.Ordinal)).Select(kv => kv.Value).ToList())
         {
             var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, ServerSegment(checkpoint.Server, checkpoint.Port), checkpoint.DatabaseName, checkpoint.SchemaName);
             try { FileWrapper.GetFromFactory().Delete(filePath); }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
         }
-        foreach (var key in _dbCheckpoints.Keys.Where(k => k.StartsWith(productName + "|", StringComparison.OrdinalIgnoreCase)).ToList())
+        foreach (var key in _dbCheckpoints.Keys.Where(k => k.StartsWith(productName + "|", StringComparison.Ordinal)).ToList())
             _dbCheckpoints.TryRemove(key, out _);
         DeleteProductCheckpoint(productName);
     }
@@ -94,7 +95,7 @@ public class FileCheckpointManager : ICheckpointing
     {
         DeleteProductCheckpoint(productName);
         DeleteDatabaseCheckpoints(productName);
-        var keysToRemove = _dbCheckpoints.Keys.Where(k => k.StartsWith(productName + "|", StringComparison.OrdinalIgnoreCase)).ToList();
+        var keysToRemove = _dbCheckpoints.Keys.Where(k => k.StartsWith(productName + "|", StringComparison.Ordinal)).ToList();
         foreach (var key in keysToRemove)
             _dbCheckpoints.TryRemove(key, out _);
     }
@@ -154,7 +155,7 @@ public class FileCheckpointManager : ICheckpointing
         if (!IsDatabaseScope(scope)) return DatabaseCheckpointSummary.Empty;
 
         var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, ServerSegment(scope.Server, scope.Port), scope.DatabaseName, scope.SchemaName);
-        if (!FileWrapper.GetFromFactory().Exists(filePath)) return DatabaseCheckpointSummary.Empty;
+        if (!FileWrapper.GetFromFactory().Exists(filePath) && FileAnEarlierReleaseNamed(scope) == null) return DatabaseCheckpointSummary.Empty;
 
         var checkpoint = GetOrLoadDatabaseCheckpoint(scope);
         return new DatabaseCheckpointSummary(
@@ -182,6 +183,7 @@ public class FileCheckpointManager : ICheckpointing
     private DatabaseCheckpoint LoadDatabaseCheckpoint(TrackingScope scope)
     {
         var filePath = GetDatabaseCheckpointPath(scope.ProductName, scope.TemplateName, ServerSegment(scope.Server, scope.Port), scope.DatabaseName, scope.SchemaName);
+        if (FileAnEarlierReleaseNamed(scope) is { } earlier) SetAsideEarlierFile(scope, earlier);
         var exists = FileWrapper.GetFromFactory().Exists(filePath);
         // A run that is not resuming starts this target fresh, so a resume after it fails cannot take up an older run's steps.
         if (exists && !_adoptExisting)
@@ -199,12 +201,7 @@ public class FileCheckpointManager : ICheckpointing
             if (content == null) exists = false;
             else if (!content.Contains(CurrentFormatLine))
             {
-                LogFactory.GetLogger("ProgressLog").Warn(
-                    $"[{scope.DatabaseName}] not resumed: {filePath} was written by an earlier SchemaQuench, which also left the file "
-                    + "of a run that finished, so this database is deployed in full.");
-                try { FileWrapper.GetFromFactory().Delete(filePath); }
-                catch (IOException) { }
-                catch (UnauthorizedAccessException) { }
+                SetAsideEarlierFile(scope, filePath);
                 exists = false;
             }
         }
@@ -241,6 +238,43 @@ public class FileCheckpointManager : ICheckpointing
         }
     }
 
+    private void SetAsideEarlierFile(TrackingScope scope, string filePath)
+    {
+        if (_adoptExisting)
+            LogFactory.GetLogger("ProgressLog").Warn(
+                $"[{scope.DatabaseName}] not resumed: {filePath} was written by an earlier SchemaQuench, which also left the file "
+                + "of a run that finished, so this database is deployed in full.");
+        try { FileWrapper.GetFromFactory().Delete(filePath); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    // TRANSITIONAL (checkpoint files named by 2026.12.0 and earlier, without the key at the end): such a file may be another
+    // product's or database's on a disk that ignores case, so its own header says whose it is. Delete with the product-scope
+    // checkpoints below (Community roadmap: TRANSITIONAL entries).
+    private string FileAnEarlierReleaseNamed(TrackingScope scope)
+    {
+        var filePath = Path.Join(_checkpointDirectory,
+            $"{ReadableName(scope.ProductName, scope.TemplateName, ServerSegment(scope.Server, scope.Port), scope.DatabaseName, scope.SchemaName)}.checkpoint");
+        if (!FileWrapper.GetFromFactory().Exists(filePath)) return null;
+        var header = HeaderLines(filePath);
+        return header.Contains($"# Product: {scope.ProductName}") && header.Contains($"# Template: {scope.TemplateName}")
+               && header.Contains($"# Database: {scope.DatabaseName}") && (string.IsNullOrEmpty(scope.SchemaName) || header.Contains($"# Schema: {scope.SchemaName}"))
+            ? filePath
+            : null;
+    }
+
+    private static HashSet<string> HeaderLines(string filePath)
+    {
+        try
+        {
+            return (FileWrapper.GetFromFactory().ReadAllText(filePath) ?? "").Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+                .TakeWhile(l => l.StartsWith('#')).ToHashSet(StringComparer.Ordinal);
+        }
+        catch (IOException) { return []; }
+        catch (UnauthorizedAccessException) { return []; }
+    }
+
     private void SaveDatabaseCheckpoint(DatabaseCheckpoint checkpoint)
     {
         var filePath = GetDatabaseCheckpointPath(checkpoint.ProductName, checkpoint.TemplateName, ServerSegment(checkpoint.Server, checkpoint.Port), checkpoint.DatabaseName, checkpoint.SchemaName);
@@ -254,7 +288,7 @@ public class FileCheckpointManager : ICheckpointing
         try
         {
             var files = DirectoryWrapper.GetFromFactory().GetFiles(_checkpointDirectory, pattern, SearchOption.TopDirectoryOnly);
-            foreach (var file in files.Where(f => !f.EndsWith(".product.checkpoint", StringComparison.Ordinal)))
+            foreach (var file in files.Where(f => !f.EndsWith(".product.checkpoint", StringComparison.Ordinal) && HeaderLines(f).Contains($"# Product: {productName}")))
             {
                 try { FileWrapper.GetFromFactory().Delete(file); }
                 catch { }
@@ -263,17 +297,26 @@ public class FileCheckpointManager : ICheckpointing
         catch { }
     }
 
-    // With no port set the name stays as before, so a file an earlier run left is still found.
     public static string ServerSegment(string server, string port) => string.IsNullOrEmpty(port) ? server : $"{server},{port}";
 
     private string GetDatabaseCheckpointPath(string productName, string templateName, string server, string databaseName, string schemaName)
     {
-        // SchemaName segment is included in the filename so per-iteration checkpoints
-        // for schema templates don't collide on disk. Empty schema_name produces an
-        // empty segment which FileNameEncoder represents stably for regular templates.
-        return Path.Combine(_checkpointDirectory,
-            $"{FileNameEncoder.Encode(productName)}.{FileNameEncoder.Encode(templateName)}.{FileNameEncoder.Encode(server)}.{FileNameEncoder.Encode(databaseName)}.{FileNameEncoder.Encode(schemaName ?? "")}.checkpoint");
+        return Path.Join(_checkpointDirectory, DatabaseCheckpointFileName(productName, templateName, server, databaseName, schemaName));
     }
+
+    /// <summary>The file one target's progress is kept in: its names, then a key made of them. The names alone do not tell two
+    /// targets apart where the folder ignores case (<c>Shop</c> and <c>shop</c>) or where a name holds a dot. A server's name
+    /// ignores case, so its spelling is no part of the key.</summary>
+    public static string DatabaseCheckpointFileName(string productName, string templateName, string server, string databaseName, string schemaName)
+    {
+        // A name cannot hold '/' once encoded.
+        var names = string.Join('/', new[] { productName, templateName, server?.ToLowerInvariant(), databaseName, schemaName }.Select(n => FileNameEncoder.Encode(n ?? "")));
+        var key = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(names)))[..8].ToLowerInvariant();
+        return $"{ReadableName(productName, templateName, server, databaseName, schemaName)}.{key}.checkpoint";
+    }
+
+    private static string ReadableName(string productName, string templateName, string server, string databaseName, string schemaName) =>
+        string.Join('.', new[] { productName, templateName, server, databaseName, schemaName }.Select(n => FileNameEncoder.Encode(n ?? "")));
 
     internal static DatabaseCheckpoint ParseDatabaseCheckpoint(string content, string productName, string templateName, string server, string databaseName, string schemaName = "")
     {

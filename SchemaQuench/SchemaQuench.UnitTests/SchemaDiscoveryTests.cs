@@ -327,11 +327,22 @@ public class SchemaDiscoveryTests
         Assert.That(ex.Message, Does.Contain("tenant_a"));
     }
 
+    // #977: the database's collation says whether the two are one schema.
+    [Test]
+    public void Discover_NamesDifferingOnlyInCase_WhereTheDatabaseKeepsCaseApart_AreTwoTenants()
+    {
+        var cmd = MockCommandReturning("tenant_a", "TENANT_A");
+        cmd.ExecuteScalar().Returns(1);
+
+        Assert.That(SchemaDiscovery.Discover(cmd, SqlServerSchemaTemplate()), Is.EqualTo(new[] { "tenant_a", "TENANT_A" }));
+    }
+
     [Test]
     public void Discover_DuplicateSchemaNames_CaseInsensitive_Throws()
     {
         var template = SqlServerSchemaTemplate();
         var cmd = MockCommandReturning("tenant_a", "TENANT_A");
+        cmd.ExecuteScalar().Returns(0);
 
         var ex = Assert.Throws<InvalidOperationException>(() => SchemaDiscovery.Discover(cmd, template));
         Assert.That(ex!.Message, Does.Contain("duplicate"));

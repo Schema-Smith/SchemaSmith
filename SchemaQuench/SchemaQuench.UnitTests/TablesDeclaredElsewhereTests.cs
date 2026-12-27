@@ -85,6 +85,24 @@ public class TablesDeclaredElsewhereTests
         });
     }
 
+    // #975: App and app are one database only where the server ignores case.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ATemplateInADatabaseNamedInAnotherCase_IsInThisOne_WhereTheServerIgnoresCase(bool ignoresCase)
+    {
+        WithProbe(probe =>
+        {
+            probe.IgnoresCase = ignoresCase;
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var reporting = Template("Reporting", ("[dbo]", "[p_b]"));
+            probe.Units["Main"] = [Unit("Main", "App")];
+            probe.Units["Reporting"] = [Unit("Reporting", "app")];
+            probe.MapTemplateDatabases([main, reporting]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "App")), ignoresCase ? Is.EqualTo(new[] { ("[dbo]", "[p_b]") }) : Is.Empty);
+        });
+    }
+
     [Test]
     public void ASchemaTemplatesTables_AreListedInEachSchemaItDeploysTo()
     {
@@ -226,6 +244,9 @@ public class TablesDeclaredElsewhereTests
         public Dictionary<string, List<WorkUnit>> Units { get; } = new();
         public HashSet<string> Failing { get; } = new();
         public List<string> Enumerated { get; } = new();
+        public bool IgnoresCase { get; set; }
+
+        internal override bool ServerFoldsNames() => IgnoresCase;
 
         internal override List<WorkUnit> EnumerateWorkUnitsForTemplate(Template template, bool previewOnly = false)
         {

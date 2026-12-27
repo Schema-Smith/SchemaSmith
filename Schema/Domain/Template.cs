@@ -1583,7 +1583,7 @@ namespace Schema.Domain
         // because the WorkUnitDispatcher may run schema-template iterations in parallel
         // (AllowParallel = true) and multiple iterations against the same (server, DB) all read
         // and write this cache concurrently — a non-concurrent Dictionary would corrupt under
-        // that load. Keyed top-level by "serverdatabase" (case-insensitive;  cannot
+        // that load. Keyed top-level by "serverdatabase" (the server in any case, the database as spelled;  cannot
         // appear in a valid SQL Server / PostgreSQL / MySQL server or database name) and
         // inner-level by token name (also case-insensitive — matches `_tokenScopes` and the
         // token resolver). Lifetime: tied to this Template instance. NOT carried into clones —
@@ -1591,7 +1591,7 @@ namespace Schema.Domain
         // a fresh resolution state and the parent's resolved values may not match the clone's
         // (possibly modified) token bodies.
         private readonly ConcurrentDictionary<string, ConcurrentDictionary<string, string>> _perDbQueryTokenCache =
-            new(StringComparer.OrdinalIgnoreCase);
+            new(StringComparer.Ordinal);
 
         /// <summary>
         /// Returns (or lazily creates) the per-DB query token cache scoped to the supplied
@@ -1614,7 +1614,7 @@ namespace Schema.Domain
             //  (Start of Heading) cannot appear in a valid SQL Server / PostgreSQL / MySQL
             // identifier, so it's safe as a key separator that won't collide with names containing
             // typical delimiter characters like '|', '.', or ':'.
-            var key = $"{server}{databaseName}";
+            var key = $"{server.ToLowerInvariant()}{databaseName}";
             return _perDbQueryTokenCache.GetOrAdd(key,
                 _ => new ConcurrentDictionary<string, string>(StringComparer.OrdinalIgnoreCase));
         }

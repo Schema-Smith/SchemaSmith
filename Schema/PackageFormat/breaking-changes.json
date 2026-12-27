@@ -48,6 +48,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL, MySQL and MariaDB: of two databases whose names differ only in case, a table removed from the template of one is now dropped there",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
       "packageFormat": false
     },

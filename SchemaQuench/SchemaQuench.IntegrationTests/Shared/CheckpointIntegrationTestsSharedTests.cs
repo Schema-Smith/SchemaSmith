@@ -116,8 +116,7 @@ public abstract class CheckpointIntegrationTestsSharedTests
             manager.MarkScriptCompleted(scope, "Before", "MigrationScripts/Script1.sql");
             manager.MarkScriptCompleted(scope, "Object", "Functions/Func1.sql");
 
-            // Slice 2: filename includes a 5th segment for SchemaName (empty for regular templates).
-            var filePath = Path.Combine(_checkpointDir, "TestProduct.Main.localhost.TestDB..checkpoint");
+            var filePath = Path.Join(_checkpointDir, FileCheckpointManager.DatabaseCheckpointFileName("TestProduct", "Main", "localhost", "TestDB", ""));
             Assert.That(File.Exists(filePath), Is.True, "Database checkpoint file should exist on disk");
 
             var content = File.ReadAllText(filePath);
@@ -166,9 +165,8 @@ public abstract class CheckpointIntegrationTestsSharedTests
             manager.MarkStepCompleted(scope1, "KindleForge");
             manager.MarkStepCompleted(scope2, "KindleForge");
 
-            // Slice 2: filename includes a 5th segment for SchemaName (empty for regular templates).
-            var path1 = Path.Combine(_checkpointDir, "TestProduct.Main.localhost.DB1..checkpoint");
-            var path2 = Path.Combine(_checkpointDir, "TestProduct.Main.localhost.DB2..checkpoint");
+            var path1 = Path.Join(_checkpointDir, FileCheckpointManager.DatabaseCheckpointFileName("TestProduct", "Main", "localhost", "DB1", ""));
+            var path2 = Path.Join(_checkpointDir, FileCheckpointManager.DatabaseCheckpointFileName("TestProduct", "Main", "localhost", "DB2", ""));
             Assert.That(File.Exists(path1), Is.True);
             Assert.That(File.Exists(path2), Is.True);
 
@@ -269,7 +267,7 @@ KindleForge
 [After Scripts]
 ";
                 var dbCheckpointPath = Path.Combine(_checkpointDir,
-                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(StoredDatabaseName())}.{FileNameEncoder.Encode("")}.checkpoint"));
+                    Schema.Checkpointing.FileCheckpointManager.DatabaseCheckpointFileName(product.Name, "Main", Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]), StoredDatabaseName(), ""));
                 File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
                 // Simulate an out-of-band reset: drop the helper proc + kindle stamp WITHOUT
@@ -362,7 +360,7 @@ ModifiedTables
 [After Scripts]
 ";
             var dbCheckpointPath = Path.Join(_checkpointDir,
-                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+                Schema.Checkpointing.FileCheckpointManager.DatabaseCheckpointFileName(product.Name, "Main", Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]), storedDb, ""));
             File.WriteAllText(dbCheckpointPath, dbCheckpointContent);
 
             try
@@ -428,7 +426,7 @@ ModifiedTables
             var product = Product.Load();
             var storedDb = StoredDatabaseName();
             var dbCheckpointPath = Path.Join(_checkpointDir,
-                Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint"));
+                Schema.Checkpointing.FileCheckpointManager.DatabaseCheckpointFileName(product.Name, "Main", Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]), storedDb, ""));
             File.WriteAllText(dbCheckpointPath, $"# SchemaQuench Database Checkpoint\n{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n\n[Completed Steps]\nModifiedTables\n");
 
             try
@@ -482,7 +480,7 @@ ModifiedTables
             var product = Product.Load();
             var storedDb = StoredDatabaseName();
             File.WriteAllText(Path.Join(_checkpointDir,
-                    Path.GetFileName($"{FileNameEncoder.Encode(product.Name)}.{FileNameEncoder.Encode("Main")}.{FileNameEncoder.Encode(Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]))}.{FileNameEncoder.Encode(storedDb)}.{FileNameEncoder.Encode("")}.checkpoint")),
+                    Schema.Checkpointing.FileCheckpointManager.DatabaseCheckpointFileName(product.Name, "Main", Schema.Checkpointing.FileCheckpointManager.ServerSegment(_server, FactoryContainer.Resolve<IConfigurationRoot>()["Target:Port"]), storedDb, "")),
                 $"# SchemaQuench Database Checkpoint\n{Schema.Checkpointing.FileCheckpointManager.CurrentFormatLine}\n# Product: {product.Name}\n# Template: Main\n# Server: {_server}\n# Database: {storedDb}\n" +
                 $"# Started: {DateTime.Now:yyyy-MM-dd HH:mm:ss}\n\n[Completed Steps]\nKindleForge\n\n[Before Scripts]\n\n[Object Scripts]\n\n" +
                 "[After Tables Object Scripts]\n\n[Between Tables And Keys Scripts]\n\n[After Table Scripts]\n\n[Table Data Scripts]\n\n[After Scripts]\n");

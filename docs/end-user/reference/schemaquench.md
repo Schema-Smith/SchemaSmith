@@ -2090,7 +2090,7 @@ By default, checkpoints live in `%TEMP%/schemaquench-checkpoints` (or the platfo
 
 The same value can be set in `SchemaQuench.settings.json` via the `CheckpointDirectory` key. The CLI switch wins if both are present.
 
-Checkpoint files are named by product, template, server (with its port, when `Target:Port` sets one) and database, not by run, so two runs at the same time that share those names write to the same files. Only `--ResumeQuench` reads them, so that never changes what a run does -- but if you may need to resume one of two concurrent runs, give each its own `CheckpointDirectory`.
+Checkpoint files are named by product, template, server (with its port, when `Target:Port` sets one) and database, not by run, so two runs at the same time that share those names write to the same files. The name ends in a short key made from the exact names, so `Shop` and `shop` have a file each on Windows and macOS too. Only `--ResumeQuench` reads them, so that never changes what a run does -- but if you may need to resume one of two concurrent runs, give each its own `CheckpointDirectory`.
 
 ### Checkpoint scopes
 

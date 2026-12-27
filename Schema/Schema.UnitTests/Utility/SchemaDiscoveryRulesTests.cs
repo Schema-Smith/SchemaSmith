@@ -81,6 +81,14 @@ public class SchemaDiscoveryRulesTests
         Assert.That(v.Name, Is.EqualTo("tenant_a"));
     }
 
+    // #977: PostgreSQL keeps the two apart.
+    [Test]
+    public void OnPostgreSql_NamesDifferingOnlyInCase_AreTwoSchemas()
+    {
+        Assert.That(SchemaDiscoveryRules.Validate(new[] { "Sales", "sales" }, Platform.PostgreSQL), Is.Null);
+        Assert.That(SchemaDiscoveryRules.Validate(new[] { "sales", "sales" }, Platform.PostgreSQL)?.Kind, Is.EqualTo(SchemaNameViolationKind.Duplicate));
+    }
+
     // The deploy skips null / blank rows rather than failing on them, so a consumer applying this rule must too
     // -- otherwise the two disagree about exactly the list the rule exists to agree on.
     [Test]

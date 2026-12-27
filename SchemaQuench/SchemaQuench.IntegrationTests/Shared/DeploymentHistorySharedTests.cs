@@ -27,6 +27,8 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
 
     private const string View = "history_v";
     private const string OtherProduct = "HistoryOtherProduct";
+    // Its first letter in full width: another name, but one to a server that compares by collation, a case-sensitive one too.
+    private string NearlyTheSameProduct => (char)(ProductName[0] + 0xFEE0) + ProductName[1..];
 
     private string Table => DeploymentHistory.Table(Platform);
     private string C(string column) => DeploymentHistory.Column(Platform, column);
@@ -48,7 +50,7 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
     }
 
     private void ClearRows() =>
-        Exec($"DELETE FROM {Table} WHERE {C("Product")} IN ('{ProductName}', '{OtherProduct}')");
+        Exec($"DELETE FROM {Table} WHERE {C("Product")} IN ('{ProductName}', '{OtherProduct}') OR {C("Product")} = {(Platform == Platform.SqlServer ? "N" : "")}'{NearlyTheSameProduct}'");
 
     private long Rows(Guid runId) => Count($"SELECT COUNT(*) FROM {Table} WHERE {C("RunId")} = '{runId}'");
 
@@ -202,6 +204,7 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
     {
         var old = OldRow(ProductName);
         var otherOld = OldRow(OtherProduct);
+        var nearlyTheSameOld = OldRow(NearlyTheSameProduct);
         var runId = NewRun();
         Assert.That(RunDrift(switches: "").ExitCode, Is.EqualTo(0));
 
@@ -209,8 +212,21 @@ public abstract class DeploymentHistorySharedTests : ObjectScriptDeployFixture
         {
             Assert.That(Rows(old), Is.EqualTo(0), "this product's row older than 400 days");
             Assert.That(Rows(otherOld), Is.EqualTo(1), "another product's rows are its own deploys' to prune");
+            Assert.That(Rows(nearlyTheSameOld), Is.EqualTo(1), "and so are those of one whose name the server's collation takes for this one's");
             Assert.That(Rows(runId), Is.EqualTo(1), "the run's own row");
         });
+    }
+
+    // The deploy lock tells the two products apart, so the run that holds it is never the other one's.
+    [Test]
+    public void TheRunThatHoldsTheLock_IsNotLookedForAmongAnotherProductsRuns()
+    {
+        OldRow(NearlyTheSameProduct);
+        using var command = Connection.CreateCommand();
+        Assert.That(DeploymentHistory.RunningHolder(command, Platform, ProductName, "Main", null), Is.Null);
+
+        OldRow(ProductName);
+        Assert.That(DeploymentHistory.RunningHolder(command, Platform, ProductName, "Main", null), Does.StartWith("run "));
     }
 
     [Test]

@@ -641,12 +641,85 @@ public class FileCheckpointManagerTests
             "a plain run on 1434 removed the resume point of the server on 1433");
     }
 
-    [Test]
-    public void AServerWithNoPortSet_KeepsTheFileNameItHadBefore()
-    {
-        new FileCheckpointManager(_tempDir, adoptExisting: false).Track(PortScope(null), "ModifiedTables", () => { });
+    private static TrackingScope Named(string product = "Shop", string template = "Main", string server = "host", string database = "App", string schema = "") =>
+        new() { ProductName = product, TemplateName = template, Server = server, DatabaseName = database, SchemaName = schema };
 
-        Assert.That(Path.GetFileName(Directory.GetFiles(_tempDir, "*.checkpoint").Single()), Is.EqualTo("TestProduct.Main.host.TestDB..checkpoint"));
+    // #985, #975: the disk may ignore case, and a dot in a name is also what separates two of them.
+    private static readonly TestCaseData[] TwoScopesOneFileNameWouldHold =
+    [
+        new TestCaseData(Named(), Named(product: "shop")).SetArgDisplayNames("products"),
+        new TestCaseData(Named(), Named(template: "main")).SetArgDisplayNames("templates"),
+        new TestCaseData(Named(), Named(database: "app")).SetArgDisplayNames("databases"),
+        new TestCaseData(Named(schema: "Sales"), Named(schema: "sales")).SetArgDisplayNames("schemas"),
+        new TestCaseData(Named(product: "Shop.Web", template: "Main"), Named(product: "Shop", template: "Web.Main")).SetArgDisplayNames("a dot")
+    ];
+
+    [TestCaseSource(nameof(TwoScopesOneFileNameWouldHold))]
+    public void TwoScopes_KeepTheirOwnProgress(TrackingScope first, TrackingScope second)
+    {
+        new FileCheckpointManager(_tempDir, adoptExisting: false).Track(first, "ModifiedTables", () => { });
+
+        var resume = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        var ran = false;
+        resume.Track(second, "ModifiedTables", () => ran = true);
+        resume.DeleteCheckpointsOfThisRun(second.ProductName);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ran, Is.True, "a step recorded for the first was skipped for the second");
+            Assert.That(new FileCheckpointManager(_tempDir, adoptExisting: true).HasCompleted(first, "ModifiedTables"), Is.True,
+                "the second's run removed the first's progress");
+        });
+    }
+
+    [Test]
+    public void DeletingAProductsCheckpoints_KeepsThoseOfAProductNamedNearlyTheSame()
+    {
+        var manager = new FileCheckpointManager(_tempDir, adoptExisting: false);
+        foreach (var product in new[] { "Shop", "shop", "Shop.Web" })
+            manager.Track(Named(product: product), "ModifiedTables", () => { });
+
+        manager.DeleteCheckpoints("Shop");
+
+        var after = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(after.HasCompleted(Named(product: "Shop"), "ModifiedTables"), Is.False);
+            Assert.That(after.HasCompleted(Named(product: "shop"), "ModifiedTables"), Is.True);
+            Assert.That(after.HasCompleted(Named(product: "Shop.Web"), "ModifiedTables"), Is.True);
+        });
+    }
+
+    [Test]
+    public void TheServersSpelling_ChangesOnlyTheCaseOfTheFileName()
+    {
+        static string For(string server) => FileCheckpointManager.DatabaseCheckpointFileName("Shop", "Main", server, "App", "");
+
+        Assert.That(For("sql01"), Is.EqualTo(For("SQL01")).IgnoreCase.And.Not.EqualTo(For("sql02")).IgnoreCase);
+    }
+
+    // The name 2026.12.0 and earlier gave the file.
+    [TestCase("Shop", true)]
+    [TestCase("shop", false)]
+    public void AFileAnEarlierReleaseNamed_IsSetAside_WhereItIsThisProducts(string writtenFor, bool setAside)
+    {
+        var progress = NSubstitute.Substitute.For<log4net.ILog>();
+        Schema.Utility.LogFactory.Register("ProgressLog", progress);
+        try
+        {
+            var file = Path.Join(_tempDir, "Shop.Main.host.App..checkpoint");
+            File.WriteAllText(file, $"# SchemaQuench Database Checkpoint\n# Format: 2\n# Product: {writtenFor}\n# Template: Main\n# Server: host\n# Database: App\n\n[Completed Steps]\nModifiedTables\n");
+
+            var resume = new FileCheckpointManager(_tempDir, adoptExisting: true);
+            Assert.That(resume.HasCompleted(Named(), "ModifiedTables"), Is.False);
+
+            Assert.That(File.Exists(file), Is.EqualTo(!setAside));
+            progress.Received(setAside ? 1 : 0).Warn(NSubstitute.Arg.Is<object>(o => o.ToString()!.Contains(file) && o.ToString()!.Contains("not resumed")));
+        }
+        finally
+        {
+            Schema.Utility.LogFactory.Clear();
+        }
     }
 
     private static TrackingScope PortScope(string port) =>
