@@ -23,7 +23,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string PrimaryKey(string name) => $"rfd_{name}_pkey";
     protected override string DateTimeType => "TIMESTAMP(0)";
     protected override string BinaryType => "BYTEA";
-    protected override string Table(string name) => $"public.rfd_{name}";
+    protected override string Table(string name) => $"public.\"rfd_{name}\"";
 
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)
     {

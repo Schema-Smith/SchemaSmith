@@ -170,7 +170,7 @@ public class DataDeliveryProcessor : IDataDelivery
             ? MySqlSessionSettings.UseDeliverySqlMode(context.Command)
             : null;
 
-        var deliverySet = DataDeliveryHelper.BuildDeliveryTableSet(tablesToDeliver, platform);
+        var tableNamed = DataDeliveryHelper.TableNameLookup(DataDeliveryHelper.BuildDeliveryTableSet(tablesToDeliver, platform));
 
         var tableEdges = new Dictionary<IDeliverableTable, (HashSet<string> RequiredDeps, List<string> DeferredColumns)>();
         var tableDataMap = new Dictionary<(IDeliverableTable Table, int Index), DeliveryContent>();
@@ -182,7 +182,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
         foreach (var table in tablesToDeliver.ToList())
         {
-            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, deliverySet, platform);
+            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, tableNamed, platform);
             deferred.AddRange(DataDeliveryHelper.SelfReferencingNullableColumns(table, platform)
                 .Where(c => !deferred.Contains(c, StringComparer.OrdinalIgnoreCase)));
             tableEdges[table] = (requiredDeps, deferred);
@@ -235,7 +235,8 @@ public class DataDeliveryProcessor : IDataDelivery
             throw new InvalidOperationException("Data delivery aborted: Unable to read one or more content files.");
         }
 
-        var delivered = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
+        // Keyed by the declared name as it is spelled: two tables whose names differ only in case are two deliveries.
+        var delivered = new HashSet<string>(StringComparer.Ordinal);
         var pass2Units = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)>();
         // Failing SQL per (table, delivery), recorded on failure but NOT written to an artifact yet.
         // A delivery that fails an early dependency-ordering pass often succeeds on retry, so writing
@@ -245,19 +246,19 @@ public class DataDeliveryProcessor : IDataDelivery
         // alongside the aggregate failure below. (Keyed by artifact key = table key + variant/index,
         // so a table attempted in both the while loop and the circular-fallback loop yields one
         // artifact per failed delivery, not one per attempt.)
-        var pendingArtifacts = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
+        var pendingArtifacts = new Dictionary<string, string>(StringComparer.Ordinal);
         // Per-delivery success tracking: a table with multiple deliveries can be re-attempted
         // (dependency retry loop + circular-fallback loop). A delivery that already succeeded on a
         // prior attempt must not re-run when a *sibling* delivery's failure re-queues the table.
-        var deliverySucceeded = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
+        var deliverySucceeded = new HashSet<string>(StringComparer.Ordinal);
         // Record (don't log) the FIRST failure reason per table. First-pass failures are usually
         // transient dependency-ordering ones that succeed on retry, so logging them would be noise on a
         // green deploy. But a single genuine failure can leave the shared connection unusable, making
         // *later* tables report that downstream symptom instead of their own root cause. Capturing the
         // first reason here lets the permanent-failure pass below report the real root, not the cascade.
-        var firstFailureReason = new Dictionary<string, Exception>(StringComparer.InvariantCultureIgnoreCase);
+        var firstFailureReason = new Dictionary<string, Exception>(StringComparer.Ordinal);
         // The delivery each table last tried, so a permanent failure can name the row it was refused for.
-        var lastDeliveries = new Dictionary<string, LastDelivery>(StringComparer.InvariantCultureIgnoreCase);
+        var lastDeliveries = new Dictionary<string, LastDelivery>(StringComparer.Ordinal);
         var lastCount = -1;
 
         while (tablesToDeliver.Count > 0 && tablesToDeliver.Count != lastCount)

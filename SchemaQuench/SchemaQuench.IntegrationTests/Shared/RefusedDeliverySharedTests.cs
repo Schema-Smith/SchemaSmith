@@ -49,7 +49,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         foreach (var name in new[] { "row", "parent" })
             if (Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_NAME = '{Prefix}{name}' AND CONSTRAINT_NAME = 'fk_{Prefix}{name}_ref'") > 0)
                 Exec($"ALTER TABLE {Table(name)} DROP {DropForeignKeyWord} fk_{Prefix}{name}_ref");
-        foreach (var name in new[] { "kid", "row", "parent" }) Exec(DropSql(name));
+        foreach (var name in new[] { "kid", "row", "parent", "TWIN", "twin" }) Exec(DropSql(name));
     }
 
     protected void WriteTables(string mergeType, string rows, string deliveryJson = "")
@@ -80,6 +80,37 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         WriteTables(null, null);
         Deploy();
         Exec(OneRow);
+    }
+
+    protected virtual bool ServerKeepsCaseApart => true;
+
+    // The deliveries were counted off by table name whatever its case, so the second of two such tables was never delivered,
+    // at exit 0; and one referencing the other read as a table referencing itself.
+    [Test]
+    public void TwoTablesWhoseNamesDifferOnlyInCase_EachGetTheirRows()
+    {
+        if (!ServerKeepsCaseApart) Assert.Ignore("This server folds table names, so the two are one table and the package is refused.");
+        void WriteTwin(string name, string file, string rows, string foreignKey)
+        {
+            WriteFile("Tables", file + ".json", $$"""
+                { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "ref", "DataType": "INT", "Nullable": false } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ]{{foreignKey}},
+                  "DataDelivery": { "ContentFile": "{{file}}.tabledata", "MergeType": "Insert/Update" } }
+                """);
+            WriteFile("", file + ".tabledata", rows);
+        }
+        WritePackage("");
+        WriteTwin("twin", "lower", "[ { \"id\": 1, \"ref\": 0 }, { \"id\": 2, \"ref\": 0 } ]", "");
+        WriteTwin("TWIN", "upper", "[ { \"id\": 7, \"ref\": 2 } ]",
+            $", \"ForeignKeys\": [ {{ \"Name\": \"fk_{Prefix}twin\", \"Columns\": \"ref\", {Related("twin")}, \"RelatedColumns\": \"id\" }} ]");
+
+        var run = Deploy(deliverData: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("twin")}"), Is.EqualTo(2), "rfd_twin: " + string.Join(" | ", run.Log));
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("TWIN")}"), Is.EqualTo(1), "rfd_TWIN");
+        });
     }
 
     private string OneRow => $"INSERT INTO {Table("row")} (id, u, n) VALUES (1, 1, 1)";

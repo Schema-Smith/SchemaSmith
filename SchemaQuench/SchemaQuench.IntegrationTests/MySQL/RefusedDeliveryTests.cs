@@ -19,6 +19,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string ProductName => "RefusedDeliveryProduct";
     protected override string Table(string name) => $"`{MainDb}`.`rfd_{name}`";
     protected override bool HasMergeDisableTriggers => false;
+    protected override bool ServerKeepsCaseApart => Count("SELECT @@lower_case_table_names") == 0;
 
     [SetUp]
     public void RequireDelivery()

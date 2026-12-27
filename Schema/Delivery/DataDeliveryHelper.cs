@@ -23,39 +23,34 @@ internal static class DataDeliveryHelper
     /// or deferred (all-nullable FK columns).
     /// </summary>
     public static (HashSet<string> RequiredDeps, List<string> DeferredColumns) ClassifyFKEdges(
-        IDeliverableTable table, HashSet<string> deliveryTableNames, string platform)
-    {
-        var requiredDeps = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
-        var deferredColumns = new List<string>();
+        IDeliverableTable table, HashSet<string> deliveryTableNames, string platform) =>
+        ClassifyFKEdges(table, TableNameLookup(deliveryTableNames), platform);
 
-        var tableSchema = TrimIdentifierQuotes(table.Schema ?? GetDefaultSchema(platform), platform);
-        var tableName = TrimIdentifierQuotes(table.Name, platform);
+    /// <summary>
+    /// The delivery set by a reference's spelling: a foreign key may spell its table in another case than the table does,
+    /// but where the server keeps case apart two such names are two tables, so the exact name is the one meant if it is there.
+    /// </summary>
+    internal static Func<string, string> TableNameLookup(HashSet<string> deliveryTableNames)
+    {
+        var inAnyCase = new Dictionary<string, string>(StringComparer.InvariantCultureIgnoreCase);
+        foreach (var name in deliveryTableNames) inAnyCase.TryAdd(name, name);
+        return key => deliveryTableNames.Contains(key) ? key : inAnyCase.GetValueOrDefault(key);
+    }
+
+    internal static (HashSet<string> RequiredDeps, List<string> DeferredColumns) ClassifyFKEdges(
+        IDeliverableTable table, Func<string, string> tableNamed, string platform)
+    {
+        var requiredDeps = new HashSet<string>(StringComparer.Ordinal);
+        var deferredColumns = new List<string>();
+        var tableKey = GetTableKey(table, platform);
 
         foreach (var fk in table.DeliverableForeignKeys)
         {
-            string relatedKey;
-
-            if (IsMySQL(platform))
-            {
-                var relatedTable = TrimIdentifierQuotes(fk.RelatedTable, platform);
-                relatedKey = relatedTable;
-
-                if (relatedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-            }
-            else
-            {
-                var relatedSchema = TrimIdentifierQuotes(fk.RelatedTableSchema ?? GetDefaultSchema(platform), platform);
-                var relatedTable = TrimIdentifierQuotes(fk.RelatedTable, platform);
-                relatedKey = $"{relatedSchema}.{relatedTable}";
-
-                if (relatedSchema.Equals(tableSchema, StringComparison.OrdinalIgnoreCase) &&
-                    relatedTable.Equals(tableName, StringComparison.OrdinalIgnoreCase))
-                    continue;
-            }
-
-            if (!deliveryTableNames.Contains(relatedKey))
-                continue;
+            var relatedTable = TrimIdentifierQuotes(fk.RelatedTable, platform);
+            var relatedKey = tableNamed(IsMySQL(platform)
+                ? relatedTable
+                : $"{TrimIdentifierQuotes(fk.RelatedTableSchema ?? GetDefaultSchema(platform), platform)}.{relatedTable}");
+            if (relatedKey == null || relatedKey == tableKey) continue;
 
             var fkColumnNames = ParseFKColumnNames(fk.Columns, platform);
 
@@ -98,11 +93,11 @@ internal static class DataDeliveryHelper
     }
 
     /// <summary>
-    /// Builds a case-insensitive set of table keys from the list of deliverable tables.
+    /// Builds the set of table keys from the list of deliverable tables.
     /// </summary>
     public static HashSet<string> BuildDeliveryTableSet(IEnumerable<IDeliverableTable> tables, string platform)
     {
-        var set = new HashSet<string>(StringComparer.InvariantCultureIgnoreCase);
+        var set = new HashSet<string>(StringComparer.Ordinal);
         foreach (var t in tables)
         {
             if (IsMySQL(platform))

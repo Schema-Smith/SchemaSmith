@@ -150,6 +150,28 @@ public class DataDeliveryProcessorTests
         Assert.That(_executedScripts[0], Does.Contain("Users"));
     }
 
+    // The declared order puts the referencing table first; it has to wait for its twin, which is another table.
+    [TestCase("orders", "Orders")]
+    [TestCase("orders", "orders")]
+    public void DeliverTables_TablesDifferingOnlyInCase_AreEachDelivered_TheReferencedOneFirst(string referenced, string spelledInTheKey)
+    {
+        var tables = new List<IDeliverableTable>
+        {
+            new TestTable
+            {
+                Name = referenced == spelledInTheKey ? "Orders" : "Items", Schema = "dbo",
+                DeliverableColumns = [new TestColumn { Name = "Ref", Nullable = false }],
+                DeliverableForeignKeys = [new TestFK { Columns = "Ref", RelatedTable = spelledInTheKey, RelatedTableSchema = "dbo" }],
+                DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "a.json" }]
+            },
+            new TestTable { Name = referenced, Schema = "dbo", DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "b.json" }] }
+        };
+
+        new DataDeliveryProcessor().DeliverTables(MakeContext(tables));
+
+        Assert.That(_executedScripts, Is.EqualTo(new[] { $"MERGE INTO {referenced}", $"MERGE INTO {tables[0].Name}" }));
+    }
+
     [Test]
     public void DeliverTables_MySqlBelowFloor_SkipsDeliveryWithClearLog()
     {
