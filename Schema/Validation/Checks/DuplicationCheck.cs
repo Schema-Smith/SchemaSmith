@@ -286,7 +286,10 @@ public sealed class DuplicationCheck : ISchemaCheck
 
     // A blank name stays blank so CheckNamedGroup's blank-name filter still drops it.
     private static string Qualified(string schema, string name) =>
-        string.IsNullOrWhiteSpace(name) || string.IsNullOrEmpty(schema) ? name : $"{schema}.{name}";
+        string.IsNullOrWhiteSpace(name) || string.IsNullOrEmpty(schema) ? name : $"{Part(schema)}.{Part(name)}";
+
+    // Table b.c of schema a and table c of schema a.b are two tables: a part that holds a dot is quoted, unless it already is.
+    private static string Part(string name) => name.Contains('.') && name[0] is not ('[' or '"' or '`') ? $"\"{name}\"" : name;
 
     // IDeliverableTable.Schema is resolved uniformly across platforms (SchemaDefaultResolver fills
     // "dbo"/"public"/the "{{SchemaName}}" token; MySqlTable's explicit interface implementation
@@ -294,8 +297,7 @@ public sealed class DuplicationCheck : ISchemaCheck
     // all three platforms instead of a per-platform switch.
     internal static string TableIdentity(Table table)
     {
-        var schema = (table as IDeliverableTable)?.Schema;
-        return string.IsNullOrEmpty(schema) ? table.Name : $"{schema}.{table.Name}";
+        return Qualified((table as IDeliverableTable)?.Schema, table.Name);
     }
 
     /// <summary>

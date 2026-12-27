@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using log4net;
 using Schema.Isolators;
 using Schema.Utility;
@@ -79,6 +80,8 @@ public class ExtractionFileIndex
         }
     }
 
+    private static string WithoutNumber(string path) => Regex.Replace(Path.GetFileNameWithoutExtension(path), "~[0-9]+$", "", RegexOptions.CultureInvariant);
+
     public static string Suffixed(string fileName, int n) => $"{Path.GetFileNameWithoutExtension(fileName)}~{n}{Path.GetExtension(fileName)}";
 
     public void MarkWritten(string filePath)
@@ -110,7 +113,7 @@ public class ExtractionFileIndex
             .Where(path => !_writtenFiles.Contains(path)
                         && !_excludedFromOrphans.Contains(Path.GetFileName(path)))
             .ToList();
-        RetainedAttempted = notWritten.Where(path => _attempted.Contains(Path.GetFileNameWithoutExtension(path))).ToList();
+        RetainedAttempted = notWritten.Where(path => _attempted.Contains(Path.GetFileNameWithoutExtension(path)) || _attempted.Contains(WithoutNumber(path))).ToList();
         return notWritten.Except(RetainedAttempted).ToList();
     }
 }

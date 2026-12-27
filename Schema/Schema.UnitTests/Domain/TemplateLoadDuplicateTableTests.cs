@@ -67,6 +67,16 @@ public class TemplateLoadDuplicateTableTests
         }
     }
 
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.SqlServer)]
+    public void TwoTablesThatReadTheSameBecauseOfADot_BothLoad(Platform platform)
+    {
+        TableFiles(("a.b.c.json", @"{ ""Schema"": ""a"", ""Name"": ""b.c"", ""Columns"": [] }"),
+                   ("a.b.c~2.json", @"{ ""Schema"": ""a.b"", ""Name"": ""c"", ""Columns"": [] }"));
+
+        Assert.That(Template.Load("Main", MakeProduct(platform)).Tables, Has.Count.EqualTo(2));
+    }
+
     [Test]
     public void ATableInTwoFiles_IsRefusedAtLoad_NamingTheTableAndBothFiles()
     {

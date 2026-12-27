@@ -138,6 +138,28 @@ public abstract class HostileNameCastSharedTests
         }
     }
 
+    // #968: the second table's rows replaced the first's, on every file system.
+    [Test]
+    public void TwoTablesADotGivesOneFileName_AreRefused()
+    {
+        if (string.IsNullOrEmpty(Schema)) Assert.Ignore("A table has no schema here, so no dot can move from one name to the other.");
+        string one = $"{Quote("a")}.{Quote("b.c")}", two = $"{Quote("a.b")}.{Quote("c")}";
+        string[] drops = [$"DROP TABLE IF EXISTS {one}", $"DROP TABLE IF EXISTS {two}", $"DROP SCHEMA IF EXISTS {Quote("a")}", $"DROP SCHEMA IF EXISTS {Quote("a.b")}"];
+        try
+        {
+            foreach (var sql in new[] { $"CREATE SCHEMA {Quote("a")}", $"CREATE SCHEMA {Quote("a.b")}", $"CREATE TABLE {one} (id INT NOT NULL PRIMARY KEY)", $"CREATE TABLE {two} (id INT NOT NULL PRIMARY KEY)",
+                         $"INSERT INTO {one} VALUES (1)", $"INSERT INTO {two} VALUES (2)" }) Exec(sql);
+
+            var refusal = Assert.Throws<RunFailedException>(() => Cast("Json", one, two));
+            Assert.That(refusal.Message, Does.Contain("come to one file name").And.Contain("b.c").And.Contain("a.b"));
+            Assert.That(Directory.GetFiles(_outputDir), Is.Empty, "nothing was written");
+        }
+        finally
+        {
+            foreach (var sql in drops) Exec(sql);
+        }
+    }
+
     private string Qualified(string table) => string.IsNullOrEmpty(Schema) ? Quote(table) : $"{Quote(Schema)}.{Quote(table)}";
 
     protected (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables)

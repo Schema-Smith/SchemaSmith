@@ -59,7 +59,8 @@ public sealed class TableFileNameCheck : ISchemaCheck
             // A schema template's schema is the iteration's, and the loader refuses a dotted file name there, whatever Schema says.
             var canonical = TableFileName.Canonical(schema, table.Name, table.VariantName ?? "", schemaLess: inSchemaTemplate || string.IsNullOrEmpty(schema), inSchemaTemplate);
             var actual = Path.GetFileName(path);
-            if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase))
+            if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase)
+                && (inSchemaTemplate || !string.Equals(WithoutNumber(actual), canonical, StringComparison.OrdinalIgnoreCase)))
                 findings.Add(new Finding(Severity.Warning, Code, Category, path,
                     $"Table file '{actual}' does not match its canonical name '{canonical}' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error — rename to keep the file a reliable pointer to its table."));
         }
@@ -116,12 +117,15 @@ public sealed class TableFileNameCheck : ISchemaCheck
             schemaLess: string.IsNullOrEmpty(TableFileName.NormalizeIdentifier(schema)) || (inSchemaTemplate && (MustBeUnqualified(path) || IsSchemaNameToken(schema))),
             inSchemaTemplate);
         var actual = Path.GetFileName(path);
-        // SchemaTongs writes name~2.json for an object whose name differs only in case from another's.
-        var unsuffixed = Regex.Replace(actual, @"~[0-9]+\.json$", ".json", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase) && !string.Equals(unsuffixed, canonical, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(actual, canonical, StringComparison.OrdinalIgnoreCase) && !string.Equals(WithoutNumber(actual), canonical, StringComparison.OrdinalIgnoreCase))
             yield return new Finding(Severity.Warning, Code, Category, path,
                 $"Object file '{actual}' does not match its canonical name '{canonical}' (from Schema/Name/VariantName). Identity is content, so this is a naming lean, not an error — rename to keep the file a reliable pointer to its object.");
     }
+
+    // SchemaTongs writes name~2.json for an object whose file name another object has: one differing only in case, or a table
+    // whose schema and name join up the same around a dot.
+    private static string WithoutNumber(string file) =>
+        Regex.Replace(file, @"~[0-9]+\.json$", ".json", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // The folders whose files Template.ValidateSchemaTemplateFilenames refuses with a schema segment in a schema template.
     private static bool MustBeUnqualified(string path) => IsUnderFolder(path, "Materialized Views") || IsUnderFolder(path, "Indexed Views");

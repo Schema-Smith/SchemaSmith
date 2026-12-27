@@ -240,18 +240,19 @@ public class DataTongs
                                          "Nothing was extracted. Extract them in a separate run whose Source:Database is that database.");
     }
 
-    // Two tables whose names differ only in case are written to one file where the file system ignores case, and the second
-    // replaces the first's rows. A name listed in two spellings that the source reads as one table is left alone.
+    // Two tables whose names come to one file name are written to one file, and the second replaces the first's rows: a dot in a
+    // name makes two such tables ([a].[b.c] and [a.b].[c]), and where the file system ignores case so does case alone. A name listed in two spellings that the source reads as one table is left alone.
     private void RefuseTablesThatShareAFile(IDbCommand cmd, List<TableConfig> tables, CastRun run)
     {
+        var names = FileSystemCase.IsIgnoredIn(run.OutputContents ? run.ContentsPath : run.ScriptPath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var clashes = tables
             .Select(t => ParseTableName(t.TableName, run.SourceDb))
             .Select(t => (Schema: run.SchemaTemplateMode ? run.SourceSchema : t.Schema, t.Name))
             .Distinct()
-            .GroupBy(t => MergeScriptHelper.EncodeTableDisplayName(t.Schema, t.Name, run.SchemaTemplateMode), StringComparer.OrdinalIgnoreCase)
+            .GroupBy(t => MergeScriptHelper.EncodeTableDisplayName(t.Schema, t.Name, run.SchemaTemplateMode), names)
             .Where(g => g.Count() > 1)
             .ToList();
-        if (clashes.Count == 0 || !FileSystemCase.IsIgnoredIn(run.OutputContents ? run.ContentsPath : run.ScriptPath)) return;
+        if (clashes.Count == 0) return;
 
         var stored = StoredTableNames(cmd);
         var refused = clashes
@@ -260,7 +261,7 @@ public class DataTongs
             .Select(g => string.Join(" and ", g))
             .ToList();
         if (refused.Count > 0)
-            throw new RunFailedException("Tables whose names differ only in case cannot each have a data file of their own here: "
+            throw new RunFailedException("Tables whose names come to one file name cannot each have a data file of their own here: "
                                          + string.Join("; ", refused) + ". Nothing was extracted. Extract them in separate runs, each with a ContentPath and ScriptPath of its own.");
     }
 

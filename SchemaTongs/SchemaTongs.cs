@@ -1102,17 +1102,24 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
     // an earlier one's gets a file of its own: name~2.sql.
     private Dictionary<string, string> _takenFiles;
 
-    private string ResolveOutputPath(string baseFolderPath, string fileName)
+    // owner tells apart two objects with one file name: a dot in a name makes [a].[b.c] and [a.b].[c] both a.b.c.sql.
+    private string ResolveOutputPath(string baseFolderPath, string fileName, string owner = null)
     {
+        owner ??= fileName;
         _takenFiles ??= new Dictionary<string, string>(FileSystemCase.IsIgnoredIn(_templatePath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
         var earlier = _folderIndexes.GetValueOrDefault(GetRelativeFolderName(baseFolderPath))?.SuffixedNameFor(fileName);
         var path = FindOutputPath(baseFolderPath, earlier ?? fileName);
         var n = 1;
-        while (_takenFiles.TryGetValue(path, out var owner) && !string.Equals(owner, fileName, StringComparison.Ordinal))
+        while (_takenFiles.TryGetValue(path, out var holder) && !string.Equals(holder, owner, StringComparison.Ordinal))
             path = FindOutputPath(baseFolderPath, ExtractionFileIndex.Suffixed(fileName, ++n));
-        _takenFiles[path] = fileName;
+        _takenFiles[path] = owner;
         return path;
     }
+
+    private string ResolveObjectPath(string baseFolderPath, string schema, string name, string extension) =>
+        ResolveOutputPath(baseFolderPath, EncodeObjectFileName(schema, name, extension), OwnerOf(schema, name));
+
+    private static string OwnerOf(params string[] names) => string.Join('\0', names);
 
     private string FindOutputPath(string baseFolderPath, string fileName)
     {
@@ -1725,7 +1732,7 @@ SELECT s.name AS SchemaName, t.name AS TypeName,
                          $"CREATE TYPE [{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(name, Platform.SqlServer)}] FROM {typeSpec} {nullSpec}" +
                          SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
+            var fileName = ResolveObjectPath(castPath, schema, name, ".sql");
             script = RewriteSqlBodyForSchemaTemplate(script, fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, script);
@@ -1876,7 +1883,7 @@ SELECT cc.definition
             var script = $"IF NOT EXISTS (SELECT * FROM sys.types st JOIN sys.schemas ss ON st.schema_id = ss.schema_id WHERE st.name = N'{EscapeSql(name)}' AND ss.name = N'{SchemaLiteral(schema)}')\r\n" +
                          createScript + SqlServerExtendedPropertyTail(command, schema, "TYPE", name);
 
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
+            var fileName = ResolveObjectPath(castPath, schema, name, ".sql");
             script = RewriteSqlBodyForSchemaTemplate(script, fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, script);
@@ -1944,7 +1951,7 @@ SELECT s.name AS SchemaName, sq.name AS SequenceName,
 
         foreach (var (schema, sequence) in sequences)
         {
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, sequence.Name, ".json"));
+            var fileName = ResolveObjectPath(castPath, schema, sequence.Name, ".json");
             _progressLog.Info($"  Casting {fileName}");
             WritePackageObject(fileName, sequence, "sequences");
             _stats.Sequences++;
@@ -2037,7 +2044,7 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
                 "END\r\n";
 
             if (_stats.SecurityPolicies == 0) DeclareFolderWrittenOnUse(ScriptObjectType.SecurityPolicies, castPath);
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(policy.Key.Schema, policy.Key.Name, ".sql"));
+            var fileName = ResolveObjectPath(castPath, policy.Key.Schema, policy.Key.Name, ".sql");
             script = RewriteSqlBodyForSchemaTemplate(script, fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, script);
@@ -2108,7 +2115,7 @@ SELECT s.name AS SchemaName, sy.name AS SynonymName, sy.base_object_name
                          (_isSchemaTemplate ? ExecForTheTenant(create, "@v_Create") : $"EXEC sys.sp_executesql N'{EscapeSql(create)}'") + "\r\n" +
                          SqlServerExtendedPropertyTail(command, schema, "SYNONYM", name);
 
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
+            var fileName = ResolveObjectPath(castPath, schema, name, ".sql");
             script = RewriteSqlBodyForSchemaTemplate(script, fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, script);
@@ -2189,7 +2196,7 @@ SELECT s.name AS SchemaName, o.name AS ObjectName, CONVERT(BIT, ISNULL(sm.is_sch
 
             var (path, type) = schemaBound ? schemaBoundFolder!.Value : folder;
             if (schemaBound) DirectoryWrapper.GetFromFactory().CreateDirectory(path);
-            var fileName = ResolveOutputPath(path, EncodeObjectFileName(schema, name, ".sql"));
+            var fileName = ResolveObjectPath(path, schema, name, ".sql");
             if (ShouldSkipKnownBadScript(fileName)) { counted(); continue; }
             sql = RewriteSqlBodyForSchemaTemplate(sql, fileName);
             _progressLog.Info($"  Casting {fileName}");
@@ -2282,7 +2289,7 @@ SELECT s.name AS TableSchema, pt.name AS TableName, tr.name AS TriggerName
             var encodedFile = _isSchemaTemplate
                 ? $"{FileNameEncoder.Encode(tableName)}.{FileNameEncoder.Encode(triggerName)}.sql"
                 : $"{FileNameEncoder.Encode(tableSchema)}.{FileNameEncoder.Encode(tableName)}.{FileNameEncoder.Encode(triggerName)}.sql";
-            var fileName = ResolveOutputPath(castPath, encodedFile);
+            var fileName = ResolveOutputPath(castPath, encodedFile, OwnerOf(tableSchema, tableName, triggerName));
             if (ShouldSkipKnownBadScript(fileName)) { _stats.Triggers++; continue; }
             sql = RewriteSqlBodyForSchemaTemplate(sql, fileName);
             _progressLog.Info($"  Casting {fileName}");
@@ -2742,7 +2749,7 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
             if (extProps.Length > 0)
                 script += "\r\nGO\r\n" + extProps;
 
-            var fileName = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".sql"));
+            var fileName = ResolveObjectPath(castPath, schema, name, ".sql");
             script = RewriteSqlBodyForSchemaTemplate(script, fileName);
             _progressLog.Info($"  Casting {fileName}");
             FileWrapper.GetFromFactory().WriteAllText(fileName, script);
@@ -3085,7 +3092,7 @@ SELECT s.name AS SchemaName, v.name AS ViewName
                 continue;
             }
             var viewObj = JsonText.Deserialize<SqlServerIndexedView>(viewJson);
-            var viewFile = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            var viewFile = ResolveObjectPath(castPath, schema, name, ".json");
             // Schema-template mode (design §7.2 / §7.3): strip the Schema field; rewrite the indexed
             // view's Definition body AND any contained filtered-index FilterExpression so source-
             // schema references collapse to {{SchemaName}}. Capture unqualified-ref audit hits.
@@ -3493,7 +3500,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
             }
 
             var typeObj = JsonText.Deserialize<PostgreSqlDomainType>(typeJson);
-            var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            var file = ResolveObjectPath(castPath, schema, name, ".json");
             if (_isSchemaTemplate)
                 AuditUnqualified(ResolveAuditRelativePath(file), _templateReferences.Rewrite(typeObj));
             WritePackageObject(file, typeObj, "domaintypes");
@@ -3560,7 +3567,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
 
             var typeObj = JsonText.Deserialize<PostgreSqlEnumType>(typeJson);
             if (_isSchemaTemplate) typeObj.Schema = null;
-            var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            var file = ResolveObjectPath(castPath, schema, name, ".json");
             WritePackageObject(file, typeObj, "enumtypes");
             _stats.EnumTypes++;
         }
@@ -3574,6 +3581,7 @@ SELECT n.nspname AS SchemaName, t.typname AS TypeName
         command.CommandText = @"
 SELECT 'Composite Types' AS Folder,
        ns.nspname || '.' || t.typname AS FullName,
+       ns.nspname AS SchemaName,
        E'\nDO $$\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = ' || QUOTE_LITERAL(ns.nspname) || ' AND t.typname = ' || QUOTE_LITERAL(t.typname) || E') THEN\n        CREATE TYPE ' ||
        QUOTE_IDENT(ns.nspname) || '.' || QUOTE_IDENT(t.typname) || ' AS (' ||
        STRING_AGG(QUOTE_IDENT(a.attname) || ' ' || FORMAT_TYPE(a.atttypid, a.atttypmod) ||
@@ -3612,6 +3620,7 @@ SELECT 'Composite Types' AS Folder,
         command.CommandText = $@"
 SELECT 'Collations' AS Folder,
        n.nspname || '.' || c.collname AS FullName,
+       n.nspname AS SchemaName,
        'CREATE COLLATION IF NOT EXISTS ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(c.collname) || ' (' ||
        CASE c.collprovider
             WHEN 'i' THEN 'PROVIDER = icu, LOCALE = ' || QUOTE_LITERAL(COALESCE({locale}, c.collname)) || {rules}
@@ -3645,6 +3654,7 @@ SELECT CASE p.prokind
        n.nspname || '.' || p.proname ||
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
+       n.nspname AS SchemaName,
        n.nspname || '.' || p.proname AS BaseName,
        n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        PG_GET_FUNCTIONDEF(p.oid)" + PgCommentTail("'FUNCTION ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ')'", "OBJ_DESCRIPTION(p.oid, 'pg_proc')", terminate: true) + @" AS Code
@@ -3671,6 +3681,7 @@ SELECT 'Aggregates' AS Folder,
        n.nspname || '.' || p.proname ||
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
+       n.nspname AS SchemaName,
        n.nspname || '.' || p.proname AS BaseName,
        n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        'CREATE OR REPLACE AGGREGATE ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ') (' ||
@@ -3727,6 +3738,7 @@ SELECT 'Procedures' AS Folder,
        n.nspname || '.' || p.proname ||
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
+       n.nspname AS SchemaName,
        n.nspname || '.' || p.proname AS BaseName,
        n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        PG_GET_FUNCTIONDEF(p.oid)" + PgCommentTail("'PROCEDURE ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ')'", "OBJ_DESCRIPTION(p.oid, 'pg_proc')", terminate: true) + @" AS Code
@@ -3806,7 +3818,7 @@ SELECT n.nspname AS SchemaName, s.relname AS SequenceName
 
             var seqObj = JsonText.Deserialize<PostgreSqlSequence>(seqJson);
             if (_isSchemaTemplate) seqObj.Schema = null;
-            var file = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            var file = ResolveObjectPath(castPath, schema, name, ".json");
             WritePackageObject(file, seqObj, "sequences");
             _stats.Sequences++;
         }
@@ -3886,6 +3898,7 @@ SELECT 'Publications' AS Folder,
         command.CommandText = $@"
 SELECT 'Range Types' AS Folder,
        n.nspname || '.' || t.typname AS FullName,
+       n.nspname AS SchemaName,
        E'DO $$\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM pg_type t JOIN pg_namespace n ON n.oid = t.typnamespace WHERE n.nspname = ' || QUOTE_LITERAL(n.nspname) || ' AND t.typname = ' || QUOTE_LITERAL(t.typname) || E') THEN\n        CREATE TYPE ' ||
        QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(t.typname) || ' AS RANGE (SUBTYPE = ' || FORMAT_TYPE(r.rngsubtype, NULL) ||
        CASE WHEN NOT oc.opcdefault THEN ', SUBTYPE_OPCLASS = ' || QUOTE_IDENT(ocn.nspname) || '.' || QUOTE_IDENT(oc.opcname) ELSE '' END ||
@@ -3919,6 +3932,7 @@ SELECT 'Range Types' AS Folder,
         command.CommandText = @"
 SELECT 'Text Search Configurations' AS Folder,
        n.nspname || '.' || c.cfgname AS FullName,
+       n.nspname AS SchemaName,
        COALESCE((SELECT STRING_AGG(E'DO $$\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM pg_ts_dict d JOIN pg_namespace n ON n.oid = d.dictnamespace WHERE n.nspname = ' || QUOTE_LITERAL(dn.nspname) || ' AND d.dictname = ' || QUOTE_LITERAL(d.dictname) || E') THEN\n        CREATE TEXT SEARCH DICTIONARY ' ||
                                    QUOTE_IDENT(dn.nspname) || '.' || QUOTE_IDENT(d.dictname) || ' (TEMPLATE = ' || QUOTE_IDENT(tn.nspname) || '.' || QUOTE_IDENT(tp.tmplname) ||
                                    COALESCE(', ' || d.dictinitoption, '') || E');\n    END IF;\nEND\n$$;\n', '' ORDER BY dn.nspname, d.dictname)
@@ -3963,6 +3977,7 @@ SELECT 'Text Search Configurations' AS Folder,
         command.CommandText = @"
 SELECT 'Operators' AS Folder,
        n.nspname || '.' || o.oprname || '(' || CASE WHEN o.oprleft = 0 THEN 'NONE' ELSE FORMAT_TYPE(o.oprleft, NULL) END || ', ' || CASE WHEN o.oprright = 0 THEN 'NONE' ELSE FORMAT_TYPE(o.oprright, NULL) END || ')' AS FullName,
+       n.nspname AS SchemaName,
        E'DO $$\nBEGIN\n    IF NOT EXISTS (SELECT 1 FROM pg_operator o JOIN pg_namespace n ON n.oid = o.oprnamespace WHERE n.nspname = ' || QUOTE_LITERAL(n.nspname) || ' AND o.oprname = ' || QUOTE_LITERAL(o.oprname) ||
        ' AND o.oprleft = ' || CASE WHEN o.oprleft = 0 THEN '0' ELSE QUOTE_LITERAL(FORMAT_TYPE(o.oprleft, NULL)) || '::regtype' END ||
        ' AND o.oprright = ' || CASE WHEN o.oprright = 0 THEN '0' ELSE QUOTE_LITERAL(FORMAT_TYPE(o.oprright, NULL)) || '::regtype' END ||
@@ -4036,6 +4051,7 @@ SELECT 'Event Triggers' AS Folder,
         command.CommandText = @"
 SELECT 'Rules' AS Folder,
        ns.nspname || '.' || c.relname || '.' || r.rulename AS FullName,
+       ns.nspname AS SchemaName,
        REGEXP_REPLACE(PG_GET_RULEDEF(r.oid), '^CREATE RULE', 'CREATE OR REPLACE RULE')" + PgCommentTail("'RULE ' || QUOTE_IDENT(r.rulename) || ' ON ' || QUOTE_IDENT(ns.nspname) || '.' || QUOTE_IDENT(c.relname)", "OBJ_DESCRIPTION(r.oid, 'pg_rewrite')") + @" AS Code
   FROM pg_rewrite r
   JOIN pg_class c ON r.ev_class = c.oid
@@ -4059,6 +4075,7 @@ SELECT 'Rules' AS Folder,
         command.CommandText = @"
 SELECT 'Triggers' AS Folder,
        ns.nspname || '.' || tbl.relname || '.' || t.tgname AS FullName,
+       ns.nspname AS SchemaName,
        t.tgname AS ListedAs,
        'DROP TRIGGER IF EXISTS ' || QUOTE_IDENT(t.tgname) || ' ON ' || QUOTE_IDENT(ns.nspname) || '.' || QUOTE_IDENT(tbl.relname) || E';\n' ||
        PG_GET_TRIGGERDEF(t.oid) || ';' ||
@@ -4092,6 +4109,7 @@ SELECT 'Triggers' AS Folder,
         command.CommandText = @"
 SELECT 'Views' AS Folder,
        n.nspname || '.' || c.relname AS FullName,
+       n.nspname AS SchemaName,
        'CREATE OR REPLACE VIEW ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(c.relname) ||
        COALESCE(' WITH (' || ARRAY_TO_STRING(c.reloptions, ', ') || ')', '') ||
        E' AS\n' || PG_GET_VIEWDEF(c.oid, true)" + PgCommentTail("'VIEW ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(c.relname)", "OBJ_DESCRIPTION(c.oid, 'pg_class')") + @" AS Code
@@ -4156,7 +4174,7 @@ SELECT mv.schemaname, mv.matviewname
                 continue;
             }
             var viewObj = JsonText.Deserialize<PostgreSqlMaterializedView>(viewJson);
-            var viewFile = ResolveOutputPath(castPath, EncodeObjectFileName(schema, name, ".json"));
+            var viewFile = ResolveObjectPath(castPath, schema, name, ".json");
             // Schema-template mode (design §7.2 / §7.3): strip the Schema field; rewrite the
             // materialized view's Definition body AND any contained filtered-index FilterExpression
             // so source-schema references collapse to {{SchemaName}}. Capture audit hits.
@@ -4178,19 +4196,29 @@ SELECT mv.schemaname, mv.matviewname
     private bool IsListedAs(IDataRecord record)
     {
         static string Compact(string name) => name.Replace(" ", "", StringComparison.Ordinal);
-        var column = Enumerable.Range(0, record.FieldCount).FirstOrDefault(i => string.Equals(record.GetName(i), "ListedAs", StringComparison.OrdinalIgnoreCase), -1);
-        if (column < 0) return false;
-        var name = Compact(record.GetValue(column)?.ToString()?.ToLowerInvariant() ?? "");
+        if (Field(record, "ListedAs") is not { } listedAs) return false;
+        var name = Compact(listedAs.ToLowerInvariant());
         return _objectsToCast.Any(o => string.Equals(Compact(o), name, StringComparison.Ordinal)
                                        || name.EndsWith(')') && string.Equals(Compact(o), name[(name.IndexOf('.') + 1)..], StringComparison.Ordinal));
     }
 
-    private bool IsListedToCast(string fullName)
+    // Null where the query has no such column.
+    private static string Field(IDataRecord record, string column)
+    {
+        var index = Enumerable.Range(0, record.FieldCount).FirstOrDefault(i => string.Equals(record.GetName(i), column, StringComparison.OrdinalIgnoreCase), -1);
+        return index < 0 ? null : record.GetValue(index)?.ToString() ?? "";
+    }
+
+    // A schema or an object may have a dot in its name, so the schema the query names says where the object's name starts.
+    private (string Schema, string Name) SplitFullName(string fullName, string schema) =>
+        string.IsNullOrEmpty(schema) ? Identifier.SplitQualifiedName(fullName, _platform) : (schema, fullName[(schema.Length + 1)..]);
+
+    private bool IsListedToCast(string fullName, string schema)
     {
         var open = fullName.IndexOf('(');
         var baseName = open > 0 ? fullName[..open] : fullName;
         return new[] { fullName, baseName }.Any(n =>
-            _objectsToCast.Contains(n.ToLowerInvariant()) || _objectsToCast.Contains(Identifier.SplitQualifiedName(n, _platform).Name.ToLowerInvariant()));
+            _objectsToCast.Contains(n.ToLowerInvariant()) || _objectsToCast.Contains(SplitFullName(n, schema).Name.ToLowerInvariant()));
     }
 
     // G3: a scripted object's comment, after its definition, so a deploy to a database that never had it carries it.
@@ -4212,18 +4240,18 @@ SELECT mv.schemaname, mv.matviewname
                 var castPath = GetCastPath(ScriptFolderTypeInference.InferFromFolderName(folderName), folderName);
                 DirectoryWrapper.GetFromFactory().CreateDirectory(castPath);
                 var fullName = reader["FullName"].ToString();
-                if (_objectsToCast.Length > 0 && !IsListedToCast(fullName) && !IsListedAs(reader)) continue;
+                var schema = Field(reader, "SchemaName");
+                if (_objectsToCast.Length > 0 && !IsListedToCast(fullName, schema) && !IsListedAs(reader)) continue;
 
                 // Schema-template mode: skip objects outside the source schema; emit unqualified filenames.
-                // Delimiter-aware split so a dotted delimited schema name ([my.schema]) is not mis-split (#272).
-                var (qualifiedSchema, objectName) = Identifier.SplitQualifiedName(fullName, _platform);
+                var (qualifiedSchema, objectName) = SplitFullName(fullName, schema);
                 if (_isSchemaTemplate && qualifiedSchema != null && !ShouldExtractFromSchema(qualifiedSchema)) continue;
 
                 var outputName = _isSchemaTemplate && qualifiedSchema != null
                     ? EncodeFileName(objectName, ".sql")
                     : EncodeFullName(fullName, ".sql");
-                var fileName = ResolveOutputPath(castPath, outputName);
-                RetireUnsuffixedRoutineFile(reader, castPath, fullName, fileName);
+                var fileName = ResolveOutputPath(castPath, outputName, OwnerOf(schema, fullName));
+                RetireUnsuffixedRoutineFile(reader, castPath, schema, fullName, fileName);
                 if (ShouldSkipKnownBadScript(fileName)) { IncrementStatForFolder(folderName); continue; }
                 var script = reader["Code"].ToString();
                 records.Add((castPath, fullName, fileName, script, folderName, false));
@@ -4743,13 +4771,11 @@ SELECT EVENT_NAME
     // An overloaded PostgreSQL routine is written as schema.name(argtypes).sql, one file per signature; a single
     // signature keeps schema.name.sql. When a name becomes overloaded, the file the single signature had is the
     // same object under its old name, so the refreshed file replaces it rather than sitting beside it as an orphan.
-    private void RetireUnsuffixedRoutineFile(IDataRecord record, string castPath, string fullName, string writtenPath)
+    private void RetireUnsuffixedRoutineFile(IDataRecord record, string castPath, string schema, string fullName, string writtenPath)
     {
-        var baseIndex = Enumerable.Range(0, record.FieldCount).FirstOrDefault(i => string.Equals(record.GetName(i), "BaseName", StringComparison.OrdinalIgnoreCase), -1);
-        if (baseIndex < 0) return;
-        var baseName = record.GetValue(baseIndex)?.ToString();
+        var baseName = Field(record, "BaseName");
         if (string.IsNullOrEmpty(baseName) || string.Equals(baseName, fullName, StringComparison.Ordinal)) return;
-        var (qualifiedSchema, objectName) = Identifier.SplitQualifiedName(baseName, _platform);
+        var (qualifiedSchema, objectName) = SplitFullName(baseName, schema);
         var oldName = _isSchemaTemplate && qualifiedSchema != null ? EncodeFileName(objectName, ".sql") : EncodeFullName(baseName, ".sql");
         var oldPath = Path.Join(castPath, oldName);
         var file = FileWrapper.GetFromFactory();

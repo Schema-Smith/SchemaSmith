@@ -132,13 +132,15 @@ public class OrphanHandlerTests
         var tablesPath = Path.Join("C:", "pkg", "template", "Tables");
         var failed = Path.Join(tablesPath, "dbo.Victim.json");
         var removed = Path.Join(tablesPath, "dbo.Dropped.json");
-        var index = CreateIndexWithOrphans(tablesPath, [failed, removed], []);
+        var numbered = Path.Join(tablesPath, "dbo.Victim~2.json");
+        var index = CreateIndexWithOrphans(tablesPath, [failed, numbered, removed], []);
         index.RetainAttempted("dbo.Victim");
 
         new OrphanHandler().ProcessOrphans(new Dictionary<string, ExtractionFileIndex> { ["Tables"] = index }, Platform.SqlServer, mode,
             ["Tables"], Path.Join("C:", "logs"), new Dictionary<string, ScriptObjectType> { ["Tables"] = ScriptObjectType.None });
 
         _file.DidNotReceive().Delete(failed);
+        _file.DidNotReceive().Delete(numbered); // either file may be the failed table's
         _file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains("Victim")));
         _progressLog.Received().Warn(Arg.Is<string>(s => s.Contains("could not extract") && s.Contains("dbo.Victim.json")));
         // The orphan list names each file on a line of its own.

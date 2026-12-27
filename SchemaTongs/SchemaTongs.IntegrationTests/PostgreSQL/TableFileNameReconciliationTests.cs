@@ -158,6 +158,37 @@ public class TableFileNameReconciliationTests
         }
     }
 
+    // #968: [a].[b.c] and [a.b].[c] both come to a.b.c.json, and the second extracted replaced the first.
+    [Test]
+    public void TwoObjectsADotGivesOneFileName_KeepAFileEach_AndDeployAsTwo()
+    {
+        ExecSource("CREATE SCHEMA a; CREATE SCHEMA \"a.b\"; CREATE TABLE a.\"b.c\" (in_a INT NOT NULL PRIMARY KEY); CREATE TABLE \"a.b\".c (in_ab INT NOT NULL PRIMARY KEY); CREATE VIEW a.\"b.v\" AS SELECT 1 AS in_av; CREATE VIEW \"a.b\".v AS SELECT 1 AS in_abv");
+        try
+        {
+            var productPath = Path.Join(Path.GetTempPath(), $"SchemaTongsDotPg_{Guid.NewGuid():N}");
+            List<string> Tables() => Directory.GetFiles(Path.Join(productPath, "Templates", TemplateName, "Tables"), "a.*").Order()
+                .Select(f => $"{Path.GetFileName(f)}: {File.ReadAllText(f)}").ToList();
+
+            Extract(productPath);
+            var first = Tables();
+            Extract(productPath);
+
+            Assert.That(first, Has.Count.EqualTo(2));
+            Assert.That(first, Has.One.Contains("in_a\"").And.One.Contains("in_ab"), string.Join("\n", first));
+            Assert.That(Tables(), Is.EqualTo(first));
+
+            Quench(productPath);
+            Assert.That(Scalar("SELECT string_agg(table_schema || ':' || column_name, ' ' ORDER BY column_name) FROM information_schema.columns WHERE column_name LIKE 'in!_a%' ESCAPE '!'", TargetDb),
+                Is.EqualTo("a:in_a a.b:in_ab a.b:in_abv a:in_av"));
+        }
+        finally
+        {
+            ExecSource("DROP SCHEMA IF EXISTS a CASCADE; DROP SCHEMA IF EXISTS \"a.b\" CASCADE");
+            ExecServer($"SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '{TargetDb}' AND pid <> pg_backend_pid()");
+            ExecServer($"DROP DATABASE IF EXISTS \"{TargetDb}\"");
+        }
+    }
+
     // On Windows and macOS the two views share a file name, and the second extracted replaced the first.
     [Test]
     public void TwoViewsWhoseNamesDifferOnlyInCase_KeepAFileEach_AndDeployAsTwo()
@@ -202,7 +233,9 @@ public class TableFileNameReconciliationTests
         }
     }
 
-    private string TargetDb => _integrationDb + "_target";
+    // A name of its own for each deploy: the connection pool still holds sessions to the last one, which was dropped.
+    private int _deploys;
+    private string TargetDb => $"{_integrationDb}_target{_deploys}";
 
     private void ExecServer(string sql)
     {
@@ -226,6 +259,7 @@ public class TableFileNameReconciliationTests
 
     private void Quench(string productPath)
     {
+        _deploys++;
         ExecServer($"CREATE DATABASE \"{TargetDb}\"");
         var productFile = Path.Join(productPath, "Product.json");
         File.WriteAllText(productFile, File.ReadAllText(productFile).Replace(_integrationDb, TargetDb));
@@ -380,7 +414,7 @@ CREATE TABLE sales.invoice (
             ["ShouldCast:Rules"] = "false",
             ["ShouldCast:TableTriggers"] = "false",
             ["ShouldCast:MaterializedViews"] = "false",
-            ["ShouldCast:Schemas"] = "false",
+            ["ShouldCast:Schemas"] = "true",
             ["ShouldCast:ValidateScripts"] = "false"
         };
         foreach (var prop in connProps)

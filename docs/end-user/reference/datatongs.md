@@ -459,7 +459,7 @@ DataTongs also writes a sibling `.tabledata` file (the raw JSON row data) alongs
 
 Table and schema names containing characters that are illegal in file names are percent-encoded (see [Schema Packages -- Filesystem-Illegal Character Encoding](schema-packages.md#filesystem-illegal-character-encoding)).
 
-Two tables whose names, or whose schemas' names, differ only in case (`"Target"` and `target` on PostgreSQL) would share one file where the file system ignores case, as on Windows and macOS. DataTongs then stops before it extracts anything, names them and exits with code `2`. Extract them in separate runs, each with a `ContentPath` and `ScriptPath` of its own.
+Two tables whose names, or whose schemas' names, differ only in case (`"Target"` and `target` on PostgreSQL) would share one file where the file system ignores case, as on Windows and macOS. So would, on every system, two tables that read the same because of a dot in a name: table `b.c` in schema `a`, and table `c` in schema `a.b`. DataTongs then stops before it extracts anything, names them and exits with code `2`. Extract them in separate runs, each with a `ContentPath` and `ScriptPath` of its own.
 
 ### Output directory
 

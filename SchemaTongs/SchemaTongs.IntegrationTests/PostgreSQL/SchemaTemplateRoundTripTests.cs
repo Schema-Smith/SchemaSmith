@@ -332,10 +332,12 @@ $$;");
     // A tenant named with a capital letter folds to lowercase wherever its name is written unquoted, so a template extracted
     // with a bare {{SchemaName}}.x deployed nothing that named it. Extracted, deployed to "Xt796_Mixed" and extracted again
     // from there, the template comes back as it went in.
-    [Test]
-    public void ATemplateDeploysToAMixedCaseTenant_AndExtractsFromItUnchanged()
+    // One whose name holds a dot lost its functions, procedures and views: they were read as another schema's.
+    [TestCase("Xt796_Mixed")]
+    [TestCase("xt968.dotted")]
+    public void ATemplateDeploysToATenantWithAQuotedName_AndExtractsFromItUnchanged(string to)
     {
-        const string from = "xt796_low", to = "Xt796_Mixed";
+        const string from = "xt796_low";
         var firstPath = Path.Join(Path.GetTempPath(), $"SchemaTongsMixedCase1_{Guid.NewGuid():N}");
         var secondPath = Path.Join(Path.GetTempPath(), $"SchemaTongsMixedCase2_{Guid.NewGuid():N}");
         Directory.CreateDirectory(firstPath);

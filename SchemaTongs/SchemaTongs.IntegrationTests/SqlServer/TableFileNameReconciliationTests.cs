@@ -49,6 +49,13 @@ public class TableFileNameReconciliationTests
         conn.ChangeDatabase(_db);
         Run(cmd, "CREATE TABLE dbo.Widget (WidgetId INT NOT NULL CONSTRAINT PK_Widget PRIMARY KEY, Label NVARCHAR(50) NULL)");
         Run(cmd, "EXEC('CREATE SCHEMA sales')");
+        // #968: both come to a.b.c.json, and the second replaced the first.
+        Run(cmd, "EXEC('CREATE SCHEMA [a]')");
+        Run(cmd, "EXEC('CREATE SCHEMA [a.b]')");
+        Run(cmd, "CREATE TABLE [a].[b.c] (InA INT NOT NULL)");
+        Run(cmd, "CREATE TABLE [a.b].[c] (InAB INT NOT NULL)");
+        Run(cmd, "CREATE VIEW [a].[b.v] AS SELECT 1 AS InA");
+        Run(cmd, "CREATE VIEW [a.b].[v] AS SELECT 1 AS InAB");
         Run(cmd, "CREATE TABLE sales.Invoice (InvoiceId INT NOT NULL CONSTRAINT PK_Invoice PRIMARY KEY, Total DECIMAL(10, 2) NOT NULL)");
     }
 
@@ -101,7 +108,10 @@ public class TableFileNameReconciliationTests
         var tablesDir = Path.Join(_tempProductPath, "Templates", TemplateName, "Tables");
         var files = Directory.Exists(tablesDir) ? Directory.GetFiles(tablesDir, "*.json").Select(Path.GetFileName).ToList() : [];
         // Without both files the check below would pass over nothing.
-        Assert.That(files, Has.Count.EqualTo(2), "both tables were extracted: " + string.Join(", ", files));
+        Assert.That(files, Is.EquivalentTo(new[] { "dbo.Widget.json", "sales.Invoice.json", "a.b.c.json", "a.b.c~2.json" }));
+        Assert.That(string.Concat(Directory.GetFiles(tablesDir, "a.*").Select(File.ReadAllText)), Does.Contain("[InA]").And.Contain("[InAB]"));
+        Assert.That(Directory.GetFiles(Path.Join(tablesDir, "..", "Views"), "a.b.v*").Select(File.ReadAllText),
+            Has.Exactly(2).Items.And.One.Contains("[a].[b.v]").And.One.Contains("[a.b].[v]"));
 
         var ctx = new ValidationContext(new Product { Name = ProductName, Platform = Platform.SqlServer }, new List<Template>(), _tempProductPath);
         var findings = new TableFileNameCheck().Run(ctx).Where(f => f.Code == "SS-FILE-NAME-003").ToList();
@@ -245,7 +255,7 @@ public class TableFileNameReconciliationTests
             ["Product:Name"] = ProductName,
             ["Template:Name"] = TemplateName,
             ["ShouldCast:Tables"] = "true",
-            ["ShouldCast:Views"] = "false",
+            ["ShouldCast:Views"] = "true",
             ["ShouldCast:Procedures"] = "false",
             ["ShouldCast:Functions"] = "false",
             ["ShouldCast:UserDefinedTypes"] = "false",

@@ -429,6 +429,22 @@ public class DuplicationCheckTests
         Assert.That(Run(Platform.PostgreSQL, postgres).Select(f => f.Code), Is.EqualTo(new[] { "SS-DUP-001" }));
     }
 
+    [TestCase("a", "b.c", "a.b", "c", "")]
+    [TestCase("a", "b.c", "a", "b.c", "SS-DUP-001 Duplicate table name 'a.\"b.c\"',SS-DUP-001 Duplicate sequence name 'a.\"b.c_seq\"'")]
+    public void ADotInASchemaOrAName_DoesNotMakeTwoObjectsOne(string schema, string name, string otherSchema, string otherName, string expected)
+    {
+        var template = new Template { Name = "Main" };
+        foreach (var (s, n) in new[] { (schema, name), (otherSchema, otherName) })
+        {
+            template.Tables.Add(new PostgreSqlTable { Schema = s, Name = n });
+            template.Sequences.Add(new PostgreSqlSequence { Schema = s, Name = n + "_seq" });
+        }
+
+        var findings = new DuplicationCheck().Run(Context(new Product { Name = "Acme", Platform = Platform.PostgreSQL, TemplateOrder = ["Main"] }, template));
+
+        Assert.That(string.Join(",", findings.Select(f => $"{f.Code} {f.Message.Split(" at ")[0]}")), Is.EqualTo(expected));
+    }
+
     [TestCase(Platform.MySQL, "SS-DUP-004 The foreign key,SS-DUP-001 event")]
     [TestCase(Platform.MariaDb, "SS-DUP-001 event")]
     public void NamesThatDifferOnlyInAnAccent_AreDuplicatesWhereTheServerHoldsOne(Platform platform, string expected)

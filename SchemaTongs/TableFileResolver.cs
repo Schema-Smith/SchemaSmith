@@ -33,6 +33,8 @@ public sealed class TableFileResolver
     private readonly Func<string, bool> _isVariantActive;
     private readonly Platform _platform;
     private readonly Dictionary<(string Schema, string Name), List<TableFileEntry>> _byIdentity = new(IdentityComparer.Instance);
+    // The table each file holds, on disk before the run or written by it. Any disk may ignore case, so the names here do.
+    private readonly Dictionary<string, (string Schema, string Name)> _holds = new(StringComparer.OrdinalIgnoreCase);
 
     private sealed record TableFileEntry(string Path, string Gate, string VariantName, string DeclaredSchema);
 
@@ -63,6 +65,7 @@ public sealed class TableFileResolver
             if (!_byIdentity.TryGetValue(key, out var entries))
                 _byIdentity[key] = entries = new List<TableFileEntry>();
             entries.Add(new TableFileEntry(path, table.ShouldApplyExpression ?? "", table.VariantName ?? "", declaredSchema));
+            _holds[path] = key;
         }
     }
 
@@ -78,7 +81,7 @@ public sealed class TableFileResolver
         var matches = _byIdentity.TryGetValue(key, out var entries) ? entries : new List<TableFileEntry>();
 
         if (matches.Count == 0)
-            return new TableResolution(Path.Join(_tablesDir, TableFileName.Canonical(schema, name, "", schemaLess)), UngatedEmit: false);
+            return new TableResolution(FreeFileFor(key, TableFileName.Canonical(schema, name, "", schemaLess)), UngatedEmit: false);
 
         if (matches.Count == 1)
         {
@@ -100,6 +103,18 @@ public sealed class TableFileResolver
         return decision.Action == VariantAction.RefreshActive
             ? new TableResolution(matches[decision.ActiveIndex].Path, UngatedEmit: false, matches[decision.ActiveIndex].DeclaredSchema)
             : new TableResolution(Path.Join(_tablesDir, TableFileName.Canonical(schema, name, "", schemaLess)), UngatedEmit: true);
+    }
+
+    // A dot is legal in a name and also separates the names, so [a].[b.c] and [a.b].[c] come to one file name: the second
+    // table is numbered, as a script whose name differs only in case from another's is.
+    private string FreeFileFor((string Schema, string Name) table, string fileName)
+    {
+        var path = Path.Join(_tablesDir, fileName);
+        var n = 1;
+        while (_holds.TryGetValue(path, out var held) && !IdentityComparer.Instance.Equals(held, table))
+            path = Path.Join(_tablesDir, ExtractionFileIndex.Suffixed(fileName, ++n));
+        _holds[path] = table;
+        return path;
     }
 
     /// <summary>

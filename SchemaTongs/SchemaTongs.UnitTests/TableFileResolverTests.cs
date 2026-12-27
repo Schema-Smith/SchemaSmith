@@ -70,6 +70,33 @@ public class TableFileResolverTests
         _file.Received(1).Delete(existing);
     }
 
+    // #968: a dot in a name is also what separates the schema from the table, and the second table replaced the first.
+    [Test]
+    public void Resolve_TwoTablesOfOneFileName_GetAFileEach()
+    {
+        var resolver = new TableFileResolver(TablesDir, Platform.SqlServer, isSchemaTemplate: false, AnyGate);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Path.GetFileName(resolver.Resolve("a", "b.c").WritePath), Is.EqualTo("a.b.c.json"));
+            Assert.That(Path.GetFileName(resolver.Resolve("a.b", "c").WritePath), Is.EqualTo("a.b.c~2.json"));
+            Assert.That(Path.GetFileName(resolver.Resolve("a", "b.c").WritePath), Is.EqualTo("a.b.c.json"), "the same table again keeps its file");
+        });
+    }
+
+    [Test]
+    public void Resolve_AFileNameAnotherTablesFileHas_IsNotTakenFromIt()
+    {
+        StubTablesFolder((Path.Join(TablesDir, "a.b.c.json"), TableJson("a.b", "c")));
+        var resolver = new TableFileResolver(TablesDir, Platform.SqlServer, isSchemaTemplate: false, AnyGate);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Path.GetFileName(resolver.Resolve("a", "b.c").WritePath), Is.EqualTo("a.b.c~2.json"));
+            Assert.That(Path.GetFileName(resolver.Resolve("a.b", "c").WritePath), Is.EqualTo("a.b.c.json"));
+        });
+    }
+
     // A file the author named otherwise is theirs to keep: only a case-only difference is normalized.
     [Test]
     public void Resolve_AFileWithAnotherName_KeepsIt()

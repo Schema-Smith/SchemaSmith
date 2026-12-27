@@ -222,6 +222,16 @@ public class TableFileNameCheckTests
         Assert.That(findings, Is.Empty);
     }
 
+    // #968: SchemaTongs numbers the second of two tables whose names come to one file.
+    [TestCase("a.b.c~2.json", true)]
+    [TestCase("a.b~2.json", false)]
+    public void ANumberedTableFile_IsItsTables(string file, bool canonical)
+    {
+        StubTableFiles((Path.Join(TemplateFolder("Tables"), file), TableJson("a.b", "c")));
+
+        Assert.That(new TableFileNameCheck().Run(Context(Platform.PostgreSQL)), Has.Exactly(canonical ? 0 : 1).Items);
+    }
+
     [TestCase(Platform.MySQL)]
     [TestCase(Platform.MariaDb)]
     public void Event_IsNamedWithoutASchemaSegment(Platform platform)
