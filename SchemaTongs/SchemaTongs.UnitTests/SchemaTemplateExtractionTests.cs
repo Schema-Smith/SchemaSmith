@@ -1377,7 +1377,7 @@ public class SchemaTemplateExtractionTests
                 "\"Indexes\":[{\"Name\":\"IX_ActiveCustomers\",\"IndexColumns\":\"Id\"," +
                 "\"FilterExpression\":\"([tenant_seed].[fn_IsActive](Id) = 1)\"}]}";
             _command.ExecuteScalar().Returns(_ =>
-                KindleGateTestHelpers.IsReadOnlyProbe(_command.CommandText) ? (object)0 : activeCustomersJson);
+                KindleGateTestHelpers.IsReadOnlyProbe(_command.CommandText) || _command.CommandText.Contains("COLLATIONPROPERTY") ? (object)0 : activeCustomersJson);
 
             string capturedJson = null;
             _fileWrapper.When(f => f.WriteAllText(

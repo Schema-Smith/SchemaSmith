@@ -36,7 +36,7 @@ public class SchemaTongs
 {
     private readonly ILog _progressLog = LogFactory.GetLogger("ProgressLog");
     private readonly Platform _platform;
-    private readonly StringComparison _schemaNameComparison;
+    private StringComparison _schemaNameComparison;
     private readonly Stopwatch _stopwatch = new();
     private string _productPath = "";
     private string _templatePath = "";
@@ -1536,6 +1536,7 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
             ForgeKindler.KindleTheForge(command, _platform, encoding: _ingestEncoding, serverMajorVersion: sourceMajor,
                                         allowReadOnlyTarget: true);
 
+            CompareSchemaNamesAsTheSourceDoes(command);
             WarnIfSqlServerHidesObjects(command, targetDb);
             if (_includeTables) ExtractTableDefinitions(command, targetDb);
             // Always Encrypted arrived in 2016 (major 13); below it there are no keys to read.
@@ -1562,6 +1563,16 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
         {
             connection.Close();
         }
+    }
+
+    // A Source:Schema in another case than the schema's own still finds it, as it does where the database ignores case.
+    private void CompareSchemaNamesAsTheSourceDoes(IDbCommand command)
+    {
+        if (!_isSchemaTemplate || !SqlServerNameCase.KeptApart(command)) return;
+        command.CommandText = $"SELECT SCHEMA_ID(N'{EscapeSql(_sourceSchemaName)}')";
+        if (command.ExecuteScalar() is null or DBNull) return;
+        _schemaNameComparison = StringComparison.Ordinal;
+        _templateReferences = new SchemaTemplateReferences(_platform, _sourceSchema, databaseKeepsCaseApart: true);
     }
 
     private void ScriptSqlServerSchemas(IDbCommand command)
@@ -2960,7 +2971,9 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier
             definition = definition.Replace("\n", "\r\n");
 
         var definedName = DefinedObjectName(definition);
-        if (definedName != null && !definedName.Equals(objectName, StringComparison.OrdinalIgnoreCase))
+        // ALTER rewrites the stored text and keeps the object's name, so where case does not count, another case is no rename.
+        if (definedName != null && !definedName.Equals(objectName, StringComparison.Ordinal)
+            && (!definedName.Equals(objectName, StringComparison.OrdinalIgnoreCase) || SqlServerNameCase.KeptApart(command)))
         {
             _progressLog.Warn($"  {schemaName}.{objectName} was renamed with sp_rename; its stored definition still creates {definedName}. The script is written under the current name; check the body for the old one.");
             definition = ReplaceDefinedName(definition, schemaName, objectName);
@@ -3875,8 +3888,7 @@ SELECT 'Publications' AS Folder,
          JOIN pg_class rc ON rc.oid = pr.prrelid
          JOIN pg_namespace rn ON rn.oid = rc.relnamespace
         WHERE pr.prpubid = p.oid) t ON true
-  LEFT JOIN LATERAL (SELECT {schemas} AS schemas) s ON true
- WHERE p.pubname NOT LIKE 'pg\_%';
+  LEFT JOIN LATERAL (SELECT {schemas} AS schemas) s ON true;
 ";
         PerformPostgreSqlCasting(command, "Publications");
     }

@@ -205,6 +205,17 @@ SELECT sq.name COLLATE DATABASE_DEFAULT + ':' + TYPE_NAME(sq.system_type_id) COL
         Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("vNew"), "the old name must not come back as a second view");
     }
 
+    [Test]
+    public void AViewRenamedInItsCaseAlone_IsWrittenUnderItsCurrentName_WhereTheDatabaseKeepsCaseApart()
+    {
+        using var conn = Open(_targetDb);
+        using var cmd = conn.CreateCommand();
+        Deploy(cmd, Script("Views", "dbo.CaseOnly"));
+        cmd.CommandText = "SELECT STRING_AGG(name, ',') FROM sys.views WHERE LOWER(name) = 'caseonly'";
+        Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("CaseOnly"));
+        Assert.That(_warnings, Has.Some.Contains("CaseOnly was renamed with sp_rename"));
+    }
+
     // ---- extended properties ---------------------------------------------------------------------------------
 
     // G3: an alias type's, a table type's and a synonym's extended properties are written after the object, so a deploy
@@ -299,7 +310,7 @@ SELECT STRING_AGG(CONVERT(NVARCHAR(400), x.objname + N'.' + x.name + N'=' + CONV
         _memoryOptimizedSupported = Convert.ToInt32(cmd.ExecuteScalar()) == 1;
         foreach (var db in new[] { _sourceDb, _targetDb })
         {
-            Run(cmd, $"CREATE DATABASE [{db}]");
+            Run(cmd, $"CREATE DATABASE [{db}] COLLATE Latin1_General_100_CS_AS");
             if (_memoryOptimizedSupported)
                 Run(cmd, $@"
 DECLARE @v_Path NVARCHAR(500) = (SELECT LEFT(physical_name, LEN(physical_name) - CHARINDEX('\', REVERSE(physical_name)) + 1) FROM sys.master_files WHERE database_id = DB_ID('{db}') AND file_id = 1);
@@ -341,6 +352,8 @@ CREATE TYPE dbo.TT AS TABLE (
         Run(cmd, "EXEC sys.sp_addextendedproperty @name = N'MS_Description', @value = N'Points at T', @level0type = N'SCHEMA', @level0name = N'dbo', @level1type = N'SYNONYM', @level1name = N'SynT'");
         Run(cmd, "CREATE VIEW dbo.vOld AS SELECT 1 AS x");
         Run(cmd, "EXEC sp_rename 'dbo.vOld', 'vNew'");
+        Run(cmd, "CREATE VIEW caseonly AS SELECT 1 AS x");
+        Run(cmd, "EXEC sp_rename 'dbo.caseonly', 'CaseOnly'");
     }
 
     private static void Run(IDbCommand cmd, string sql)

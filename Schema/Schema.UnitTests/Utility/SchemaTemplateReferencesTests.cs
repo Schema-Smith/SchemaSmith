@@ -173,6 +173,21 @@ public class SchemaTemplateReferencesTests
         });
     }
 
+    // #978: in a SQL Server database that keeps case apart, Acme is another schema.
+    [TestCase(false, "[{{SchemaName}}].f(a) + [{{SchemaName}}].g(a)")]
+    [TestCase(true, "[{{SchemaName}}].f(a) + [Acme].g(a)")]
+    public void OnSqlServer_ANameInAnotherCase_IsTheSource_UnlessTheDatabaseKeepsCaseApart(bool keepsCaseApart, string expected)
+    {
+        var references = new SchemaTemplateReferences(Platform.SqlServer, "acme", keepsCaseApart);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(references.RewriteBody("[acme].f(a) + [Acme].g(a)").Body, Is.EqualTo(expected));
+            Assert.That(references.IsSourceSchema("[Acme]"), Is.EqualTo(!keepsCaseApart));
+            Assert.That(references.IsSourceSchema("[acme]"), Is.True);
+        });
+    }
+
     [Test]
     public void OnPostgreSql_AMixedCaseSource_IsReachedOnlyQuoted()
     {

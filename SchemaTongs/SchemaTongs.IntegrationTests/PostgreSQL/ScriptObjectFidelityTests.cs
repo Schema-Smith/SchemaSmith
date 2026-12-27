@@ -199,6 +199,13 @@ public class ScriptObjectFidelityTests
         Assert.That(cmd.ExecuteScalar()?.ToString().ToLowerInvariant(), Is.EqualTo("truefalse"));
     }
 
+    // PostgreSQL has no publications of its own and lets anyone name one pg_...
+    [Test]
+    public void Publication_NamedWithThePgPrefix_IsExtracted()
+    {
+        Assert.That(Script("Publications", "pg_orders_feed"), Does.Contain("CREATE PUBLICATION pg_orders_feed"));
+    }
+
     [Test]
     public void Publication_KeepsColumnListRowFilterSchemaAndOptions()
     {
@@ -392,6 +399,7 @@ public class ScriptObjectFidelityTests
         if (AtLeast(170000)) Run(cmd, "CREATE COLLATION coll_builtin (PROVIDER = builtin, LOCALE = 'C.UTF-8')");
         Run(cmd, "CREATE PUBLICATION pub_empty WITH (publish = 'insert')");
         Run(cmd, "CREATE PUBLICATION pub_conv FOR TABLE t, u WITH (publish = 'insert, update, delete')");
+        Run(cmd, "CREATE PUBLICATION pg_orders_feed FOR TABLE t");
         if (AtLeast(150000))
         {
             Run(cmd, "CREATE PUBLICATION pub_tbl FOR TABLE t (a, b) WHERE (a > 10) WITH (publish = 'insert, update', publish_via_partition_root = true)");

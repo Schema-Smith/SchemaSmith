@@ -23,7 +23,7 @@ public sealed record UnqualifiedSchemaReference(string Label, string Path, IRead
 /// <c>{{SchemaName}}</c> token the deploy replaces with each tenant's name. The token is written quoted as the engine
 /// quotes a name (<see cref="Token"/>), so a tenant whose name needs quoting deploys.
 /// <para>
-/// The engine's own rules decide what is the source schema: on SQL Server a name in any case, bracketed, quoted or bare;
+/// The engine's own rules decide what is the source schema: on SQL Server a name in any case (as spelled where the database keeps case apart), bracketed, quoted or bare;
 /// on PostgreSQL an unquoted name in any case (it folds to lowercase) and a quoted one only as spelled. A string
 /// literal or a comment is never changed, a T-SQL variable or temporary table named like the schema is not the schema,
 /// and neither is a name inside one delimited identifier (<c>[acme.x]</c>).
@@ -55,11 +55,15 @@ public sealed class SchemaTemplateReferences
     private readonly Platform _platform;
     private readonly string _sourceSchema;
     private readonly bool _applies;
+    private readonly bool _ignoreCase;
 
     /// <param name="sourceSchema">The schema the object was read from, bare or in the engine's own delimiters: brackets on
     /// SQL Server, double quotes on PostgreSQL. Blank or whitespace means no schema template, and nothing is rewritten.</param>
-    public SchemaTemplateReferences(Platform platform, string sourceSchema)
+    /// <param name="databaseKeepsCaseApart">For SQL Server: true where the source database's collation tells <c>acme</c> from
+    /// <c>Acme</c> (<see cref="SqlServerNameCase.KeptApart"/>), so a name in another case is another schema's.</param>
+    public SchemaTemplateReferences(Platform platform, string sourceSchema, bool databaseKeepsCaseApart = false)
     {
+        _ignoreCase = platform.GetBasePlatform() == Platform.SqlServer && !databaseKeepsCaseApart;
         _platform = platform;
         _sourceSchema = Identifier.Unwrap(sourceSchema ?? "", platform) ?? "";
         _applies = !string.IsNullOrWhiteSpace(_sourceSchema) && platform.GetBasePlatform() is Platform.SqlServer or Platform.PostgreSQL;
@@ -81,12 +85,12 @@ public sealed class SchemaTemplateReferences
     /// <summary>Whether <paramref name="schema"/>, with or without its delimiters, names the source schema as the engine compares names.</summary>
     public bool IsSourceSchema(string schema) =>
         _applies && string.Equals(Identifier.Unwrap(schema, _platform), _sourceSchema,
-            _platform.GetBasePlatform() == Platform.SqlServer ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+            _ignoreCase ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
 
     /// <summary>An expression, a module body or any SQL text, with the 1-based lines that hold a reference naming no schema.</summary>
     public SqlBodyRewriterResult RewriteBody(string body) =>
         _applies
-            ? SqlBodyRewriter.Rewrite(body, _sourceSchema, _platform.GetBasePlatform() == Platform.SqlServer, Token,
+            ? SqlBodyRewriter.Rewrite(body, _sourceSchema, _ignoreCase, Token,
                 _platform.GetBasePlatform() == Platform.PostgreSQL)
             : new SqlBodyRewriterResult { Body = body ?? "", UnqualifiedReferenceLines = Array.Empty<int>() };
 
