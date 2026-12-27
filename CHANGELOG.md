@@ -218,6 +218,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **SQL Server: a hand-made schema-bound function or view named like a declared one in another case is no longer dropped — #966.** In a database that keeps case apart, changing a function dropped such an object as if the package declared it, and nothing put it back, exit code `0`. So did a column change with `DropSchemaBoundDependents`. The deploy is now refused, exit code `2`, naming the object, as for any other the package does not declare.
 - **Two tables whose names differ only in case both get their rows from data delivery — #967.** On PostgreSQL, in a SQL Server database that keeps case apart, and on MySQL and MariaDB with `lower_case_table_names` set to `0`, one of `Orders` and `orders` got none, exit code `0`.
 - **MySQL and MariaDB: two databases whose names differ only in case are no longer mixed up — #998.** With `lower_case_table_names` set to `0`, extracting a table from `shop` failed when `Shop` had one of the same name, and removing a column could try to drop a constraint that only `Shop` has. Both ended with exit code `2`.
+- **MySQL and MariaDB: generated columns such as `prix` and `prixé` deploy — #1002.** The `é` was taken for the end of the name, so a column that reads `prixé` counted as reading `prix`, and the table could be refused as a circle, exit code `2`.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

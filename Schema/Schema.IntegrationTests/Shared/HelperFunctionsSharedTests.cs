@@ -38,6 +38,20 @@ public abstract class HelperFunctionsSharedTests
         _connection?.Dispose();
     }
 
+    // MySQL and MariaDB take letters outside ASCII in an unquoted name, so one of them does not end the name.
+    [TestCase("prix\u00e9 + 1", "prix", 0)]
+    [TestCase("\u00e9prix + 1", "prix", 0)]
+    [TestCase("prix\u00e9 + prix", "prix", 1)]
+    [TestCase("prix\u00e9 + 1", "prix\u00e9", 1)]
+    [TestCase("(prix+1)", "prix", 1)]
+    public void ExpressionReadsColumn_ReadsWholeNames(string expression, string column, int expected)
+    {
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"SELECT SchemaSmith_ExpressionReadsColumn('{expression}', '{column}')";
+
+        Assert.That(System.Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(expected));
+    }
+
     #region QuoteIdentifier Tests
 
     [Test]
