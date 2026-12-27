@@ -1636,8 +1636,8 @@ BEGIN TRY
         STUFF((SELECT ', ' + OBJECT_SCHEMA_NAME(c.ModuleId) + '.' + OBJECT_NAME(c.ModuleId)
                  FROM #SbChain c
                 WHERE NOT EXISTS (SELECT 1 FROM #DeclaredModules m
-                                   WHERE LOWER(m.[Schema]) = LOWER(OBJECT_SCHEMA_NAME(c.ModuleId)) COLLATE DATABASE_DEFAULT
-                                     AND LOWER(m.[Name]) = LOWER(OBJECT_NAME(c.ModuleId)) COLLATE DATABASE_DEFAULT)
+                                   WHERE m.[Schema] = OBJECT_SCHEMA_NAME(c.ModuleId) COLLATE DATABASE_DEFAULT
+                                     AND m.[Name] = OBJECT_NAME(c.ModuleId) COLLATE DATABASE_DEFAULT)
                 ORDER BY OBJECT_NAME(c.ModuleId)
                   FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
       IF @v_SbUndeclared IS NOT NULL

@@ -29,14 +29,14 @@ public sealed record SchemaBoundDependent(
     };
 }
 
-/// <summary>What the package declares, keyed by lower-cased bare names, so a dependent can be told from a stranger.</summary>
+/// <summary>What the package declares, keyed by bare names under the database's own rule for case, so a dependent can be told from a stranger.</summary>
 public sealed record DeclaredTable(ISet<string> CheckConstraints, ISet<string> ComputedColumns, ISet<string> Indexes);
 
 public sealed record DeclaredObjects(ISet<string> Modules, ISet<string> IndexedViews, IReadOnlyDictionary<string, DeclaredTable> Tables,
     ISet<string> SecurityPolicies = null)
 {
     public static string Key(string schema, string name) => $"{Bare(schema)}.{Bare(name)}";
-    public static string Bare(string name) => (name ?? "").Trim().TrimStart('[').TrimEnd(']').Trim().ToLowerInvariant();
+    public static string Bare(string name) => (name ?? "").Trim().TrimStart('[').TrimEnd(']').Trim();
 
     private static readonly Regex CreateSecurityPolicy = new(
         @"CREATE\s+SECURITY\s+POLICY\s+(?:(?<schema>\[(?:[^\]]|\]\])+\]|\w+)\s*\.\s*)?(?<name>\[(?:[^\]]|\]\])+\]|\w+)",
@@ -123,6 +123,13 @@ OPTION (MAXRECURSION 32)";
                 reader.GetInt32(2), reader.GetInt32(10) == 1, TypeDescription(type), indexes));
         }
         return results;
+    }
+
+    /// <summary>How the database tells object names apart: a view the package declares in another case is another view where it keeps case.</summary>
+    public static StringComparer NameComparer(IDbCommand cmd)
+    {
+        cmd.CommandText = "SELECT CASE WHEN N'a' = N'A' COLLATE DATABASE_DEFAULT THEN 1 ELSE 0 END";
+        return Convert.ToInt32(cmd.ExecuteScalar(), System.Globalization.CultureInfo.InvariantCulture) == 1 ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     }
 
     private static string TypeDescription(string type) => type switch

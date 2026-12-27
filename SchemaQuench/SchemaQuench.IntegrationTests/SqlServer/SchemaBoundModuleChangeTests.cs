@@ -51,7 +51,7 @@ public class SchemaBoundModuleChangeTests : ObjectScriptDeployFixture
     private static readonly string[] Drops =
     [
         "IF OBJECT_ID('dbo.sb_filter') IS NOT NULL DROP SECURITY POLICY [dbo].[sb_filter]", "DROP FUNCTION IF EXISTS [dbo].[fn_sb_rep]",
-        "DROP VIEW IF EXISTS [dbo].[vw_sb_hand]", "DROP VIEW IF EXISTS [dbo].[vw_sb_orders]", "DROP VIEW IF EXISTS [dbo].[vw_sb_const]", "DROP VIEW IF EXISTS [dbo].[iv_sb_orders]", "DROP TABLE IF EXISTS [dbo].[sb_orders]",
+        "DROP VIEW IF EXISTS [dbo].[vw_sb_hand]", "DROP VIEW IF EXISTS [dbo].[VW_SB_ORDERS]", "DROP VIEW IF EXISTS [dbo].[vw_sb_orders]", "DROP VIEW IF EXISTS [dbo].[vw_sb_const]", "DROP VIEW IF EXISTS [dbo].[iv_sb_orders]", "DROP TABLE IF EXISTS [dbo].[sb_orders]",
         "DROP FUNCTION IF EXISTS [dbo].[fn_sb_price]", "DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'SchemaBoundChangeProduct'"
     ];
 
@@ -279,6 +279,28 @@ public class SchemaBoundModuleChangeTests : ObjectScriptDeployFixture
             Assert.That(result.Log.Any(l => l.Contains("dbo.vw_sb_hand") && l.Contains("not declared by the package")), Is.True,
                 "the error has to name the dependent and say why it was not dropped; log: " + string.Join("\n", result.Log.Where(l => l.StartsWith("ERROR"))));
             Assert.That(Count("SELECT COUNT(*) FROM sys.views WHERE object_id = OBJECT_ID('dbo.vw_sb_hand')"), Is.EqualTo(1), "a view the package does not declare must survive");
+            Assert.That(FunctionDefinition(), Does.Contain("* 2"), "the function is left as it was");
+        });
+    }
+
+    // The suite's database keeps case apart, so this view is not the declared vw_sb_orders. It was taken for it, dropped,
+    // and never put back, at exit 0.
+    [Test]
+    public void ADependentNamedLikeADeclaredOneInAnotherCase_IsRefusedByName_AndNothingIsDropped()
+    {
+        WritePackage(factor: 2);
+        Deploy();
+        Exec("CREATE VIEW [dbo].[VW_SB_ORDERS] WITH SCHEMABINDING AS SELECT dbo.fn_sb_price(1) AS price");
+
+        WritePackage(factor: 3);
+        var result = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count("SELECT COUNT(*) FROM sys.views WHERE name = 'VW_SB_ORDERS'"), Is.EqualTo(1), "a view the package does not declare must survive");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.views WHERE name = 'vw_sb_orders'"), Is.EqualTo(1), "the declared one was not dropped either");
+            Assert.That(result.Log.Any(l => l.Contains("dbo.VW_SB_ORDERS") && l.Contains("not declared by the package")), Is.True,
+                "the error has to name the dependent; log: " + string.Join("\n", result.Log.Where(l => l.StartsWith("ERROR"))));
             Assert.That(FunctionDefinition(), Does.Contain("* 2"), "the function is left as it was");
         });
     }

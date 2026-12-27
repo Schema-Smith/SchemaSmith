@@ -251,7 +251,12 @@ public class SchemaBoundDependentTests
                 Assert.That(Scalar("SELECT COUNT(*) FROM sys.objects WHERE name = 'SbUndeclView'"), Is.EqualTo(1), "the view is kept");
             });
 
-            Exec("INSERT #DeclaredModules VALUES (N'DBO', N'sbundeclview')");
+            // This database keeps case apart: a declared view of the same name in another case is another view.
+            Exec("INSERT #DeclaredModules VALUES (N'dbo', N'sbundeclview')");
+            Assert.That(Assert.Catch(() => DeployWithDrop(Package("SbUndecl", "100")))?.Message, Does.Contain("does not declare"));
+            Assert.That(Scalar("SELECT COUNT(*) FROM sys.objects WHERE name = 'SbUndeclView'"), Is.EqualTo(1), "the view is kept");
+
+            Exec("INSERT #DeclaredModules VALUES (N'dbo', N'SbUndeclView')");
             DeployWithDrop(Package("SbUndecl", "100"));
             Assert.That(Scalar("SELECT COUNT(*) FROM sys.objects WHERE name = 'SbUndeclView'"), Is.Zero, "declared, it is dropped for the change");
         }

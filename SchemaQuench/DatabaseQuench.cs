@@ -329,13 +329,13 @@ public partial class DatabaseQuench
     private sealed class IterationContent
     {
         public List<SqlScript> SetupScripts { get; set; } = [];
-        public List<SqlScript> BeforeScripts { get; set; }
-        public List<SqlScript> ObjectScripts { get; set; }
-        public List<SqlScript> AfterTablesObjectScripts { get; set; }
-        public List<SqlScript> BetweenTablesAndKeysScripts { get; set; }
-        public List<SqlScript> AfterTableScripts { get; set; }
-        public List<SqlScript> TableDataScripts { get; set; }
-        public List<SqlScript> AfterScripts { get; set; }
+        public List<SqlScript> BeforeScripts { get; set; } = [];
+        public List<SqlScript> ObjectScripts { get; set; } = [];
+        public List<SqlScript> AfterTablesObjectScripts { get; set; } = [];
+        public List<SqlScript> BetweenTablesAndKeysScripts { get; set; } = [];
+        public List<SqlScript> AfterTableScripts { get; set; } = [];
+        public List<SqlScript> TableDataScripts { get; set; } = [];
+        public List<SqlScript> AfterScripts { get; set; } = [];
         public string BaselineValidationScript { get; set; }
         public string VersionStampScript { get; set; }
         public string TableSchema { get; set; }
@@ -3141,7 +3141,7 @@ SET NOCOUNT ON
         {
             Platform.SqlServer => $@"SELECT s.name, t.name FROM [{db}].sys.tables t JOIN [{db}].sys.schemas s ON s.schema_id = t.schema_id
 JOIN [{db}].sys.extended_properties ep ON ep.class = 1 AND ep.major_id = t.object_id AND ep.minor_id = 0 AND ep.name = 'ProductName'
-WHERE CAST(ep.value AS NVARCHAR(4000)) = @product AND t.name NOT LIKE 'MSSQL[_]DroppedLedger%'
+WHERE CAST(CAST(ep.value AS NVARCHAR(4000)) AS VARBINARY(8000)) = CAST(@product AS VARBINARY(8000)) AND t.name NOT LIKE 'MSSQL[_]DroppedLedger%'
   AND NOT EXISTS (SELECT 1 FROM [{db}].sys.extended_properties px WHERE px.class = 1 AND px.major_id = t.object_id AND px.minor_id = 0
                    AND px.name = 'PreventDrop' AND CAST(px.value AS NVARCHAR(100)) = 'true')
 ORDER BY s.name, t.name",
@@ -3152,7 +3152,7 @@ WHERE to_regclass('""SchemaSmith"".""ProductOwnership""') IS NOT NULL AND po.""I
   AND NOT COALESCE(po.""PreventDrop"", FALSE)
 ORDER BY 1, 2",
             _ => @"SELECT po.ObjectSchema, po.ObjectName FROM SchemaSmith_ProductOwnership po
-WHERE po.ObjectType = 'TABLE' AND po.ProductName = @product AND COALESCE(po.PreventDrop, 0) = 0
+WHERE po.ObjectType = 'TABLE' AND CAST(po.ProductName AS BINARY) = CAST(@product AS BINARY) AND COALESCE(po.PreventDrop, 0) = 0
   AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(DATABASE())
   AND EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
                AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName))
@@ -3654,15 +3654,18 @@ ORDER BY po.ObjectName"
         var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
         if (identity == null || identity.Kind is not (ModuleKind.Function or ModuleKind.View)) return null;
         List<SchemaBoundDependent> dependents;
+        StringComparer names;
         try
         {
             dependents = SchemaBoundDependents.Read(destCmd, identity.Schema, identity.Name);
+            if (dependents.Count == 0) return null;
+            names = SchemaBoundDependents.NameComparer(destCmd);
         }
         catch (System.Data.Common.DbException)
         {
             return null;
         }
-        return dependents.Count == 0 ? null : SchemaBoundDependents.Plan(dependents, DeclaredObjectsOfIteration());
+        return SchemaBoundDependents.Plan(dependents, DeclaredObjectsOfIteration(names));
     }
 
     private bool TryClearSchemaBoundDependents(IDbCommand destCmd, SqlScript script, out List<SqlScript> droppedModuleScripts, out string policyGuard)
@@ -4053,7 +4056,7 @@ ORDER BY po.ObjectName"
     {
         var key = DeclaredObjects.Key(schema, name);
         return _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts)
-            .Where(s => DeclaredObjects.SecurityPoliciesCreatedBy(s.Batches).Contains(key))
+            .Where(s => DeclaredObjects.SecurityPoliciesCreatedBy(s.Batches).Contains(key, StringComparer.OrdinalIgnoreCase))
             .ToList();
     }
 
@@ -4061,30 +4064,30 @@ ORDER BY po.ObjectName"
     {
         var key = DeclaredObjects.Key(schema, name);
         return _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts)
-            .Where(s => ModuleScriptIdentity.Parse(s.Batches, _product.Platform) is { } id && DeclaredObjects.Key(id.Schema, id.Name) == key)
+            .Where(s => ModuleScriptIdentity.Parse(s.Batches, _product.Platform) is { } id && DeclaredObjects.Key(id.Schema, id.Name).Equals(key, StringComparison.OrdinalIgnoreCase))
             .ToList();
     }
 
     // What this iteration declares, read from the resolved JSON so a schema template's substituted names count.
-    private DeclaredObjects DeclaredObjectsOfIteration()
+    private DeclaredObjects DeclaredObjectsOfIteration(StringComparer names)
     {
-        var modules = new HashSet<string>(StringComparer.Ordinal);
+        var modules = new HashSet<string>(names);
         foreach (var script in _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts))
             if (ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is { } id) modules.Add(DeclaredObjects.Key(id.Schema, id.Name));
-        var indexedViews = new HashSet<string>(StringComparer.Ordinal);
+        var indexedViews = new HashSet<string>(names);
         foreach (var view in JsonObjects(IterationIndexedViewSchema))
             indexedViews.Add(DeclaredObjects.Key(view["Schema"]?.ToString() ?? "dbo", view["Name"]?.ToString()));
-        var tables = new Dictionary<string, DeclaredTable>(StringComparer.Ordinal);
+        var tables = new Dictionary<string, DeclaredTable>(names);
         foreach (var table in JsonObjects(IterationTableSchema))
         {
             tables[DeclaredObjects.Key(table["Schema"]?.ToString() ?? "dbo", table["Name"]?.ToString())] = new DeclaredTable(
-                new HashSet<string>((table["CheckConstraints"] as JArray ?? []).Select(c => DeclaredObjects.Bare(c["Name"]?.ToString()))),
-                new HashSet<string>((table["Columns"] as JArray ?? []).Where(c => !string.IsNullOrWhiteSpace(c["ComputedExpression"]?.ToString())).Select(c => DeclaredObjects.Bare(c["Name"]?.ToString()))),
-                new HashSet<string>((table["Indexes"] as JArray ?? []).Select(i => DeclaredObjects.Bare(i["Name"]?.ToString()))));
+                new HashSet<string>((table["CheckConstraints"] as JArray ?? []).Select(c => DeclaredObjects.Bare(c["Name"]?.ToString())), names),
+                new HashSet<string>((table["Columns"] as JArray ?? []).Where(c => !string.IsNullOrWhiteSpace(c["ComputedExpression"]?.ToString())).Select(c => DeclaredObjects.Bare(c["Name"]?.ToString())), names),
+                new HashSet<string>((table["Indexes"] as JArray ?? []).Select(i => DeclaredObjects.Bare(i["Name"]?.ToString())), names));
         }
         var securityPolicies = new HashSet<string>(
             _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts).SelectMany(s => DeclaredObjects.SecurityPoliciesCreatedBy(s.Batches)),
-            StringComparer.Ordinal);
+            names);
         return new DeclaredObjects(modules, indexedViews, tables, securityPolicies);
     }
 

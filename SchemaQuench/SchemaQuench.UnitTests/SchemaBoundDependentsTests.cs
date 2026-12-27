@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -34,16 +35,16 @@ public class SchemaBoundDependentsTests(string culture)
         new(SchemaBoundDependentKind.ComputedColumn, "dbo", table, "dbo", table, column, 1, false, "table", indexes);
 
     private static DeclaredObjects Declared(IEnumerable<string> modules = null, IEnumerable<string> indexedViews = null, Dictionary<string, DeclaredTable> tables = null) =>
-        new(new HashSet<string>(modules ?? []), new HashSet<string>(indexedViews ?? []), tables ?? new Dictionary<string, DeclaredTable>());
+        new(new HashSet<string>(modules ?? [], StringComparer.OrdinalIgnoreCase), new HashSet<string>(indexedViews ?? [], StringComparer.OrdinalIgnoreCase), new Dictionary<string, DeclaredTable>(tables ?? [], StringComparer.OrdinalIgnoreCase));
 
     private static DeclaredTable Table(IEnumerable<string> checks = null, IEnumerable<string> computed = null, IEnumerable<string> indexes = null) =>
-        new(new HashSet<string>(checks ?? []), new HashSet<string>(computed ?? []), new HashSet<string>(indexes ?? []));
+        new(new HashSet<string>(checks ?? [], StringComparer.OrdinalIgnoreCase), new HashSet<string>(computed ?? [], StringComparer.OrdinalIgnoreCase), new HashSet<string>(indexes ?? [], StringComparer.OrdinalIgnoreCase));
 
     [Test]
     public void ADeclaredSecurityPolicy_IsDropped_AndAnUndeclaredOneStopsTheChange()
     {
         var policy = new SchemaBoundDependent(SchemaBoundDependentKind.SecurityPolicy, "dbo", "Sales Filter", null, null, null, 1, false, "security policy", []);
-        var declared = new DeclaredObjects(new HashSet<string>(), new HashSet<string>(), new Dictionary<string, DeclaredTable>(), new HashSet<string> { "dbo.sales filter" });
+        var declared = new DeclaredObjects(new HashSet<string>(), new HashSet<string>(), new Dictionary<string, DeclaredTable>(), new HashSet<string> { "dbo.Sales Filter" });
 
         var plan = SchemaBoundDependents.Plan([policy], declared);
         var stopped = SchemaBoundDependents.Plan([policy], Declared());
@@ -57,8 +58,8 @@ public class SchemaBoundDependentsTests(string culture)
         });
     }
 
-    [TestCase("CREATE SECURITY POLICY [dbo].[Sales Filter] ADD FILTER PREDICATE dbo.f(Rep) ON dbo.Sales", "dbo.sales filter")]
-    [TestCase("EXEC (N'CREATE SECURITY POLICY dbo.[Sales Filter] ADD FILTER PREDICATE dbo.f(Rep) ON dbo.Sales')", "dbo.sales filter")]
+    [TestCase("CREATE SECURITY POLICY [dbo].[Sales Filter] ADD FILTER PREDICATE dbo.f(Rep) ON dbo.Sales", "dbo.Sales Filter")]
+    [TestCase("EXEC (N'CREATE SECURITY POLICY dbo.[Sales Filter] ADD FILTER PREDICATE dbo.f(Rep) ON dbo.Sales')", "dbo.Sales Filter")]
     [TestCase("create security policy rls.p1 add filter predicate rls.f(x) on dbo.t", "rls.p1")]
     [TestCase("CREATE SECURITY POLICY p2 ADD FILTER PREDICATE dbo.f(x) ON dbo.t", "dbo.p2")]
     public void SecurityPoliciesCreatedBy_ReadsThePolicyAScriptCreates(string script, string key) =>
@@ -148,8 +149,8 @@ public class SchemaBoundDependentsTests(string culture)
     }
 
     [Test]
-    public void Keys_IgnoreBracketsAndCase()
+    public void Keys_IgnoreBrackets_AndKeepTheCase()
     {
-        Assert.That(DeclaredObjects.Key("[Sales]", "[vw_Orders]"), Is.EqualTo("sales.vw_orders"));
+        Assert.That(DeclaredObjects.Key("[Sales]", "[vw_Orders]"), Is.EqualTo("Sales.vw_Orders"));
     }
 }
