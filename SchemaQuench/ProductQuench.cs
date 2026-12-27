@@ -1023,6 +1023,7 @@ public class ProductQuench
             var templates = LoadTemplates();
             _packageTables = templates.SelectMany(t => t.Tables).OfType<Schema.Delivery.IDeliverableTable>()
                 .Select(t => (TableVisibilityCheck.Unquote(t.Schema), TableVisibilityCheck.Unquote(t.Name)?.Trim('`'))).ToHashSet();
+            _packageTemplates = templates.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
             var suppressKindling = suppressKindlingForTesting || _skipKindling;
 
             // TemplateTargets pre-flight: validate Target.TemplateTargets against the loaded
@@ -1870,6 +1871,7 @@ public class ProductQuench
     private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
     private IReadOnlyCollection<(string Schema, string Name)> _packageTables = [];
+    private IReadOnlyCollection<string> _packageTemplates = [];
     internal ICheckpointing Checkpointing => _checkpointing;
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
@@ -2596,6 +2598,7 @@ public class ProductQuench
             UpdateTables = _updateTables && template.Tables.Count > 0,
             WarnTablesKeptWithoutTableStep = _updateTables && template.Tables.Count == 0 && dropRemovedTables && !_drift && !_tableScope.IsScoped,
             PackageTables = _packageTables,
+            PackageTemplates = _packageTemplates,
             DataFix = suppressKindling && !_updateTables,
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,

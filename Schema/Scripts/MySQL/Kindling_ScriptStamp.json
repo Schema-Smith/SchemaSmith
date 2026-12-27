@@ -4,11 +4,13 @@
     {
       "Name": "ProductName",
       "DataType": "VARCHAR(100)",
+      "Collation": "utf8mb4_bin",
       "Nullable": false
     },
     {
       "Name": "TemplateName",
       "DataType": "VARCHAR(256)",
+      "Collation": "utf8mb4_bin",
       "Nullable": false
     },
     {

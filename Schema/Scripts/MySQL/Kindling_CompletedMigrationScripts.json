@@ -26,6 +26,7 @@
     {
       "Name": "template_name",
       "DataType": "VARCHAR(255)",
+      "Collation": "utf8mb4_bin",
       "Nullable": false,
       "Default": "''''"
     },
@@ -48,13 +49,13 @@
       "Name": "uk_script",
       "PrimaryKey": false,
       "Unique": true,
-      "IndexColumns": "ProductName,QuenchSlot,ScriptPath(200),template_name(50),schema_name(50)"
+      "IndexColumns": "ProductName,QuenchSlot,ScriptPath(200),template_name,schema_name(50)"
     },
     {
       "Name": "ix_completedmigrationscripts_slot_scope",
       "PrimaryKey": false,
       "Unique": false,
-      "IndexColumns": "ProductName,QuenchSlot,template_name(50),schema_name(50)"
+      "IndexColumns": "ProductName,QuenchSlot,template_name,schema_name(50)"
     }
   ]
 }

@@ -23,6 +23,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server, MySQL and MariaDB: a run-once script that an earlier release wrongly skipped runs on the first deploy after the upgrade",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server, MySQL and MariaDB: a run-once script recorded only for a product of nearly the same name counts under `--ExitNonZeroOnWarning`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
       "packageFormat": false
     },

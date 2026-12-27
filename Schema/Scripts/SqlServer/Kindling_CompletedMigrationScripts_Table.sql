@@ -28,3 +28,28 @@ BEGIN
     CREATE NONCLUSTERED INDEX [IX_CompletedMigrationScripts_Slot_Scope]
         ON SchemaSmith.CompletedMigrationScripts ([ProductName], [QuenchSlot], [template_name], [schema_name]);
 END
+
+-- template_name is compared exactly: in a database that ignores case or accents, the record of one template took the place
+-- of another's, so a script never ran or ran on every deploy. ProductName keeps the database's rules, by which a product
+-- whose name was respelled still finds what it ran.
+IF EXISTS (SELECT 1 FROM sys.columns c
+           WHERE c.object_id = OBJECT_ID(N'SchemaSmith.CompletedMigrationScripts')
+             AND c.name = N'template_name' AND c.collation_name <> N'Latin1_General_BIN2')
+BEGIN
+    DECLARE @v_DropDefault NVARCHAR(MAX);
+    SELECT @v_DropDefault = N'ALTER TABLE SchemaSmith.CompletedMigrationScripts DROP CONSTRAINT ' + QUOTENAME(d.name)
+      FROM sys.default_constraints d
+      JOIN sys.columns c ON c.object_id = d.parent_object_id AND c.column_id = d.parent_column_id
+     WHERE d.parent_object_id = OBJECT_ID(N'SchemaSmith.CompletedMigrationScripts') AND c.name = N'template_name';
+    IF EXISTS (SELECT 1 FROM sys.indexes WHERE object_id = OBJECT_ID(N'SchemaSmith.CompletedMigrationScripts') AND name = N'IX_CompletedMigrationScripts_Slot_Scope')
+        DROP INDEX [IX_CompletedMigrationScripts_Slot_Scope] ON SchemaSmith.CompletedMigrationScripts;
+    IF EXISTS (SELECT 1 FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID(N'SchemaSmith.CompletedMigrationScripts') AND name = N'PK_CompletedMigrationScripts')
+        ALTER TABLE SchemaSmith.CompletedMigrationScripts DROP CONSTRAINT [PK_CompletedMigrationScripts];
+    IF @v_DropDefault IS NOT NULL EXEC (@v_DropDefault);
+    ALTER TABLE SchemaSmith.CompletedMigrationScripts ALTER COLUMN [template_name] NVARCHAR(256) COLLATE Latin1_General_BIN2 NOT NULL;
+    ALTER TABLE SchemaSmith.CompletedMigrationScripts ADD DEFAULT '' FOR [template_name];
+    ALTER TABLE SchemaSmith.CompletedMigrationScripts ADD CONSTRAINT [PK_CompletedMigrationScripts]
+        PRIMARY KEY CLUSTERED ([ScriptPath], [ProductName], [QuenchSlot], [template_name], [schema_name]);
+    CREATE NONCLUSTERED INDEX [IX_CompletedMigrationScripts_Slot_Scope]
+        ON SchemaSmith.CompletedMigrationScripts ([ProductName], [QuenchSlot], [template_name], [schema_name]);
+END

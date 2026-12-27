@@ -42,4 +42,33 @@ public class RunOnceRecordsTests
 
         Assert.That(pairs, Has.Count.EqualTo(expected));
     }
+
+    // The record's product and template, and whose it is to template "Resume" of product "Shop".
+    [TestCase("Shop", "Resume", "mine")]
+    [TestCase("Shop", "", "mine")]
+    [TestCase("Shop", "resume", "respelled")]
+    [TestCase("Shop", "Résumé", "other template")]
+    [TestCase("shop", "Resume", "other product")]
+    [TestCase("shop", "", "other product")]
+    public void WhoseARecordIs(string product, string template, string expected)
+    {
+        var history = RunOnceHistory.Of([new RunOnceRecord("Migs/a.sql", template, product)], "Shop", "Resume", ["Resume", "Résumé"], true);
+
+        Assert.That(new[] { ("mine", history.Mine), ("respelled", history.MineRespelled), ("other template", history.OtherTemplates), ("other product", history.OtherProducts) }
+            .Where(kind => kind.Item2.Count == 1).Select(kind => kind.Item1), Is.EqualTo(new[] { expected }));
+        Assert.That(history.Paths, expected is "mine" or "respelled" ? Has.Count.EqualTo(1) : Is.Empty, "only its own records say that a script has run");
+    }
+
+    // The template's column holds any name after a kindle; the path's collation may belong to a database that does not.
+    [TestCase(Platform.SqlServer, "Latin1_General_CI_AI", "Latin1_General_CI_AI")]
+    [TestCase(Platform.MySQL, "utf8mb4_0900_ai_ci", "utf8mb4_0900_ai_ci")]
+    [TestCase(Platform.MySQL, "latin1_swedish_ci", "utf8mb4_unicode_ci")]
+    [TestCase(Platform.MariaDb, "latin1_general_cs", "utf8mb4_bin")]
+    [TestCase(Platform.MariaDb, "latin1_bin", "utf8mb4_bin")]
+    public void TemplateNamesAreComparedByTheRulesThePathHas(Platform platform, string path, string expected)
+    {
+        var command = Substitute.For<IDbCommand>();
+        command.ExecuteScalar().Returns(path);
+        Assert.That(RunOnceRecords.TemplateNameCollation(command, platform), Is.EqualTo(expected));
+    }
 }

@@ -367,7 +367,7 @@ public class DatabaseQuenchTests
         Assert.That(sql, Does.Contain("[QuenchSlot]"));
         // DELETE is STRICT on template_name (no permissive IN) so a prune in template A
         // can't shadow-delete a legacy blank-template row that template B still needs.
-        Assert.That(sql, Does.Contain("[template_name] = N'T'"));
+        Assert.That(sql, Does.Contain("[template_name] = N'T' COLLATE Latin1_General_BIN2"));
         Assert.That(sql, Does.Not.Contain("[template_name] IN"));
         Assert.That(sql, Does.Contain("[schema_name] = N''"));
     }
@@ -395,7 +395,7 @@ public class DatabaseQuenchTests
         var sql = quench.GetDeleteCompletedScriptSql("MyProduct", "Before", "script.sql", "T", "");
         Assert.That(sql, Does.Contain("`SchemaSmith_CompletedMigrationScripts`"));
         Assert.That(sql, Does.Contain("`ProductName`"));
-        Assert.That(sql, Does.Contain("`template_name` = 'T'"));
+        Assert.That(sql, Does.Contain("`template_name` = CONVERT('T' USING utf8mb4) COLLATE utf8mb4_bin"));
         Assert.That(sql, Does.Not.Contain("`template_name` IN"));
         Assert.That(sql, Does.Contain("`schema_name` = ''"));
     }
@@ -406,10 +406,10 @@ public class DatabaseQuenchTests
         var product = new Product { Name = "Test", Platform = Platform.SqlServer };
         var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
 
-        var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "");
+        var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "", "Latin1_General_CI_AS");
         Assert.That(sql, Does.Contain("WITH (NOLOCK)"));
         // The active template and schema, plus the blank names of rows written before those columns existed.
-        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'T')"));
+        Assert.That(sql, Does.Contain("[template_name] COLLATE Latin1_General_CI_AS IN (N'', N'T')"));
         Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
 
@@ -419,7 +419,7 @@ public class DatabaseQuenchTests
         var product = new Product { Name = "Test", Platform = Platform.PostgreSQL };
         var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
 
-        var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "tenant_acme");
+        var sql = quench.GetSelectCompletedScriptsSql("MyProduct", "Before", "T", "tenant_acme", null);
         Assert.That(sql, Does.Not.Contain("NOLOCK"));
         Assert.That(sql, Does.Contain("\"SchemaSmith\".\"CompletedMigrationScripts\""));
         Assert.That(sql, Does.Contain("template_name IN ('', 'T')"));
@@ -475,7 +475,7 @@ public class DatabaseQuenchTests
         var product = new Product { Name = "Test", Platform = platform };
         var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null);
 
-        var selectSql = quench.GetSelectCompletedScriptsSql("O'Brien", "Before's", "Tem'plate", "schem'a");
+        var selectSql = quench.GetSelectCompletedScriptsSql("O'Brien", "Before's", "Tem'plate", "schem'a", "c");
         var deleteSql = quench.GetDeleteCompletedScriptSql("O'Brien", "Before's", "scripts/O'Brien.sql", "Tem'plate", "schem'a");
         var insertSql = quench.GetInsertCompletedScriptSql("scripts/O'Brien.sql", "O'Brien", "Before's", "Tem'plate", "schem'a");
 
@@ -2034,10 +2034,10 @@ public class DatabaseQuenchTests
         var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "AppProd", SchemaName = "tenant_acme", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
 
         var sql = quench.GetSelectCompletedScriptsSql(
-            quench.ProductName, "Before", "TenantBody", quench.SchemaName);
+            quench.ProductName, "Before", "TenantBody", quench.SchemaName, "c");
 
         Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'tenant_acme')"));
-        Assert.That(sql, Does.Contain("[template_name] IN (N'', N'TenantBody')"));
+        Assert.That(sql, Does.Contain("[template_name] COLLATE c IN (N'', N'TenantBody')"));
     }
 
     [Test]
@@ -2048,7 +2048,7 @@ public class DatabaseQuenchTests
         var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "AppProd", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
 
         var sql = quench.GetSelectCompletedScriptsSql(
-            quench.ProductName, "Before", "Core", quench.SchemaName);
+            quench.ProductName, "Before", "Core", quench.SchemaName, "c");
 
         Assert.That(sql, Does.Contain("[schema_name] IN (N'', N'')"));
     }
@@ -2098,12 +2098,12 @@ public class DatabaseQuenchTests
 
     // On MySQL a name that ends in a backslash left the literal open, so no stamp was read or written and every object
     // script ran on every deploy.
-    [TestCase(Platform.MySQL, @"'Acme\\'")]
-    [TestCase(Platform.MariaDb, @"'Acme\\'")]
+    [TestCase(Platform.MySQL, @"CONVERT('Acme\\' USING utf8mb4) COLLATE utf8mb4_bin")]
+    [TestCase(Platform.MariaDb, @"CONVERT('Acme\\' USING utf8mb4) COLLATE utf8mb4_bin")]
     [TestCase(Platform.PostgreSQL, @"'Acme\'")]
-    [TestCase(Platform.SqlServer, @"N'Acme\'")]
+    [TestCase(Platform.SqlServer, @"N'Acme\' COLLATE Latin1_General_BIN2")]
     public void AScriptStampIsKeyedByTheNamesAsTheServerReadsThem(Platform platform, string product) =>
-        Assert.That(NamedWithABackslash(platform).StampFilter("hash"), Does.Contain($"= {product} AND").And.Contain("'it''s' AND").And.EndsWith("= 'hash'"));
+        Assert.That(NamedWithABackslash(platform).StampFilter("hash"), Does.Contain($"= {product} AND").And.Contain("'it''s'").And.EndsWith("= 'hash'"));
 
     // The file is there to be run by hand; a backslash halved on the way in made another payload of it.
     [TestCase(Platform.MySQL, @"CALL P('{""d"":""a\\b''c""}')")]

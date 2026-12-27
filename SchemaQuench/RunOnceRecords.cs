@@ -9,6 +9,34 @@ using Schema.Domain;
 
 namespace SchemaQuench;
 
+/// <summary>One run-once record, with the product and template it names.</summary>
+internal sealed record RunOnceRecord(string Path, string Template, string Product);
+
+/// <summary>The records of one slot, by whose they are.</summary>
+/// <param name="Mine">Of this product and template exactly, or written before records named a template.</param>
+/// <param name="MineRespelled">Of a template name the database reads as this one and no other template of the package has.</param>
+/// <param name="OtherTemplates">Of another template of the package. They say nothing about this template's scripts.</param>
+/// <param name="OtherProducts">Of a product name the database reads as this one.</param>
+/// <param name="KeepsTemplatesApart">Whether the table can hold the record of each of two such templates.</param>
+internal sealed record RunOnceHistory(IReadOnlyList<RunOnceRecord> Mine, IReadOnlyList<RunOnceRecord> MineRespelled,
+    IReadOnlyList<RunOnceRecord> OtherTemplates, IReadOnlyList<RunOnceRecord> OtherProducts, bool KeepsTemplatesApart)
+{
+    public static RunOnceHistory Empty { get; } = new([], [], [], [], true);
+
+    public IReadOnlyList<string> Paths { get; } = Mine.Concat(MineRespelled).Select(r => r.Path).ToList();
+
+    public static RunOnceHistory Of(IEnumerable<RunOnceRecord> records, string product, string template, IReadOnlyCollection<string> packageTemplates, bool keepsTemplatesApart)
+    {
+        List<RunOnceRecord> mine = [], respelled = [], otherTemplates = [], otherProducts = [];
+        foreach (var record in records)
+            (record.Product != product ? otherProducts
+                : record.Template.Length == 0 || record.Template == template ? mine
+                : packageTemplates.Contains(record.Template, StringComparer.Ordinal) ? otherTemplates
+                : respelled).Add(record);
+        return new RunOnceHistory(mine, respelled, otherTemplates, otherProducts, keepsTemplatesApart);
+    }
+}
+
 /// <summary>Which record says a run-once script has run, and which scripts one record could not tell apart.</summary>
 internal static class RunOnceRecords
 {
@@ -45,6 +73,25 @@ internal static class RunOnceRecords
                 pairs.AddRange(names.Skip(i + 1).Where(other => IsOneKey(command, platform, collation, InKey(names[i], platform), InKey(other, platform))).Select(other => (names[i], other, collation)));
         }
         return pairs;
+    }
+
+    /// <summary>The rules template names were compared by before their column became exact: the ones the path still has.</summary>
+    public static string TemplateNameCollation(IDbCommand command, Platform platform)
+    {
+        var collation = RecordCollation(command, platform);
+        if (platform.GetBasePlatform() == Platform.SqlServer || collation.StartsWith("utf8mb4_", StringComparison.Ordinal)) return collation;
+        return collation.EndsWith("_bin", StringComparison.Ordinal) || collation.EndsWith("_cs", StringComparison.Ordinal) ? "utf8mb4_bin" : "utf8mb4_unicode_ci";
+    }
+
+    /// <summary>False for a table an earlier release made and no kindle has changed since: it holds one record for two such templates.</summary>
+    public static bool KeepsTemplatesApart(IDbCommand command, Platform platform)
+    {
+        if (platform.GetBasePlatform() == Platform.PostgreSQL) return true;
+        command.Parameters?.Clear();
+        command.CommandText = platform.GetBasePlatform() == Platform.SqlServer
+            ? "SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID(N'SchemaSmith.CompletedMigrationScripts') AND [name] = N'template_name' AND collation_name = N'Latin1_General_BIN2'"
+            : "SELECT COUNT(*) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'SchemaSmith_CompletedMigrationScripts' AND COLUMN_NAME = 'template_name' AND COLLATION_NAME = 'utf8mb4_bin'";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) != 0;
     }
 
     // The table is not there before the first deploy; the kindle then creates it with the database's collation.

@@ -1396,7 +1396,12 @@ SchemaQuench remembers what it has already run, so you never have to worry about
 | `schema_name` | The per-iteration schema for a schema template. Empty for a regular template, and always empty on MySQL and MariaDB, where schema templates do not apply. |
 | `QuenchDate` | Timestamp when the script was executed. Before 2.5 it was named `CompletedAt` on MySQL and MariaDB; the next deploy renames it, keeping its values. |
 
-Those five identity columns -- `ProductName`, `QuenchSlot`, `ScriptPath`, `template_name`, and `schema_name` -- are what make a tracking row unique, so the same script is recorded separately per template and per tenant schema. SQL Server and PostgreSQL enforce them as the primary key. MySQL and MariaDB carry an auto-increment `Id` primary key instead and enforce the same five columns as a unique index, with prefix lengths on the three longest.
+Those five identity columns -- `ProductName`, `QuenchSlot`, `ScriptPath`, `template_name`, and `schema_name` -- are what make a tracking row unique, so the same script is recorded separately per template and per tenant schema. SQL Server and PostgreSQL enforce them as the primary key. MySQL and MariaDB carry an auto-increment `Id` primary key instead and enforce the same five columns as a unique index, with prefix lengths on `ScriptPath` and `schema_name`.
+
+**Names that are nearly the same.** Template names are compared exactly, so `Resume` and `Résumé` each have their own records. On SQL Server, MySQL and MariaDB, two cases need a word:
+
+- A template that is respelled, with no other template of the old name in the package, keeps its records, and its scripts do not run again.
+- A script recorded only for a product name the database reads as this one's, such as `Shop` for `shop`, is not run, and each deploy and preview warns: `Before scripts not run, because SchemaSmith.CompletedMigrationScripts records them for product 'Shop', which the database reads as 'shop': 'Migs/one.sql'.` If `Shop` is another product, give the script a file name it does not use. If it is this product's earlier name, set `ProductName` in those records to the present one.
 
 ### Execution rules
 
@@ -1442,6 +1447,8 @@ Migration scripts within each slot execute in **alphabetical order by filename**
 ### Obsolete entry cleanup
 
 When SchemaQuench processes a slot, it compares the tracking table entries against the scripts currently present in the package. Entries for scripts that no longer exist in the package are automatically removed.
+
+Only entries that name exactly this product and this template are removed. After either is respelled, the obsolete entries under the old spelling stay, which does no harm.
 
 ### Forcing re-execution
 

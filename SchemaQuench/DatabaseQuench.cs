@@ -222,6 +222,7 @@ public partial class DatabaseQuench
     private readonly string _databaseName;
     private readonly string _schemaName;
     private readonly bool _suppressKindling;
+    private readonly System.Collections.Generic.IReadOnlyCollection<string> _packageTemplates;
     // SQL Server model-ingest encoding for this database, resolved from the detected compatibility level +
     // Target:CompatEncoding during Execute (below the OPENJSON compat cliff, or CompatEncoding=legacy -> Xml).
     // Defaults to Json; stays Json for PostgreSQL/MySQL and when kindling is suppressed (helpers are then
@@ -484,6 +485,7 @@ public partial class DatabaseQuench
         _updateTables = options.UpdateTables;
         _warnTablesKept = options.WarnTablesKeptWithoutTableStep;
         _packageTables = options.PackageTables;
+        _packageTemplates = options.PackageTemplates;
         _deliverData = options.DeliverData;
         // A preview never reads, writes or deletes a checkpoint (A16).
         _checkpointing = _whatIfOnly ? NoCheckpointing.Instance : checkpointing ?? NoCheckpointing.Instance;
@@ -1728,9 +1730,9 @@ public partial class DatabaseQuench
     /// </summary>
     internal string GetDeleteCompletedScriptSql(string productName, string slot, string obsoleteScript, string templateName, string schemaName, bool exactSpelling = true) => _product.Platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"DELETE SchemaSmith.CompletedMigrationScripts WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [ScriptPath] = {Literal(obsoleteScript)}{(exactSpelling ? " COLLATE Latin1_General_BIN2" : "")} AND [template_name] = {Literal(templateName)} AND [schema_name] = {Literal(schemaName)}",
+        Platform.SqlServer => $"DELETE SchemaSmith.CompletedMigrationScripts WHERE [ProductName] = {ExactLiteral(productName)} AND [QuenchSlot] = {Literal(slot)} AND [ScriptPath] = {(exactSpelling ? ExactLiteral(obsoleteScript) : Literal(obsoleteScript))} AND [template_name] = {ExactLiteral(templateName)} AND [schema_name] = {Literal(schemaName)}",
         Platform.PostgreSQL => $"DELETE FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND \"ScriptPath\" = {Literal(obsoleteScript)} AND template_name = {Literal(templateName)} AND schema_name = {Literal(schemaName)}",
-        Platform.MySQL => $"DELETE FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND {(exactSpelling ? $"`ScriptPath` = CONVERT({Literal(obsoleteScript)} USING utf8mb4) COLLATE utf8mb4_bin" : $"LEFT(`ScriptPath`, {RunOnceRecords.MySqlKeyLength}) = LEFT({Literal(obsoleteScript)}, {RunOnceRecords.MySqlKeyLength})")} AND `template_name` = {Literal(templateName)} AND `schema_name` = {Literal(schemaName)}",
+        Platform.MySQL => $"DELETE FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {ExactLiteral(productName)} AND `QuenchSlot` = {Literal(slot)} AND {(exactSpelling ? $"`ScriptPath` = {ExactLiteral(obsoleteScript)}" : $"LEFT(`ScriptPath`, {RunOnceRecords.MySqlKeyLength}) = LEFT({Literal(obsoleteScript)}, {RunOnceRecords.MySqlKeyLength})")} AND `template_name` = {ExactLiteral(templateName)} AND `schema_name` = {Literal(schemaName)}",
         _ => throw new ArgumentOutOfRangeException()
     };
 
@@ -1741,12 +1743,20 @@ public partial class DatabaseQuench
     /// Those ran once for the product, so they count for every template; without them, upgrading straight from those
     /// releases ran every recorded migration again. Nothing writes a blank name now, so this matches only those rows.
     /// </summary>
-    internal string GetSelectCompletedScriptsSql(string productName, string slot, string templateName, string schemaName) => _product.Platform.GetBasePlatform() switch
+    internal string GetSelectCompletedScriptsSql(string productName, string slot, string templateName, string schemaName, string templateCollation) => _product.Platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"SELECT [ScriptPath] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] IN (N'', {Literal(templateName)}) AND [schema_name] IN (N'', {Literal(schemaName)})",
-        Platform.PostgreSQL => $"SELECT \"ScriptPath\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name IN ('', {Literal(templateName)}) AND schema_name IN ('', {Literal(schemaName)})",
-        Platform.MySQL => $"SELECT `ScriptPath` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND `template_name` IN ('', {Literal(templateName)}) AND `schema_name` IN ('', {Literal(schemaName)})",
+        Platform.SqlServer => $"SELECT [ScriptPath], [template_name], [ProductName] FROM SchemaSmith.CompletedMigrationScripts WITH (NOLOCK) WHERE [ProductName] = {Literal(productName)} AND [QuenchSlot] = {Literal(slot)} AND [template_name] COLLATE {templateCollation} IN (N'', {Literal(templateName)}) AND [schema_name] IN (N'', {Literal(schemaName)})",
+        Platform.PostgreSQL => $"SELECT \"ScriptPath\", template_name, \"ProductName\" FROM \"SchemaSmith\".\"CompletedMigrationScripts\" WHERE \"ProductName\" = {Literal(productName)} AND \"QuenchSlot\" = {Literal(slot)} AND template_name IN ('', {Literal(templateName)}) AND schema_name IN ('', {Literal(schemaName)})",
+        Platform.MySQL => $"SELECT `ScriptPath`, `template_name`, `ProductName` FROM `SchemaSmith_CompletedMigrationScripts` WHERE `ProductName` = {Literal(productName)} AND `QuenchSlot` = {Literal(slot)} AND CONVERT(`template_name` USING utf8mb4) COLLATE {templateCollation} IN ('', {Literal(templateName)}) AND `schema_name` IN ('', {Literal(schemaName)})",
         _ => throw new ArgumentOutOfRangeException()
+    };
+
+    // Compares by the letters, whatever the column's collation. PostgreSQL's equality always does.
+    private string ExactLiteral(string value) => _product.Platform.GetBasePlatform() switch
+    {
+        Platform.SqlServer => $"{Literal(value)} COLLATE Latin1_General_BIN2",
+        Platform.MySQL => $"CONVERT({Literal(value)} USING utf8mb4) COLLATE utf8mb4_bin",
+        _ => Literal(value)
     };
 
     /// <summary>
@@ -4419,7 +4429,7 @@ ORDER BY po.ObjectName"
     }
 
     internal string StampFilter(string pathHash) =>
-        $"WHERE {Q("ProductName")} = {Literal(_product.Name)} AND {Q("TemplateName")} = {Literal(_template.Name)} AND {Q("PathHash")} = '{pathHash}'";
+        $"WHERE {Q("ProductName")} = {ExactLiteral(_product.Name)} AND {Q("TemplateName")} = {ExactLiteral(_template.Name)} AND {Q("PathHash")} = '{pathHash}'";
 
     private string ScriptStampTable => _product.Platform.GetBasePlatform() switch
     {
@@ -4463,11 +4473,17 @@ ORDER BY po.ObjectName"
 
     private void QuenchTemplateScriptsWithCheckpoint(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
     {
-        var alreadyRan = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : [];
+        var history = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : RunOnceHistory.Empty;
+        var heldBack = ScriptsRecordedForAnother(slot, scripts.Where(s => !s.HasBeenQuenched), history);
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
         {
-            var record = RunOnceRecordOf(script, alreadyRan);
-            if (record == null)
+            var record = RunOnceRecordOf(script, history.Paths);
+            if (record == null && heldBack.Contains(script))
+            {
+                script.HasBeenQuenched = true;
+                SafeProgressLog($"    Skipping (previously quenched) {script.LogPath}");
+            }
+            else if (record == null)
             {
                 if (_checkpointing.HasCompletedScript(DbScope, checkpointSlot.ToString(), script.LogPath))
                 {
@@ -4497,16 +4513,63 @@ ORDER BY po.ObjectName"
         }
 
         if (_trackRunOnceMigrations && _pruneObsoleteMigrationTracking)
-            RemoveObsoleteCompletedScriptEntries(destCmd, slot, scripts, alreadyRan);
+            RemoveObsoleteCompletedScriptEntries(destCmd, slot, scripts, history.Mine);
 
         _debugFileLocation = "";
         LogScriptErrors(scripts);
     }
 
     // The record that says a run-once script has run: its path, the path respelled in case, or the key a zip once recorded.
-    private string RunOnceRecordOf(SqlScript script, List<string> alreadyRan) => ShouldAlwaysRun(script.Name) ? null : RecordOf(script, alreadyRan);
+    private string RunOnceRecordOf(SqlScript script, IReadOnlyList<string> alreadyRan) => ShouldAlwaysRun(script.Name) ? null : RecordOf(script, alreadyRan);
 
-    private string RecordOf(SqlScript script, List<string> alreadyRan)
+    /// <summary>
+    /// Warns of the scripts that only another product's or template's record names, and returns those that stay not run.
+    /// Up to 2026.12.0 the lookup went by the database's rules, so any such record counted as the script's own.
+    /// </summary>
+    private HashSet<SqlScript> ScriptsRecordedForAnother(string slot, IEnumerable<SqlScript> scripts, RunOnceHistory history)
+    {
+        HashSet<SqlScript> heldBack = [];
+        if (history.OtherProducts.Count == 0 && history.OtherTemplates.Count == 0) return heldBack;
+        var pending = scripts.Where(s => !ShouldAlwaysRun(s.Name) && RunOnceRecordOf(s, history.Paths) == null).ToList();
+
+        // Whether that product is another one or this one's earlier spelling cannot be told, so nothing runs that did not run before.
+        foreach (var product in history.OtherProducts.GroupBy(r => r.Product, StringComparer.Ordinal))
+        {
+            var paths = product.Select(r => r.Path).ToList();
+            var named = pending.Where(s => !heldBack.Contains(s) && RecordOf(s, paths) != null).ToList();
+            if (named.Count == 0) continue;
+            heldBack.UnionWith(named);
+            RunOnceWarning($"{slot} scripts not run, because {TrackingTableName()} records them for product '{product.Key}', which the database reads as '{_product.Name}': {PathsOf(named)}. "
+                           + $"If '{product.Key}' is another product, give each script a file name it does not use, and it runs. If it is this product's earlier name, set ProductName to '{_product.Name}' in those records.");
+        }
+
+        // The table's key takes the two for one until a kindle has changed it: run now, the script could not be recorded and would run on every deploy.
+        var runs = history.KeepsTemplatesApart || !_suppressKindling;
+        foreach (var template in history.OtherTemplates.GroupBy(r => r.Template, StringComparer.Ordinal))
+        {
+            var paths = template.Where(r => !RecordedInThisRun(r)).Select(r => r.Path).ToList();
+            var allPaths = template.Select(r => r.Path).ToList();
+            var named = pending.Where(s => !heldBack.Contains(s) && RecordOf(s, runs ? paths : allPaths) != null).ToList();
+            if (named.Count == 0) continue;
+            if (!runs) heldBack.UnionWith(named);
+            RunOnceWarning(runs
+                ? $"{slot} scripts of template '{_template.Name}' {(_whatIfOnly ? "would run" : "run")} now, because they are not recorded for this template: {PathsOf(named)}. Up to 2026.12.0 the record of template '{template.Key}' was taken for this template's, so they may never have run here."
+                : $"{slot} scripts of template '{_template.Name}' not run: {PathsOf(named)}. {TrackingTableName()} records them for template '{template.Key}' and, as an earlier release made it, cannot hold a record for each. Deploy once with KindleTheForge on; the scripts run then.");
+        }
+        return heldBack;
+    }
+
+    private string PathsOf(IEnumerable<SqlScript> scripts) => string.Join(", ", scripts.Select(s => $"'{GetRelativeScriptPath(s.LogPath)}'"));
+
+    private bool RecordedInThisRun(RunOnceRecord record) =>
+        MigrationScripts?.Snapshot().Any(r => r.Server == _server && r.Database == _databaseName && r.Template == record.Template && r.Path == record.Path) == true;
+
+    private void RunOnceWarning(string message)
+    {
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} {message}");
+    }
+
+    private string RecordOf(SqlScript script, IReadOnlyList<string> alreadyRan)
     {
         var record = RunOnceRecords.For(GetRelativeScriptPath(script.LogPath), alreadyRan, PackageScriptPaths);
         if (record != null) return record;
@@ -4544,12 +4607,12 @@ ORDER BY po.ObjectName"
         }
     }
 
-    private void RemoveObsoleteCompletedScriptEntries(IDbCommand destCmd, string slot, List<SqlScript> scripts, List<string> alreadyRan)
+    private void RemoveObsoleteCompletedScriptEntries(IDbCommand destCmd, string slot, List<SqlScript> scripts, IReadOnlyList<RunOnceRecord> mine)
     {
-        foreach (var obsoleteScript in alreadyRan.Where(a => IsObsoleteTrackingEntry(a, scripts)))
+        foreach (var obsolete in mine.Where(r => IsObsoleteTrackingEntry(r.Path, scripts)))
         {
             destCmd.CommandText = GetDeleteCompletedScriptSql(
-                _product.Name, slot, obsoleteScript, _template.Name, DbScope.SchemaName ?? "");
+                _product.Name, slot, obsolete.Path, _template.Name, DbScope.SchemaName ?? "");
             try
             {
                 destCmd.ExecuteNonQuery();
@@ -4608,9 +4671,9 @@ ORDER BY po.ObjectName"
 
     // Only an absent tracking table reads as "nothing has run yet". Any other failure -- the deploy login cannot read the
     // table -- would make every run-once script run again, so the run stops before running one.
-    private List<string> GetCompletedEntriesBySlot(IDbCommand destCmd, string slot)
+    private RunOnceHistory GetCompletedEntriesBySlot(IDbCommand destCmd, string slot)
     {
-        var entries = new List<string>();
+        var entries = new List<RunOnceRecord>();
         // SQL Server reports a denied SELECT as a message on this connection rather than an exception, and hides a table
         // the login has no rights on, so it is asked directly.
         if (_product.Platform.GetBasePlatform() == Platform.SqlServer)
@@ -4628,22 +4691,23 @@ ORDER BY po.ObjectName"
         }
         try
         {
+            var collation = _product.Platform.GetBasePlatform() == Platform.PostgreSQL ? null : RunOnceRecords.TemplateNameCollation(destCmd, _product.Platform);
+            var keepsTemplatesApart = RunOnceRecords.KeepsTemplatesApart(destCmd, _product.Platform);
             destCmd.CommandText = GetSelectCompletedScriptsSql(
-                _product.Name, slot, _template.Name, DbScope.SchemaName ?? "");
+                _product.Name, slot, _template.Name, DbScope.SchemaName ?? "", collation);
             using var reader = destCmd.ExecuteReader();
             while (reader.Read())
-                entries.Add(reader.GetString(0));
+                entries.Add(new RunOnceRecord(reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+            return RunOnceHistory.Of(entries, _product.Name, _template.Name, _packageTemplates, keepsTemplatesApart);
         }
         catch (DbException ex) when (IsMissingTable(ex))
         {
-            return entries;
+            return RunOnceHistory.Empty;
         }
         catch (DbException ex)
         {
             throw new RunFailedException(RunOnceReadFailure(slot, TrackingTableName(), TrackingTableGrants(), ex.Message));
         }
-
-        return entries;
     }
 
     // The engine's own text follows the sentence rather than sitting inside it: PostgreSQL's carries a blank line and a
@@ -5216,13 +5280,15 @@ ORDER BY po.ObjectName"
 
     private void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
     {
-        var alreadyRan = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : [];
+        var history = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : RunOnceHistory.Empty;
+        var heldBack = ScriptsRecordedForAnother(slot, scripts, history);
         var entries = new List<WhatIfConsoleEntry>();
         foreach (var script in scripts)
         {
-            if (RunOnceRecordOf(script, alreadyRan) is { } record)
+            var record = RunOnceRecordOf(script, history.Paths);
+            if (record != null || heldBack.Contains(script))
             {
-                LogRespelledRecord(script, record);
+                if (record != null) LogRespelledRecord(script, record);
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
                 WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }
