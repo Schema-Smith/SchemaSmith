@@ -192,7 +192,7 @@ BEGIN
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(),
                CONCAT(IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.EVENTS ie
-                                  WHERE CONVERT(ie.EVENT_SCHEMA USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_general_ci
+                                  WHERE ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                     AND CONVERT(ie.EVENT_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci),
                          '  Replace changed event `', '  Create event `'), e.Name, '`')
           FROM _SchemaSmith_Events e WHERE e.ShouldApply = 1 AND e.Changed = 1 ORDER BY e.Id;

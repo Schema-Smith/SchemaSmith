@@ -236,7 +236,8 @@ proc_body: BEGIN
             -- The derived table opens the held table, so the statement holds its metadata lock while the catalog is read.
             SET @ss_defer_sql = CONCAT('INSERT INTO _SchemaSmith_DeferredKeys (RefTable) SELECT CONVERT(k.REFERENCED_TABLE_NAME USING utf8mb4) FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k',
                                        ' LEFT JOIN (SELECT 1 AS opened FROM ', SchemaSmith_SafeBacktickWrap(p_DatabaseName), '.', SchemaSmith_SafeBacktickWrap(v_Name),
-                                       ' LIMIT 0) h ON 1 = 1 WHERE k.TABLE_SCHEMA = ? AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_SCHEMA = ?');
+                                       ' LIMIT 0) h ON 1 = 1 WHERE k.TABLE_SCHEMA = ? AND SchemaSmith_IdentifierKey(k.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(@ss_defer_db) /*M! AND (@@lower_case_table_names = 2 OR k.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, @ss_defer_db, LOWER(@ss_defer_db)) USING utf8mb3)) */',
+                                       ' AND k.TABLE_NAME = ? AND k.REFERENCED_TABLE_SCHEMA = ? AND SchemaSmith_IdentifierKey(k.REFERENCED_TABLE_SCHEMA) = SchemaSmith_IdentifierKey(@ss_defer_db)');
             SET @ss_defer_db = p_DatabaseName, @ss_defer_table = v_Name;
             PREPARE ss_defer FROM @ss_defer_sql;
             EXECUTE ss_defer USING @ss_defer_db, @ss_defer_table, @ss_defer_db;

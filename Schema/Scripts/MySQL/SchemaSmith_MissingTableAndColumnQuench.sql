@@ -946,9 +946,9 @@ BEGIN
                     'INSERT IGNORE INTO _SchemaSmith_RenameDependents (Kind, TableName, TableKey, DependentName) ',
                     'SELECT ''check'', c.TableName, c.TableKey, tc.CONSTRAINT_NAME FROM _SchemaSmith_Columns c ',
                     'JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId ',
-                    'JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc ON tc.TABLE_SCHEMA = ? AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey ',
+                    'JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc ON tc.TABLE_SCHEMA = ? AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(@ss_rename_db) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, @ss_rename_db, LOWER(@ss_rename_db)) USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey ',
                     'AND tc.CONSTRAINT_TYPE = ''CHECK'' ',
-                    'JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ON cc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME ',
+                    'JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ON cc.CONSTRAINT_SCHEMA = tc.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) AND cc.CONSTRAINT_NAME = tc.CONSTRAINT_NAME ',
                     'WHERE LOCATE(CAST(CONCAT(''`'', SchemaSmith_EscapeBackticks(r.LiveName), ''`'') AS BINARY), ',
                     'CAST(SchemaSmith_CheckClauseText(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)) AS BINARY)) > 0');
                 PREPARE stmt FROM @ss_rename_sql;

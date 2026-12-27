@@ -2696,10 +2696,10 @@ SELECT DISTINCT
     CONVERT(cc.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
 FROM _SchemaSmith_ColumnsToDrop ctd
 INNER JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
-    ON CONVERT(cc.CONSTRAINT_SCHEMA USING utf8mb4) = CONVERT(@v_ckDbName USING utf8mb4)
+    ON cc.CONSTRAINT_SCHEMA = @v_ckDbName AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(@v_ckDbName)
     AND LOCATE(CONCAT(''`'', SchemaSmith_EscapeBackticks(ctd.ColumnName), ''`'') COLLATE utf8mb4_general_ci, CONVERT(cc.CHECK_CLAUSE USING utf8mb4) COLLATE utf8mb4_general_ci) > 0
 INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-    ON CONVERT(tc.CONSTRAINT_SCHEMA USING utf8mb4) = CONVERT(cc.CONSTRAINT_SCHEMA USING utf8mb4)
+    ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND SchemaSmith_IdentifierKey(tc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA)
     AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME)
     AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = ctd.TableKey
     AND tc.CONSTRAINT_TYPE = ''CHECK''', SchemaSmith_CheckTableJoin());
@@ -4665,11 +4665,11 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(TABLE_NAME), SchemaSmith_NameKeyCI(COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND REFERENCED_TABLE_NAME IS NOT NULL;
+         WHERE TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */ AND REFERENCED_TABLE_NAME IS NOT NULL;
         INSERT IGNORE INTO _SchemaSmith_FkKeyedColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(REFERENCED_TABLE_NAME), SchemaSmith_NameKeyCI(REFERENCED_COLUMN_NAME)
           FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE
-         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0);
+         WHERE REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(REFERENCED_TABLE_SCHEMA) = v_DbKey;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  WARNING: index ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', snap.IndexName,
                       ' keeps its spelling, not ', SchemaSmith_StripBacktickWrapping(i.IndexName),

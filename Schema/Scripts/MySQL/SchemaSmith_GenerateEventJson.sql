@@ -82,7 +82,7 @@ BEGIN
         CASE WHEN COALESCE(e.EVENT_COMMENT, '') = '' THEN '$.Description' ELSE '$.___dummy___' END
     ) AS EventJson
     FROM INFORMATION_SCHEMA.EVENTS e
-    WHERE e.EVENT_SCHEMA = p_Schema
+    WHERE e.EVENT_SCHEMA = p_Schema AND SchemaSmith_IdentifierKey(e.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema)
       AND e.EVENT_NAME = p_Event;
 END //
 

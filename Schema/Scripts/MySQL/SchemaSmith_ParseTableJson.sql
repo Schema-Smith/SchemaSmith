@@ -508,7 +508,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */ AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_bin'),
         c.DataType = TRIM(LEFT(TRIM(c.DataType), CHAR_LENGTH(TRIM(c.DataType)) - CHAR_LENGTH('BINARY')))
@@ -531,7 +531,7 @@ BEGIN
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(t.Collation) LIMIT 1),
                                       (SELECT co.CHARACTER_SET_NAME FROM information_schema.TABLES it
                                          JOIN information_schema.COLLATIONS co ON co.COLLATION_NAME = it.TABLE_COLLATION
-                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
+                                        WHERE it.TABLE_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */ AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND it.TABLE_NAME = SchemaSmith_StripBacktickWrapping(c.TableName) LIMIT 1),
                                       (SELECT DEFAULT_CHARACTER_SET_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = p_DatabaseName LIMIT 1)),
                              '_', TRIM(c.Collation))
     WHERE EXISTS (SELECT 1 FROM information_schema.COLLATIONS co WHERE co.COLLATION_NAME = TRIM(c.Collation) AND co.CHARACTER_SET_NAME IS NULL);

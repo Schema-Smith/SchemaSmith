@@ -21,7 +21,7 @@ BEGIN
         RETURN 0;
     END IF;
     IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS c
-                    WHERE CONVERT(c.TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_unicode_ci = p_Schema
+                    WHERE c.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR c.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(c.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(c.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema) /*M! AND (@@lower_case_table_names = 2 OR c.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_Schema, LOWER(p_Schema)) USING utf8mb3)) */
                       AND CONVERT(c.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci = p_Table
                       AND CONVERT(c.COLUMN_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci = p_Column
                       AND c.EXTRA LIKE '%auto_increment%' AND c.EXTRA LIKE '%INVISIBLE%') THEN
@@ -29,7 +29,7 @@ BEGIN
     END IF;
     RETURN (SELECT CASE WHEN COUNT(*) = 1 AND LOWER(MAX(s.COLUMN_NAME)) = 'my_row_id' THEN 1 ELSE 0 END
               FROM INFORMATION_SCHEMA.STATISTICS s
-             WHERE CONVERT(s.TABLE_SCHEMA USING utf8mb4) COLLATE utf8mb4_unicode_ci = p_Schema
+             WHERE s.TABLE_SCHEMA = p_Schema AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_Schema, LOWER(p_Schema)) USING utf8mb3)) */
                AND CONVERT(s.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci = p_Table
                AND s.INDEX_NAME = 'PRIMARY');
 END //

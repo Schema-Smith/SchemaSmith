@@ -71,7 +71,7 @@ BEGIN
          SQL_MODE
     INTO v_type, v_interval, v_at, v_starts, v_ends, v_status, v_preserve, v_comment, v_def, v_zone, v_mode
     FROM INFORMATION_SCHEMA.EVENTS
-   WHERE EVENT_SCHEMA = p_Schema
+   WHERE EVENT_SCHEMA = p_Schema AND SchemaSmith_IdentifierKey(EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema)
      AND EVENT_NAME = p_Name;
 
   IF v_type IS NULL THEN
