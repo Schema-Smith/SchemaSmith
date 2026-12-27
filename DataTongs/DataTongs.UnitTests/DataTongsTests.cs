@@ -1951,6 +1951,7 @@ public class DataTongsTests
         {
             Assert.That(global::DataTongs.DataTongs.SelectListNames("[Id],[Shape].ToString() AS [Shape], [Shape].STSrid AS [Shape.STSrid],[We]]ird]"),
                 Is.EqualTo("Id,Shape,Shape.STSrid,We]ird"));
+            Assert.That(global::DataTongs.DataTongs.SelectListNames("[Code],[code]"), Is.EqualTo("Code,code"), "two columns where the database keeps case apart");
             Assert.That(global::DataTongs.DataTongs.SelectListNames(""), Is.Null);
         });
     }

@@ -325,6 +325,29 @@ WHERE ISNULL(CAST(d.[f] AS BINARY(8)), 0x) = ISNULL(CAST(s.[f] AS BINARY(8)), 0x
         });
     }
 
+    // "rate" was written as a number too: text such as '007' lost its zeros, and any other failed the table.
+    [Test]
+    public void JsonExtraction_ATextColumnNamedLikeAFloatOneButForCase_StaysText()
+    {
+        using var c = _connection.CreateCommand();
+        try
+        {
+            c.CommandText = "CREATE TABLE [dbo].[FloatCase] ([id] INT NOT NULL PRIMARY KEY, [Rate] FLOAT NULL, [rate] VARCHAR(10) NULL); INSERT INTO [dbo].[FloatCase] VALUES (1, 0.30000000000000004, '007'), (2, 2, 'n/a')";
+            c.ExecuteNonQuery();
+
+            var json = _dataTongs.GetTableDataJson(c, _dataTongs.GetSelectColumns(c, "dbo", "FloatCase"), "dbo", "FloatCase", "[id]", null);
+
+            var rows = Newtonsoft.Json.Linq.JArray.Parse(json);
+            Assert.That(rows.Select(r => (string)r["rate"]), Is.EqualTo(new[] { "007", "n/a" }));
+            Assert.That((double)rows[0]["Rate"], Is.EqualTo(0.30000000000000004));
+        }
+        finally
+        {
+            c.CommandText = "DROP TABLE IF EXISTS [dbo].[FloatCase]";
+            c.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void JsonExtraction_OrdersByAFloatKey_AsANumber()
     {

@@ -588,6 +588,7 @@ public class DataTongs
                 TemplateRootPath = run.TemplatePath,
                 Platform = _platform.ToString(),
                 TableSchema = tableSchema,
+                SchemaTemplate = run.SchemaTemplateMode,
                 TableName = tableName,
                 ContentFilePath = contentFilePath,
                 KeyColumns = keyColumns,
@@ -951,7 +952,7 @@ SELECT EXISTS (
         if (string.IsNullOrWhiteSpace(selectList)) return null;
         var names = System.Text.RegularExpressions.Regex.Matches(selectList, @"\[(?<n>(?:[^\]]|\]\])+)\](?=\s*(?:,|$))")
             .Select(m => m.Groups["n"].Value.Replace("]]", "]"))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Distinct(StringComparer.Ordinal)
             .ToList();
         return names.Count == 0 ? null : string.Join(",", names.Select(n => n.Contains(',') ? Delimited(n, platform) : n));
     }
@@ -1100,26 +1101,28 @@ SELECT {selectColumns}
     private static readonly string FloatMark = $"float-{Guid.NewGuid():N}:";
     private static readonly Regex MarkedFloat = new($"\"{FloatMark}([-+.0-9e]+)\"", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
-    private static HashSet<string> FloatColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName)
+    // By the names as they are; a configured list may spell one in another case, which counts where no column has that spelling.
+    private static Func<string, bool> FloatColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName)
     {
         cmd.CommandText = $@"
-SELECT c.COLUMN_NAME
+SELECT c.COLUMN_NAME, CASE WHEN c.DATA_TYPE IN ('float', 'real') THEN 1 ELSE 0 END
   FROM INFORMATION_SCHEMA.COLUMNS c
-  WHERE c.TABLE_SCHEMA = N'{tableSchema.Replace("'", "''")}' AND c.TABLE_NAME = N'{tableName.Replace("'", "''")}' AND c.DATA_TYPE IN ('float', 'real')";
-        var names = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+  WHERE c.TABLE_SCHEMA = N'{tableSchema.Replace("'", "''")}' AND c.TABLE_NAME = N'{tableName.Replace("'", "''")}'";
+        var isFloat = new Dictionary<string, bool>(StringComparer.Ordinal);
         using var reader = cmd.ExecuteReader();
-        while (reader.Read()) names.Add(reader.GetString(0));
-        return names;
+        while (reader.Read()) isFloat[reader.GetString(0)] = reader.GetInt32(1) == 1;
+        return name => isFloat.TryGetValue(name, out var exact)
+            ? exact
+            : isFloat.Any(c => c.Value && string.Equals(c.Key, name, StringComparison.OrdinalIgnoreCase));
     }
 
     // Only an item that is a column's name alone: a configured SelectColumns may hold an expression, which stays as written.
-    private static string ReplaceNamedColumns(string list, HashSet<string> names, Func<string, string> replacement)
+    private static string ReplaceNamedColumns(string list, Func<string, bool> applies, Func<string, string> replacement)
     {
-        if (names.Count == 0) return list;
         return string.Join(", ", Identifier.SplitDelimitedList(list, Platform.SqlServer).Select(item =>
         {
             var name = Identifier.Unwrap(item, item.StartsWith('"') ? Platform.PostgreSQL : Platform.SqlServer);
-            return names.Contains(name) ? replacement($"[{Identifier.EscapeDelimited(name, Platform.SqlServer)}]") : item;
+            return applies(name) ? replacement($"[{Identifier.EscapeDelimited(name, Platform.SqlServer)}]") : item;
         }));
     }
 

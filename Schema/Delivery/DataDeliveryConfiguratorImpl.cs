@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
@@ -24,7 +25,7 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
     {
         if (context == null) return false;
 
-        var tableJsonFile = FindTableJsonFile(context.TemplateRootPath, context.TableSchema, context.TableName);
+        var tableJsonFile = FindTableJsonFile(context);
         if (tableJsonFile == null)
         {
             var displayName = string.IsNullOrEmpty(context.TableSchema) ? context.TableName : $"{context.TableSchema}.{context.TableName}";
@@ -130,53 +131,63 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         return true;
     }
 
-    internal static string FindTableJsonFile(string templateRootPath, string tableSchema, string tableName)
+    private enum Declares { AnotherTable, NoTellingWhich, TheTableInAnotherCase, TheTable }
+
+    internal static string FindTableJsonFile(DataDeliveryConfiguratorContext context)
     {
-        if (string.IsNullOrEmpty(templateRootPath) || string.IsNullOrEmpty(tableName))
+        if (string.IsNullOrEmpty(context.TemplateRootPath) || string.IsNullOrEmpty(context.TableName))
             return null;
 
         var file = FileWrapper.GetFromFactory();
         var directory = DirectoryWrapper.GetFromFactory();
 
-        var tablesDir = Path.Join(templateRootPath, "Tables");
+        var tablesDir = Path.Join(context.TemplateRootPath, "Tables");
         if (!directory.Exists(tablesDir))
             return null;
 
-        var candidates = new[]
-        {
-            Path.Join(tablesDir, $"{tableName}.json"),
-            Path.Join(tablesDir, $"{tableSchema}.{tableName}.json")
-        };
+        // The deploy knows a table by what its file declares, so the file's name only says where to look first.
+        string[] names = [$"{context.TableSchema}.{context.TableName}", context.TableName];
+        var read = new Dictionary<string, Declares>(StringComparer.Ordinal);
+        foreach (var candidate in names.Select(n => Path.Join(tablesDir, $"{n}.json")).Where(file.Exists))
+            if ((read[candidate] = WhatItDeclares(file, candidate, context)) == Declares.TheTable)
+                return candidate;
 
-        foreach (var candidate in candidates)
-            if (file.Exists(candidate)) return candidate;
+        foreach (var path in directory.GetFiles(tablesDir, "*.json", SearchOption.AllDirectories).Where(f => !read.ContainsKey(f)).OrderBy(f => f, StringComparer.Ordinal))
+            if ((read[path] = WhatItDeclares(file, path, context)) == Declares.TheTable)
+                return path;
 
-        // The deploy reads every table file under Tables/, subfolders included, and knows a table by the name it declares:
-        // by file name first, then by the declared Schema and Name.
-        var files = directory.GetFiles(tablesDir, "*.json", SearchOption.AllDirectories).OrderBy(f => f, StringComparer.Ordinal).ToList();
-        var targetName = string.IsNullOrEmpty(tableSchema) ? tableName : $"{tableSchema}.{tableName}";
-
-        return files.FirstOrDefault(f =>
-                   Path.GetFileNameWithoutExtension(f).Equals(targetName, StringComparison.OrdinalIgnoreCase) ||
-                   Path.GetFileNameWithoutExtension(f).Equals(tableName, StringComparison.OrdinalIgnoreCase))
-               ?? files.FirstOrDefault(f => Declares(file, f, tableSchema, tableName));
+        return read.FirstOrDefault(r => r.Value == Declares.TheTableInAnotherCase).Key
+               ?? read.FirstOrDefault(r => r.Value == Declares.NoTellingWhich
+                                           && names.Contains(Path.GetFileNameWithoutExtension(r.Key), StringComparer.OrdinalIgnoreCase)).Key;
     }
 
-    private static bool Declares(IFile file, string path, string tableSchema, string tableName)
+    private static Declares WhatItDeclares(IFile file, string path, DataDeliveryConfiguratorContext context)
     {
-        static string Bare(string name) => name?.Trim().Trim('[', ']', '"', '`');
+        static string Bare(JToken name) => ((string)name)?.Trim().Trim('[', ']', '"', '`');
+        JObject declared;
         try
         {
-            var declared = JObject.Parse(file.ReadAllText(path));
-            var schema = declared[JsonText.Key(declared, "Schema")];
-            return string.Equals(Bare((string)declared[JsonText.Key(declared, "Name")]), tableName, StringComparison.OrdinalIgnoreCase)
-                   && (string.IsNullOrEmpty(tableSchema) || schema == null
-                       || string.Equals(Bare((string)schema), tableSchema, StringComparison.OrdinalIgnoreCase));
+            declared = JObject.Parse(file.ReadAllText(path));
         }
         catch (Newtonsoft.Json.JsonException)
         {
-            return false;
+            return Declares.NoTellingWhich;
         }
+
+        var name = Bare(declared[JsonText.Key(declared, "Name")]);
+        var schema = Bare(declared[JsonText.Key(declared, "Schema")]);
+        if (string.IsNullOrEmpty(schema))
+            schema = context.SchemaTemplate ? context.TableSchema : DataDeliveryHelper.GetDefaultSchema(context.Platform ?? "");
+        // MySQL and MariaDB have no schema to declare.
+        if (string.IsNullOrEmpty(schema) || string.IsNullOrEmpty(context.TableSchema)) schema = context.TableSchema;
+        if (string.IsNullOrEmpty(name) || $"{schema}{name}".Contains("{{", StringComparison.Ordinal)) return Declares.NoTellingWhich;
+
+        bool Same(StringComparison comparison) => string.Equals(name, context.TableName, comparison) && string.Equals(schema, context.TableSchema, comparison);
+        if (Same(StringComparison.Ordinal)) return Declares.TheTable;
+        // PostgreSQL has a table of each spelling.
+        return !string.Equals(context.Platform, "PostgreSQL", StringComparison.OrdinalIgnoreCase) && Same(StringComparison.OrdinalIgnoreCase)
+            ? Declares.TheTableInAnotherCase
+            : Declares.AnotherTable;
     }
 
     private static bool SetIfDifferent(JObject obj, string propertyName, string value,

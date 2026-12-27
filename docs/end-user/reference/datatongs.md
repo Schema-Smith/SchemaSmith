@@ -528,7 +528,7 @@ The switch can also be enabled via configuration:
 
 ### What it does
 
-For every table that produces output, DataTongs finds the table's JSON file in the template's `Tables/` folder -- `<table>.json` first, then `<schema>.<table>.json`, then either name matched case-insensitively anywhere under `Tables/`, subfolders included, then the file whose declared `Name` and `Schema` are the table's, whatever the file is called -- and writes (or overwrites) a `DataDelivery` block with:
+For every table that produces output, DataTongs finds the file anywhere under the template's `Tables/` folder that declares the table by its `Schema` and `Name`, whatever the file is called, and writes (or overwrites) a `DataDelivery` block with:
 
 | Property | Value |
 |---|---|

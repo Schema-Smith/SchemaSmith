@@ -76,12 +76,74 @@ public class DataDeliveryConfiguratorImplTests
         var unrelated = Path.Join(TablesDir, "dbo.Other.json");
 
         _directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories).Returns([unrelated, inSubfolder]);
-        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(TemplateRoot, "dbo", "TestTable"), Is.EqualTo(inSubfolder));
+        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(MakeContext()), Is.EqualTo(inSubfolder));
 
         _directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories).Returns([unrelated, otherName]);
         _file.ReadAllText(unrelated).Returns("""{ "Schema": "[dbo]", "Name": "[Other]", "Columns": [] }""");
         _file.ReadAllText(otherName).Returns("""{ "Schema": "[dbo]", "Name": "[TestTable]", "Columns": [] }""");
-        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(TemplateRoot, "dbo", "TestTable"), Is.EqualTo(otherName));
+        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(MakeContext()), Is.EqualTo(otherName));
+    }
+
+    private string FileConfiguredFor(string platform, string schema, string name, params (string File, string Json)[] files)
+    {
+        _file.Exists(TableJsonPath).Returns(false);
+        foreach (var (file, json) in files)
+        {
+            _file.Exists(Path.Join(TablesDir, file)).Returns(true);
+            _file.ReadAllText(Path.Join(TablesDir, file)).Returns(json);
+        }
+        _directory.GetFiles(TablesDir, "*.json", SearchOption.AllDirectories).Returns(files.Select(f => Path.Join(TablesDir, f.File)).ToArray());
+        string written = null;
+        _file.When(f => f.WriteAllText(Arg.Any<string>(), Arg.Any<string>())).Do(c => written = Path.GetFileName(c.ArgAt<string>(0)));
+        var context = MakeContext();
+        (context.Platform, context.TableSchema, context.TableName) = (platform, schema, name);
+        DataDeliveryConfiguratorImpl.GetFromFactory().Configure(context);
+        return written;
+    }
+
+    // SchemaTongs writes public.orders to orders.json, and that name was looked for before sales.orders.json.
+    [TestCase("PostgreSQL", """{ "Name": "orders" }""")]
+    [TestCase("PostgreSQL", """{ "Schema": "public", "Name": "orders" }""")]
+    [TestCase("SqlServer", """{ "Name": "[orders]" }""")]
+    public void Configure_ATableOfTheSameNameInAnotherSchema_IsNotGivenTheDelivery(string platform, string otherTable)
+    {
+        Assert.That(FileConfiguredFor(platform, "sales", "orders", ("orders.json", otherTable), ("sales.orders.json", """{ "Schema": "sales", "Name": "orders" }""")),
+            Is.EqualTo("sales.orders.json"));
+    }
+
+    [Test]
+    public void Configure_WhereOnlyAnotherSchemasTableHasAFile_WarnsAndWritesNothing()
+    {
+        Assert.That(FileConfiguredFor("PostgreSQL", "sales", "orders", ("orders.json", """{ "Name": "orders" }""")), Is.Null);
+        Assert.That(_warnings, Has.One.Contains("Table.json not found for sales.orders"));
+    }
+
+    [TestCase("orders", "orders.v2.json")]
+    [TestCase("Orders", "orders.json")]
+    public void Configure_PostgreSqlTablesApartOnlyInCase_EachGetTheirOwn(string name, string file)
+    {
+        Assert.That(FileConfiguredFor("PostgreSQL", "public", name, ("orders.json", """{ "Name": "Orders" }"""), ("orders.v2.json", """{ "Name": "orders" }""")),
+            Is.EqualTo(file));
+    }
+
+    [Test]
+    public void Configure_ASchemaTemplatesTable_DeclaresNoSchema()
+    {
+        var context = MakeContext();
+        (context.TableSchema, context.SchemaTemplate) = ("tenant_a", true);
+        var path = Path.Join(TablesDir, "TestTable.json");
+        _file.Exists(path).Returns(true);
+        _file.ReadAllText(path).Returns("""{ "Name": "[TestTable]" }""");
+
+        Assert.That(DataDeliveryConfiguratorImpl.FindTableJsonFile(context), Is.EqualTo(path));
+    }
+
+    [TestCase("SqlServer", """{ "Schema": "[DBO]", "Name": "[Orders]" }""")]
+    [TestCase("SqlServer", """{ "Schema": "{{Owner}}", "Name": "[orders]" }""")]
+    [TestCase("MySQL", """{ "Name": "`orders`" }""")]
+    public void Configure_AFileThatMayBeTheTables_IsStillFound(string platform, string json)
+    {
+        Assert.That(FileConfiguredFor(platform, "dbo", "orders", ("orders.json", json)), Is.EqualTo("orders.json"));
     }
 
     [Test]

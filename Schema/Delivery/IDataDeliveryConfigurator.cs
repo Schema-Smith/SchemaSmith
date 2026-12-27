@@ -38,6 +38,9 @@ public class DataDeliveryConfiguratorContext
     /// <summary>Schema/database name for the table.</summary>
     public string TableSchema { get; set; }
 
+    /// <summary>Whether the template is a schema template, whose tables declare no schema.</summary>
+    public bool SchemaTemplate { get; set; }
+
     /// <summary>Table name.</summary>
     public string TableName { get; set; }
 
