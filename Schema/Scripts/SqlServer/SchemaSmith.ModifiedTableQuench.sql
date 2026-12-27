@@ -366,7 +366,7 @@ BEGIN TRY
 
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#IndexProperties') IS NOT NULL DROP TABLE #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value], CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT AS [Recorded]
     INTO #IndexProperties
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
@@ -405,6 +405,18 @@ BEGIN TRY
                         WHERE i.[Schema] = xp.[Schema]
                           AND i.TableName = xp.TableName
                           AND i.IndexName = QUOTENAME(xp.IndexName))
+
+  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, the owner is this
+  -- product; compared exactly it is not. It may be another product's index, so it is kept, and named below.
+  IF OBJECT_ID('tempdb..#IndexesOfAnotherSpelling') IS NOT NULL DROP TABLE #IndexesOfAnotherSpelling
+  SELECT ir.[Schema], ir.TableName, ir.IndexName, xp.[Recorded]
+    INTO #IndexesOfAnotherSpelling
+    FROM #IndexesRemovedFromProduct ir WITH (NOLOCK)
+    JOIN #IndexProperties xp WITH (NOLOCK) ON xp.[Schema] = ir.[Schema] AND xp.TableName = ir.TableName AND xp.IndexName = ir.IndexName
+    WHERE CAST(xp.[Recorded] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+  DELETE ir
+    FROM #IndexesRemovedFromProduct ir
+    JOIN #IndexesOfAnotherSpelling o ON o.[Schema] = ir.[Schema] AND o.TableName = ir.TableName AND o.IndexName = ir.IndexName
 
   -- 2016-era per-column catalog metadata (dynamic data masking + Always Encrypted) is version-gated so this
   -- shared apply proc CREATEs on a genuine pre-2016 binary: a STATIC sys.masked_columns / encryption_* column
@@ -2588,6 +2600,8 @@ BEGIN TRY
       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
   END
+
+  EXEC SchemaSmith.RecordIndexOwnerSpelling @ProductName = @ProductName, @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @WhatIf = @WhatIf
 
   RAISERROR('Identify unknown and modified indexes to drop', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#IndexesToDrop') IS NOT NULL DROP TABLE #IndexesToDrop

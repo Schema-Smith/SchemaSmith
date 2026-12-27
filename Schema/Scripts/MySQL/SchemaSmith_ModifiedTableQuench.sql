@@ -1551,7 +1551,13 @@ BEGIN
                                     AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                     AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'INDEX' COLLATE utf8mb4_unicode_ci
                                     AND SchemaSmith_OwnedNameMatches(po.ObjectName, s.TABLE_NAME, s.INDEX_NAME) = 1)
+                    -- One recorded for another spelling of the product name is kept, whatever the settings say.
                     THEN p_DropIndexesRemovedFromProduct = 1 AND COALESCE(t.DropIndexesRemovedFromProduct, 1) = 1
+                     AND EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
+                                  WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+                                    AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                    AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'INDEX' COLLATE utf8mb4_unicode_ci
+                                    AND SchemaSmith_OwnedNameMatches(po.ObjectName, s.TABLE_NAME, s.INDEX_NAME) = 1)
                     ELSE p_DropUnknownIndexes = 1 END = 0;
         IF @v_kept_undeclared IS NOT NULL THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -3840,7 +3846,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
            AND po.ObjectType = 'TABLE';
 
         -- Leaving the package drops only what is recorded for exactly this product, so a record in another spelling of the
-        -- name (letter case, accents) is rewritten while the package still declares the table.
+        -- name (letter case, accents) is rewritten while the package still declares the table. An index's own record is
+        -- rewritten where the declared indexes are recorded: the other spelling may have indexes of its own on the table.
         IF EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4) AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)) THEN
             UPDATE SchemaSmith_ProductOwnership po
               JOIN _SchemaSmith_Tables t
@@ -3851,7 +3858,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
              WHERE CONVERT(po.ProductName USING utf8mb4) = CONVERT(p_ProductName USING utf8mb4)
                AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
-               AND po.ObjectType IN ('TABLE', 'INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT');
+               AND po.ObjectType IN ('TABLE', 'FOREIGN KEY', 'CHECK CONSTRAINT');
         END IF;
     END IF;
 
@@ -4909,7 +4916,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         LEFT JOIN _SchemaSmith_WouldDropStep8DefIdx di
             ON SchemaSmith_IdentifierKey(di.TableName) = SchemaSmith_IdentifierKey(ei.TableName)
             AND SchemaSmith_NameKeyCI(di.IndexName) = SchemaSmith_NameKeyCI(ei.IndexName)
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'INDEX' COLLATE utf8mb4_unicode_ci
           -- Per-table tightening (the env/product gate is removed for capture)
@@ -5030,7 +5037,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             LEFT JOIN _SchemaSmith_Indexes i
                 ON SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(i.TableName)) = SchemaSmith_IdentifierKey(ei.TableName)
                 AND CONVERT(SchemaSmith_StripBacktickWrapping(i.IndexName) USING utf8mb4) = CONVERT(ei.IndexName USING utf8mb4)
-            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'INDEX' COLLATE utf8mb4_unicode_ci
               -- Per-table tightening (the env/product gate is the enclosing IF)
@@ -5047,6 +5054,27 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
               )
               -- Verify index actually exists
               AND ei.IndexName IS NOT NULL;
+
+            -- The same product but for the spelling of its name: it may be another product's index, so it is kept and named.
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT('  Kept index ', ei.TableName, '.', ei.IndexName, ': it is recorded for product [', po.ProductName, '], not [', p_ProductName,
+                                           '], so leaving this package does not drop it. If it is this product''s, drop it by hand.')
+            FROM SchemaSmith_ProductOwnership po
+            INNER JOIN _SchemaSmith_Step8Idx ei
+                ON CHAR_LENGTH(po.ObjectName) = CHAR_LENGTH(ei.TableName) + 1 + CHAR_LENGTH(ei.IndexName)
+                AND SchemaSmith_OwnedNameMatches(po.ObjectName, ei.TableName, ei.IndexName) = 1
+            INNER JOIN _SchemaSmith_Tables t
+                ON SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(ei.TableName)
+            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+              AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+              AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'INDEX' COLLATE utf8mb4_unicode_ci
+              AND COALESCE(t.DropIndexesRemovedFromProduct, 1) = 1
+              AND UPPER(ei.IndexName COLLATE utf8mb4_unicode_ci) != _utf8mb4'PRIMARY' COLLATE utf8mb4_unicode_ci
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i WHERE i.TableKey = SchemaSmith_IdentifierKey(ei.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(ei.IndexName))
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_FullTextIndexes ft WHERE ft.TableKey = SchemaSmith_IdentifierKey(ei.TableName) AND ft.IndexKey = SchemaSmith_NameKeyCI(ei.IndexName))
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_IndexRenames r WHERE SchemaSmith_IdentifierKey(r.TableName) = SchemaSmith_IdentifierKey(ei.TableName)
+                                 AND SchemaSmith_NameKeyCI(r.OldIndexName) = SchemaSmith_NameKeyCI(ei.IndexName));
         END IF;
 
         -- AXIS 2 — out-of-band: an index present in the catalog on a current-quench table that is

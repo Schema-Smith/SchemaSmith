@@ -665,7 +665,7 @@ BEGIN
         LEFT JOIN _SchemaSmith_WouldDropDefIdx di
             ON SchemaSmith_IdentifierKey(di.TableName) = SchemaSmith_IdentifierKey(ei.TableName)
             AND SchemaSmith_NameKeyCI(di.IndexName) = SchemaSmith_NameKeyCI(ei.IndexName)
-        WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+        WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
           AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
           AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
           -- Per-table tightening (the env/product gate is removed for capture)
@@ -788,7 +788,7 @@ BEGIN
             LEFT JOIN _SchemaSmith_DefinedIndexes di
                 ON SchemaSmith_IdentifierKey(di.TableName) = SchemaSmith_IdentifierKey(ei.TableName)
                 AND SchemaSmith_NameKeyCI(di.IndexName) = SchemaSmith_NameKeyCI(ei.IndexName)
-            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
               AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
               -- Per-table tightening (the env/product gate is the enclosing IF)
@@ -805,6 +805,27 @@ BEGIN
               )
               -- Verify index actually exists (snapshot bridge)
               AND ei.IndexName IS NOT NULL;
+
+            -- The same product but for the spelling of its name: it may be another product's index, so it is kept and named.
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT('  Kept index ', ei.TableName, '.', ei.IndexName, ': it is recorded for product [', po.ProductName, '], not [', p_ProductName,
+                                           '], so leaving this package does not drop it. If it is this product''s, drop it by hand.')
+            FROM SchemaSmith_ProductOwnership po
+            INNER JOIN _SchemaSmith_IdxOnlyIdx ei
+                ON CHAR_LENGTH(po.ObjectName) = CHAR_LENGTH(ei.TableName) + 1 + CHAR_LENGTH(ei.IndexName)
+                AND SchemaSmith_OwnedNameMatches(po.ObjectName, ei.TableName, ei.IndexName) = 1
+            INNER JOIN _SchemaSmith_Tables t
+                ON SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)) = SchemaSmith_IdentifierKey(ei.TableName)
+            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+              AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+              AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
+              AND COALESCE(t.DropIndexesRemovedFromProduct, 1) = 1
+              AND UPPER(ei.IndexName COLLATE utf8mb4_unicode_ci) != 'PRIMARY' COLLATE utf8mb4_unicode_ci
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i WHERE i.TableKey = SchemaSmith_IdentifierKey(ei.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(ei.IndexName))
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_FullTextIndexes ft WHERE ft.TableKey = SchemaSmith_IdentifierKey(ei.TableName) AND ft.IndexKey = SchemaSmith_NameKeyCI(ei.IndexName))
+              AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_IndexRenames r WHERE SchemaSmith_IdentifierKey(r.TableName) = SchemaSmith_IdentifierKey(ei.TableName)
+                                 AND SchemaSmith_NameKeyCI(r.OldIndexName) = SchemaSmith_NameKeyCI(ei.IndexName));
         END IF;
 
         -- AXIS 2 — out-of-band: an index in the catalog on a current-quench table that is NOT in the
@@ -1098,7 +1119,10 @@ BEGIN
             SELECT 1 FROM _SchemaSmith_IdxExist s
             WHERE s.TableKey = i.TableKey
               AND s.IndexKey = i.IndexKey
-        );
+        )
+        -- One recorded for this product under another spelling of its name goes on under this one.
+        ON DUPLICATE KEY UPDATE ProductName = IF(SchemaSmith_ProductOwnership.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                                 p_ProductName, SchemaSmith_ProductOwnership.ProductName);
     END IF;
 
     -- =========================================================================

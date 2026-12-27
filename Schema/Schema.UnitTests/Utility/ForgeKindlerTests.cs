@@ -381,7 +381,7 @@ public class ForgeKindlerTests
         // +1 on SQL Server = ReplaceColumnsMadeComputed (an ordinary column made computed goes only when its expression is accepted).
         // +1 on SQL Server = RecordForeignKeysComingOff (the keys a column or index change takes off, put back when the deploy fails).
         // +2 on SQL Server = MirrorSuspendedHistory and ScriptPoliciesOverColumns (each used by two steps that replace columns).
-        Assert.That(sqlServer.Length, Is.EqualTo(102));
+        Assert.That(sqlServer.Length, Is.EqualTo(103));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns

@@ -13,7 +13,12 @@
     },
     {
       "release": "Unreleased",
-      "entry": "SQL Server: a table that leaves the package in the first deploy after the upgrade stays when the product's name is longer than 50 characters",
+      "entry": "SQL Server: a table or an index that leaves the package in the first deploy after the upgrade stays when the product's name is longer than 50 characters",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: a table rebuild that would lose an index the product no longer declares is refused when `DropIndexesRemovedFromProduct` is off",
       "packageFormat": false
     },
     {

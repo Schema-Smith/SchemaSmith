@@ -899,7 +899,10 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             SELECT 1 FROM _SchemaSmith_IdxExistFinal s
             WHERE s.TableKey = i.TableKey
               AND s.IndexKey = i.IndexKey
-        );
+        )
+        -- One recorded for this product under another spelling of its name goes on under this one.
+        ON DUPLICATE KEY UPDATE ProductName = IF(SchemaSmith_ProductOwnership.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                                                 p_ProductName, SchemaSmith_ProductOwnership.ProductName);
 
         -- Track check constraints
         INSERT IGNORE INTO SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)

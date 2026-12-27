@@ -281,7 +281,13 @@ BEGIN
   CREATE TABLE #RebuildRemovedIndexNames ([Name] NVARCHAR(500) COLLATE DATABASE_DEFAULT)
   IF OBJECT_ID('tempdb..#IndexesRemovedFromProduct') IS NOT NULL
     INSERT INTO #RebuildRemovedIndexNames SELECT SchemaSmith.fn_StripBracketWrapping([IndexName]) FROM #IndexesRemovedFromProduct WITH (NOLOCK)
-     WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @p_Schema AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @p_Table
+     WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @v_SchemaRaw AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @v_TableRaw
+  -- Recorded for another spelling of the product name: kept, whatever the settings say.
+  IF OBJECT_ID('tempdb..#RebuildOtherSpelling') IS NOT NULL DROP TABLE #RebuildOtherSpelling
+  CREATE TABLE #RebuildOtherSpelling ([Name] NVARCHAR(500) COLLATE DATABASE_DEFAULT)
+  IF OBJECT_ID('tempdb..#IndexesOfAnotherSpelling') IS NOT NULL
+    INSERT INTO #RebuildOtherSpelling SELECT [IndexName] FROM #IndexesOfAnotherSpelling WITH (NOLOCK)
+     WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @v_SchemaRaw AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @v_TableRaw
   DECLARE @v_DropRemovedIndexes BIT = @p_DropIndexesRemovedFromProduct
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL
      AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = @v_SchemaBr AND t.[Name] = @v_TableBr AND t.[DropIndexesRemovedFromProduct] = 0)
@@ -292,7 +298,8 @@ BEGIN
       FROM sys.indexes si
      WHERE si.[object_id] = @v_ObjectId AND si.index_id > 0 AND si.[name] IS NOT NULL AND si.is_hypothetical = 0
        AND NOT EXISTS (SELECT 1 FROM #RebuildDeclaredIndexNames d WHERE d.[Name] = si.[name] COLLATE DATABASE_DEFAULT)
-       AND CASE WHEN EXISTS (SELECT 1 FROM #RebuildRemovedIndexNames r WHERE r.[Name] = si.[name] COLLATE DATABASE_DEFAULT)
+       AND CASE WHEN EXISTS (SELECT 1 FROM #RebuildOtherSpelling o WHERE o.[Name] = si.[name] COLLATE DATABASE_DEFAULT) THEN 0
+                WHEN EXISTS (SELECT 1 FROM #RebuildRemovedIndexNames r WHERE r.[Name] = si.[name] COLLATE DATABASE_DEFAULT)
                 THEN @v_DropRemovedIndexes ELSE @p_DropUnknownIndexes END = 0
      ORDER BY si.[name]
        FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')

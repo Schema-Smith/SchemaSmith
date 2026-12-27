@@ -72,6 +72,22 @@ public class OwnershipRefusalTests : OwnershipRefusalSharedTests
         Assert.That(removed.Log.Count(l => l != null && l.Contains("Kept table") && l.Contains(table)), Is.EqualTo(declared ? 0 : 1));
     }
 
+    [TestCase(true)]
+    [TestCase(false)]
+    public void AnIndexRecordedUnderACutProductName_GoesOnWhenDeclaredAndStaysWhenNot(bool declared)
+    {
+        WriteTable(LongName, "", ExtraIndex);
+        Deploy();
+        Exec($"EXEC sp_updateextendedproperty N'ProductName', N'{LongName[..50]}', N'SCHEMA', N'dbo', N'TABLE', N'ownership_refusal_probe', N'INDEX', N'ix_extra'");
+
+        if (declared) Deploy();
+        WriteTable(LongName, "", "");
+        var removed = Deploy();
+
+        Assert.That(IndexCount("ix_extra"), Is.EqualTo(declared ? 0 : 1), string.Join(" | ", removed.Log));
+        Assert.That(removed.Log.Count(l => l != null && l.Contains("Kept index") && l.Contains("ix_extra")), Is.EqualTo(declared ? 0 : 1));
+    }
+
     // An indexed view is recorded the same way, and another product whose name differs only in case dropped it.
     [Test]
     public void AnIndexedViewRecordedForAnotherSpellingOfTheProduct_IsDroppedOnlyOnceThisOneHasDeclaredIt()

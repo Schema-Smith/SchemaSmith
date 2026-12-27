@@ -63,12 +63,12 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
         _productName = Owner;
     }
 
-    protected void WriteTable(string product, string columns, string indexes, string name = Table, string oldName = null)
+    protected void WriteTable(string product, string columns, string indexes, string name = Table, string oldName = null, string templateJson = "", string tableJson = "")
     {
         _productName = product;
-        WritePackage("");
+        WritePackageWith(templateJson, "");
         WriteFile("Tables", $"{name}.json", $$"""
-            { "Name": "{{Quote(name)}}",{{(oldName == null ? "" : $" \"OldName\": \"{Quote(oldName)}\",")}}
+            { "Name": "{{Quote(name)}}",{{(oldName == null ? "" : $" \"OldName\": \"{Quote(oldName)}\",")}}{{tableJson}}
               "Columns": [ { "Name": "{{Quote("id")}}", "DataType": "INT", "Nullable": false }{{columns}} ],
               "Indexes": [ { "Name": "{{Quote($"ix_{name}")}}", "IndexColumns": "{{Quote("id")}}" }{{indexes}} ] }
             """);
@@ -216,6 +216,88 @@ public abstract class OwnershipRefusalSharedTests : ObjectScriptDeployFixture
         foreach (var run in new[] { preview, deploy })
             Assert.That(run.Log.Count(l => l != null && l.Contains("Kept table") && l.Contains(Table) && l.Contains($"[{Owner}]")),
                 Is.EqualTo(ProductNamesIgnoreCase ? 1 : 0), "the log names the kept table and its recorded product: " + string.Join(" | ", run.Log));
+    }
+
+    protected string ExtraIndex => $$""", { "Name": "{{Quote("ix_extra")}}", "IndexColumns": "{{Quote("id")}}" }""";
+
+    // Two products that differ only in letter case may both declare a table, each with an index of its own.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AnIndexRecordedForAnotherSpellingOfTheProduct_IsDroppedOnlyOnceThisOneHasDeclaredIt(bool indexOnly)
+    {
+        if (!ProductNamesIgnoreCase) Assert.Pass("another case is another product here, which may not declare the table");
+        var template = indexOnly ? ", \"IndexOnlyTableQuenches\": true" : "";
+        var respelled = Owner.ToLowerInvariant();
+        WriteTable(Owner, "", ExtraIndex);
+        Deploy();
+
+        WriteTable(respelled, "", "", templateJson: template);
+        var preview = Deploy(whatIf: true);
+        var deploy = Deploy();
+        Assert.That(IndexCount("ix_extra"), Is.EqualTo(1), "the index is recorded for the other spelling: " + string.Join(" | ", deploy.Log));
+        foreach (var run in new[] { preview, deploy })
+            Assert.That(run.Log.Count(l => l != null && l.Contains("Kept index") && l.Contains("ix_extra") && l.Contains($"[{Owner}]")), Is.EqualTo(1),
+                "the log names the kept index and its recorded product: " + string.Join(" | ", run.Log));
+
+        WriteTable(respelled, "", ExtraIndex, templateJson: template);
+        var declared = Deploy();
+        Assert.That(declared.Log.Count(l => l != null && l.Contains("Kept index")), Is.Zero, "a declared index is not one left behind");
+        WriteTable(respelled, "", "", templateJson: template);
+        Deploy();
+        Assert.That(IndexCount("ix_extra"), Is.Zero, "declared under the new spelling, then removed");
+    }
+
+    // A rebuild carries only the indexes the package declares, so one that stays has to stop it.
+    [Test]
+    public void ARebuildThatWouldLoseAnIndexRecordedForAnotherSpellingOfTheProduct_IsRefused()
+    {
+        string Quantity(string type) => $$""", { "Name": "{{Quote("qty")}}", "DataType": "{{type}}", "Nullable": true }""";
+        if (!ProductNamesIgnoreCase) Assert.Pass("another case is another product here, which may not declare the table");
+        WriteTable(Owner, Quantity("INT"), ExtraIndex);
+        Deploy();
+
+        WriteTable(Owner.ToLowerInvariant(), Quantity("BIGINT"), "", tableJson: " \"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },");
+        var refused = Deploy(expectSuccess: false, dropUnknownIndexes: true);
+
+        Assert.That(refused.Log, Has.Some.Contains("Table rebuild refused").And.Contains("ix_extra"), string.Join(" | ", refused.Log));
+        Assert.That(IndexCount("ix_extra"), Is.EqualTo(1), "the index is still there");
+    }
+
+    // An index this product created and no longer declares is DropIndexesRemovedFromProduct's to drop, in a rebuild too.
+    [TestCase(true)]
+    [TestCase(false)]
+    public void ARebuildFollowsTheSettingForAnIndexTheProductNoLongerDeclares(bool dropsRemoved)
+    {
+        string Quantity(string type) => $$""", { "Name": "{{Quote("qty")}}", "DataType": "{{type}}", "Nullable": true }""";
+        WriteTable(Owner, Quantity("INT"), ExtraIndex);
+        Deploy();
+
+        WriteTable(Owner, Quantity("BIGINT"), "",
+            tableJson: $" \"RebuildPolicy\": {{ \"Mode\": \"ALWAYS\" }}, \"DropIndexesRemovedFromProduct\": {(dropsRemoved ? "true" : "false")},");
+        var run = Deploy(expectSuccess: dropsRemoved, dropUnknownIndexes: !dropsRemoved);
+
+        Assert.That(IndexCount("ix_extra"), Is.EqualTo(dropsRemoved ? 0 : 1), string.Join(" | ", run.Log));
+        Assert.That(run.Log.Count(l => l != null && l.Contains("Table rebuild refused") && l.Contains("ix_extra")), dropsRemoved ? Is.Zero : Is.Positive,
+            string.Join(" | ", run.Log));
+    }
+
+    // The renamed table kept the first product's record, and that product's next deploy dropped it as removed.
+    [Test]
+    public void ATableRenamedByAnotherSpellingOfTheProduct_IsThatOnesFromThenOn()
+    {
+        if (!ProductNamesIgnoreCase) Assert.Pass("another case is another product here, which may not declare the table");
+        WriteTable(Owner, "", "");
+        Deploy(dropRemovedTables: true);
+        Exec($"INSERT INTO {Quote(Table)} ({Quote("id")}) VALUES (7)");
+
+        WriteTable(Owner.ToLowerInvariant(), "", "", Renamed, Table);
+        Deploy(dropRemovedTables: true);
+        Assert.That(TableCount(Table), Is.Zero, "setup: the rename ran");
+
+        WriteTable(Owner, "", "");
+        var first = Deploy(dropRemovedTables: true);
+        Assert.That(TableCount(Renamed), Is.EqualTo(1), "the first product dropped the second one's table: " + string.Join(" | ", first.Log));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Quote(Renamed)}"), Is.EqualTo(1), "with its row");
     }
 
     [Test]

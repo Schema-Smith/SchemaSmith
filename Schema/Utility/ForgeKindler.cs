@@ -993,6 +993,8 @@ public static class ForgeKindler
                 new("SchemaSmith.ValidateDeclaredTableAttributes.sql"),
                 // Must precede ModifiedTableQuench, which CALLs it, for the same compile-cost reason.
                 new("SchemaSmith.CdcIndexGuard.sql"),
+                // Must precede the quench procedures that CALL it.
+                new("SchemaSmith.RecordIndexOwnerSpelling.sql"),
                 // Must precede ModifiedTableQuench, which CALLs it, also on a deploy whose tables are all new.
                 new("SchemaSmith.StampTableOwnership.sql"),
                 // Must precede ModifiedTableQuench, which CALLs it after the last refusal of its step.

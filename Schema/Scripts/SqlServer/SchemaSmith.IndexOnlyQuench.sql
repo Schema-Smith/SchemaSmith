@@ -927,7 +927,7 @@ BEGIN TRY
   -- Read before the renames for the CDC guard below, and again after them for everything else.
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value], CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT AS [Recorded]
     INTO #IndexProperties
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
@@ -959,6 +959,18 @@ BEGIN TRY
                         WHERE i.[Schema] = xp.[Schema]
                           AND i.TableName = xp.TableName
                           AND SchemaSmith.fn_StripBracketWrapping(i.IndexName) = xp.IndexName)
+
+  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, the owner is this
+  -- product; compared exactly it is not. It may be another product's index, so it is kept, and named below.
+  IF OBJECT_ID('tempdb..#IndexesOfAnotherSpelling') IS NOT NULL DROP TABLE #IndexesOfAnotherSpelling
+  SELECT ir.[Schema], ir.TableName, ir.IndexName, xp.[Recorded]
+    INTO #IndexesOfAnotherSpelling
+    FROM #IndexesRemovedFromProduct ir WITH (NOLOCK)
+    JOIN #IndexProperties xp WITH (NOLOCK) ON xp.[Schema] = ir.[Schema] AND xp.TableName = ir.TableName AND xp.IndexName = ir.IndexName
+    WHERE CAST(xp.[Recorded] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+  DELETE ir
+    FROM #IndexesRemovedFromProduct ir
+    JOIN #IndexesOfAnotherSpelling o ON o.[Schema] = ir.[Schema] AND o.TableName = ir.TableName AND o.IndexName = ir.IndexName
                       
   -- The guard reads the table ModifiedTableQuench fills with indexes dropped for column changes; an index-only
   -- deploy changes no column, so it is empty here.
@@ -1010,7 +1022,7 @@ BEGIN TRY
   RAISERROR('Collect index level extended properties', 10, 100) WITH NOWAIT
   DELETE FROM #IndexProperties
   INSERT INTO #IndexProperties
-  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value]
+  SELECT t.[Schema], t.[Name] AS TableName, objname COLLATE DATABASE_DEFAULT AS IndexName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CASE WHEN DATALENGTH(CONVERT(NVARCHAR(200), x.[value])) = 100 AND CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT = LEFT(@ProductName, 50) THEN @ProductName ELSE CONVERT(NVARCHAR(200), x.[value]) END COLLATE DATABASE_DEFAULT AS [value], CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT AS [Recorded]
     FROM #Tables t WITH (NOLOCK)
     CROSS APPLY fn_listextendedproperty(default, 'Schema', SchemaSmith.fn_StripBracketWrapping(t.[Schema]), 'Table', SchemaSmith.fn_StripBracketWrapping(t.[Name]), 'Index', default) x
   WHERE x.[Name] COLLATE DATABASE_DEFAULT = 'ProductName'
@@ -1041,8 +1053,22 @@ BEGIN TRY
                         WHERE i.[Schema] = xp.[Schema]
                           AND i.TableName = xp.TableName
                           AND SchemaSmith.fn_StripBracketWrapping(i.IndexName) = xp.IndexName)
+
+  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, the owner is this
+  -- product; compared exactly it is not. It may be another product's index, so it is kept, and named below.
+  DELETE FROM #IndexesOfAnotherSpelling
+  INSERT INTO #IndexesOfAnotherSpelling
+  SELECT ir.[Schema], ir.TableName, ir.IndexName, xp.[Recorded]
+    FROM #IndexesRemovedFromProduct ir WITH (NOLOCK)
+    JOIN #IndexProperties xp WITH (NOLOCK) ON xp.[Schema] = ir.[Schema] AND xp.TableName = ir.TableName AND xp.IndexName = ir.IndexName
+    WHERE CAST(xp.[Recorded] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
+  DELETE ir
+    FROM #IndexesRemovedFromProduct ir
+    JOIN #IndexesOfAnotherSpelling o ON o.[Schema] = ir.[Schema] AND o.TableName = ir.TableName AND o.IndexName = ir.IndexName
                       
   IF EXISTS (SELECT 1 FROM #IndexChanges WITH (NOLOCK)) EXEC SchemaSmith.RebuildOptionOnlyIndexChanges @WhatIf = @WhatIf
+
+  EXEC SchemaSmith.RecordIndexOwnerSpelling @ProductName = @ProductName, @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @WhatIf = @WhatIf
 
   RAISERROR('Identify unknown and modified indexes to drop', 10, 100) WITH NOWAIT
   DROP TABLE IF EXISTS #IndexesToDrop
