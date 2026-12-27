@@ -48,7 +48,6 @@ public class ProductQuench
     private readonly bool _updateTables;
     private readonly bool _deliverData;
     private readonly bool _trackRunOnceMigrations;
-    private readonly bool _pruneObsoleteMigrationTracking;
     private readonly bool _protectedMode;
     private readonly IReadOnlyList<string> _targetTemplates;
     private readonly IReadOnlyList<string> _targetDatabases;
@@ -198,7 +197,6 @@ public class ProductQuench
         _updateTables = _config[SettingsKeys.UpdateTables]?.ToLowerInvariant() != "false";
         _deliverData = _config[SettingsKeys.DeliverData]?.ToLowerInvariant() != "false";
         _trackRunOnceMigrations = _config[SettingsKeys.TrackRunOnceMigrations]?.ToLowerInvariant() != "false";
-        _pruneObsoleteMigrationTracking = _config[SettingsKeys.PruneObsoleteMigrationTracking]?.ToLowerInvariant() != "false";
         _protectedMode = ProtectedModeEnabled(_config);
         _targetTemplates = ReadFilterArray(SettingsKeys.Target.Templates);
         _targetDatabases = ReadFilterArray(SettingsKeys.Target.Databases);
@@ -1044,6 +1042,8 @@ public class ProductQuench
             // for Target.Templates runs against the loaded template list — typos surface here.
             if (!TryFilterTemplatesByTarget(templates, out var templatesInScope))
                 return;
+            foreach (var line in PackageSettings.Changes(_config, _product, templatesInScope))
+                _progressLog.Info(line);
             // Before the table scope: a collision a deploy would refuse is refused in a scoped preview too.
             if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
@@ -2541,39 +2541,21 @@ public class ProductQuench
             return;
         }
 
-        var dropRemovedTables = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropTablesRemovedFromProduct), _product.DropTablesRemovedFromProduct,
-            template.DropTablesRemovedFromProduct, defaultValue: true);
-        var dropRemovedColumns = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropColumnsRemovedFromProduct), _product.DropColumnsRemovedFromProduct,
-            template.DropColumnsRemovedFromProduct, defaultValue: true);
-        var dropRemovedForeignKeys = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropForeignKeysRemovedFromProduct), _product.DropForeignKeysRemovedFromProduct,
-            template.DropForeignKeysRemovedFromProduct, defaultValue: true);
-        var dropRemovedCheckConstraints = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropCheckConstraintsRemovedFromProduct), _product.DropCheckConstraintsRemovedFromProduct,
-            template.DropCheckConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedExcludeConstraints = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropExcludeConstraintsRemovedFromProduct), _product.DropExcludeConstraintsRemovedFromProduct,
-            template.DropExcludeConstraintsRemovedFromProduct, defaultValue: true);
-        var dropRemovedStatistics = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropStatisticsRemovedFromProduct), _product.DropStatisticsRemovedFromProduct,
-            template.DropStatisticsRemovedFromProduct, defaultValue: true);
-        var dropRemovedIndexes = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropIndexesRemovedFromProduct), _product.DropIndexesRemovedFromProduct,
-            template.DropIndexesRemovedFromProduct, defaultValue: true);
-        var dropRemovedViews = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropViewsRemovedFromProduct), _product.DropViewsRemovedFromProduct,
-            template.DropViewsRemovedFromProduct, defaultValue: true);
+        var dropRemovedTables = PackageSettings.Resolve(_config, SettingsKeys.DropTablesRemovedFromProduct, _product, template);
+        var dropRemovedColumns = PackageSettings.Resolve(_config, SettingsKeys.DropColumnsRemovedFromProduct, _product, template);
+        var dropRemovedForeignKeys = PackageSettings.Resolve(_config, SettingsKeys.DropForeignKeysRemovedFromProduct, _product, template);
+        var dropRemovedCheckConstraints = PackageSettings.Resolve(_config, SettingsKeys.DropCheckConstraintsRemovedFromProduct, _product, template);
+        var dropRemovedExcludeConstraints = PackageSettings.Resolve(_config, SettingsKeys.DropExcludeConstraintsRemovedFromProduct, _product, template);
+        var dropRemovedStatistics = PackageSettings.Resolve(_config, SettingsKeys.DropStatisticsRemovedFromProduct, _product, template);
+        var dropRemovedIndexes = PackageSettings.Resolve(_config, SettingsKeys.DropIndexesRemovedFromProduct, _product, template);
+        var dropRemovedViews = PackageSettings.Resolve(_config, SettingsKeys.DropViewsRemovedFromProduct, _product, template);
         // Environment tier only. The table tier lives on MariaDbTable and is resolved inside the proc,
         // because putting it on the shared Table type would publish a MariaDB-only setting into the
         // SQL Server, PostgreSQL and MySQL schemas -- the exact leak MariaDbTable exists to prevent.
         // Default FALSE, unlike every sibling above: a package that cannot declare its periods must not
         // have them dropped for not declaring them.
         var dropRemovedPeriods = ConfigBool(_config, SettingsKeys.DropPeriodsRemovedFromProduct) ?? false;
-        var dropUnknownIndexes = PolicyCascade.ResolveCascadedFlag(
-            ConfigBool(_config, SettingsKeys.DropUnknownIndexes), _product.DropUnknownIndexes,
-            template.DropUnknownIndexes, defaultValue: false);
+        var dropUnknownIndexes = PackageSettings.Resolve(_config, SettingsKeys.DropUnknownIndexes, _product, template);
         // No-drop protection tier (#270 Slice E): a protected environment never drops an object BY
         // ABSENCE. Force every Drop…RemovedFromProduct lever (and DropUnknownIndexes) false so the
         // by-absence passes are suppressed; the procs still record what they skipped for the manifest.
@@ -2613,7 +2595,7 @@ public class ProductQuench
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,
             // A patch carries only some of the product's migrations, so pruning by absence would erase the rest's history.
-            PruneObsoleteMigrationTracking = _pruneObsoleteMigrationTracking && _product.PruneObsoleteMigrationTracking != false,
+            PruneObsoleteMigrationTracking = PackageSettings.Resolve(_config, SettingsKeys.PruneObsoleteMigrationTracking, _product, template),
             ForceReKindle = _forceReKindle,
             Destructive = _destructive,
             Drops = new DropPolicy(dropRemovedTables, dropRemovedColumns, dropRemovedForeignKeys, dropRemovedCheckConstraints,
@@ -2637,9 +2619,7 @@ public class ProductQuench
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
-            DropSchemaBoundDependents = PolicyCascade.ResolveCascadedFlag(
-                ConfigBool(_config, SettingsKeys.DropSchemaBoundDependents), _product.DropSchemaBoundDependents,
-                template.DropSchemaBoundDependents, defaultValue: false),
+            DropSchemaBoundDependents = PackageSettings.Resolve(_config, SettingsKeys.DropSchemaBoundDependents, _product, template),
             // Environment-level only for now: an event is a template-scoped object, so there is no
             // per-table or per-object level for this to cascade from. Forced OFF under the no-drop
             // protection tier (PreventDrop) exactly like every other drop-by-absence pass -- the tier's

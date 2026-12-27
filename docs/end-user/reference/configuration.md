@@ -513,6 +513,16 @@ Configuration:
     Password: ***
 ```
 
+This list is written before the package is read, so it cannot show a value the package changes. Once the templates are loaded, SchemaQuench names each setting for which `Product.json` or a `Template.json` gives another value, with the value used and where it comes from:
+
+```
+Settings the package changes:
+  DropIndexesRemovedFromProduct: False, from Product.json (the settings have True)
+  DropUnknownIndexes: True for template 'Main', from its Template.json (not in the settings, default False)
+```
+
+It covers the drop settings, `PruneObsoleteMigrationTracking` and the [rebuild policy](#rebuildpolicy). A value a single table sets for itself is not listed.
+
 ### Log backup rotation
 
 When a tool finishes (whether successfully or after an error), it backs up its log files before the process exits:
