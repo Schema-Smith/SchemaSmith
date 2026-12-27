@@ -224,6 +224,39 @@ public class OrphanHandlerTests
             Arg.Is<string>(t => t.Contains("[dbo].[Gone]") && !t.Contains("[dbo].[S]")));
     }
 
+    // name~2 is the file of an object whose name differs only in case from another's. A file whose own object's name ends
+    // that way has no such neighbour, and its object keeps its name.
+    [TestCase("dbo.Orders.sql", "[dbo].[orders]")]
+    [TestCase("dbo.orders.sql", "[dbo].[orders~2]")]
+    [TestCase("dbo.Items.sql", "[dbo].[orders~2]")]
+    public void AnOrphanedNumberedFile_DropsTheObjectItWasWrittenFor(string neighbour, string dropped)
+    {
+        var viewsPath = Path.Join("C:", "pkg", "template", "Views");
+        var index = CreateIndexWithOrphans(viewsPath, [Path.Join(viewsPath, neighbour), Path.Join(viewsPath, "dbo.orders~2.sql")], [Path.Join(viewsPath, neighbour)]);
+
+        new OrphanHandler().ProcessOrphans(new Dictionary<string, ExtractionFileIndex> { ["Views"] = index }, Platform.SqlServer, OrphanHandlingMode.DetectWithCleanupScripts,
+            ["Views"], "C:\\logs", new Dictionary<string, ScriptObjectType> { ["Views"] = ScriptObjectType.Views });
+
+        _file.Received().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains($"DROP VIEW IF EXISTS {dropped};")));
+    }
+
+    [Test]
+    public void ANumberedFileWhoseObjectIsStillThere_IsKept()
+    {
+        var viewsPath = Path.Join("C:", "pkg", "template", "Views");
+        var numbered = Path.Join(viewsPath, "dbo.orders~2.sql");
+        var index = CreateIndexWithOrphans(viewsPath, [Path.Join(viewsPath, "dbo.Orders.sql"), numbered], [Path.Join(viewsPath, "dbo.Orders.sql")]);
+        var probe = Substitute.For<IOrphanAbsenceProbe>();
+        probe.Prove("Views", Arg.Any<string>()).Returns(AbsenceProof.Gone);
+        probe.Prove("Views", Path.Join(viewsPath, "dbo.orders.sql")).Returns(AbsenceProof.Present);
+
+        var kept = new OrphanHandler().ProcessOrphans(new Dictionary<string, ExtractionFileIndex> { ["Views"] = index }, Platform.SqlServer, OrphanHandlingMode.DetectDeleteAndCleanup,
+            ["Views"], "C:\\logs", new Dictionary<string, ScriptObjectType> { ["Views"] = ScriptObjectType.Views }, probe);
+
+        Assert.That(kept, Is.EqualTo(1), "its object is in the database, though this account cannot read it");
+        _file.DidNotReceive().Delete(numbered);
+    }
+
     [Test]
     public void ProcessOrphans_FolderNotInFullyExtracted_IsSkipped()
     {

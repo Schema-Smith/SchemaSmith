@@ -84,6 +84,18 @@ public class ExtractionFileIndex
 
     public static string Suffixed(string fileName, int n) => $"{Path.GetFileNameWithoutExtension(fileName)}~{n}{Path.GetExtension(fileName)}";
 
+    /// <summary>
+    /// The file named as its object is, for one numbered because another object's name differs from its own only in case. A
+    /// name that ends in ~2 itself has no such neighbour, and comes back as it is.
+    /// </summary>
+    public string NamedAsItsObject(string filePath)
+    {
+        var plain = WithoutNumber(filePath) + Path.GetExtension(filePath);
+        return plain != Path.GetFileName(filePath) && _fileIndex.TryGetValue(plain, out var neighbours) && neighbours.All(p => Path.GetFileName(p) != plain)
+            ? Path.Join(Path.GetDirectoryName(filePath), plain)
+            : filePath;
+    }
+
     public void MarkWritten(string filePath)
     {
         _writtenFiles.Add(filePath);

@@ -77,7 +77,7 @@ public class OrphanHandler
             {
                 foreach (var path in orphans.ToList())
                 {
-                    var proof = absenceProbe.Prove(folderName, path);
+                    var proof = Prove(absenceProbe, folderName, path, index);
                     if (proof.Proven) continue;
                     orphans.Remove(path);
                     keptUnproven++;
@@ -100,11 +100,19 @@ public class OrphanHandler
         if (mode == OrphanHandlingMode.Detect) return keptUnproven;
 
         ArchiveExistingCleanupScripts(logsDirectory);
-        GenerateCleanupScripts(allOrphans, platform, logsDirectory, folderObjectTypes);
+        GenerateCleanupScripts(allOrphans, folderIndexes, platform, logsDirectory, folderObjectTypes);
 
         if (mode == OrphanHandlingMode.DetectDeleteAndCleanup)
             DeleteOrphanFiles(allOrphans);
         return keptUnproven;
+    }
+
+    // A table's file declares its name; any other file is looked up by its own, and a numbered one also as its object is named.
+    private static AbsenceProof Prove(IOrphanAbsenceProbe probe, string folderName, string path, ExtractionFileIndex index)
+    {
+        var proof = probe.Prove(folderName, path);
+        var named = index.NamedAsItsObject(path);
+        return proof.Proven && named != path && folderName != "Tables" ? probe.Prove(folderName, named) : proof;
     }
 
     private void LogOrphans(Dictionary<string, List<string>> allOrphans)
@@ -142,6 +150,7 @@ public class OrphanHandler
 
     private void GenerateCleanupScripts(
         Dictionary<string, List<string>> allOrphans,
+        Dictionary<string, ExtractionFileIndex> folderIndexes,
         Platform platform,
         string logsDirectory,
         Dictionary<string, ScriptObjectType> folderObjectTypes)
@@ -152,7 +161,7 @@ public class OrphanHandler
         foreach (var (folderName, orphans) in allOrphans)
         {
             var objectType = folderObjectTypes.GetValueOrDefault(folderName, ScriptObjectType.None);
-            var fileNames = orphans.Select(Path.GetFileName).ToList();
+            var fileNames = orphans.Select(path => Path.GetFileName(folderIndexes[folderName].NamedAsItsObject(path))).ToList();
 
             var script = CleanupScriptGenerator.GenerateCleanupScript(fileNames, objectType, platform, folderName);
             if (script == null) continue;
