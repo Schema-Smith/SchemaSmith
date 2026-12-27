@@ -218,7 +218,8 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
     }
 
     public bool Equivalent(string declared, SettingReading current) =>
-        PostgreSqlLists.IsList(_name) ? PostgreSqlLists.Same(declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
+        PostgreSqlNames.IsName(_name) ? PostgreSqlNames.Same(declared, current.Configured)
+        : PostgreSqlLists.IsList(_name) ? PostgreSqlLists.Same(_name, declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
 
     // A settings entry with no Name is a finding, as on every other engine, not a crash.
     internal static string RequireName(string name) =>

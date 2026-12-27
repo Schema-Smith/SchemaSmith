@@ -33,6 +33,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL: a name in a database setting is compared as the server reads it",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server, Turkish collation: a `ScopedConfiguration` named in lower case is now applied",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
       "packageFormat": false
     },

@@ -19,7 +19,8 @@ public sealed class SqlServerScopedConfigurationDescriptor(int serverMajorVersio
     public SettingReading Read(IDbCommand cmd, string name, string database)
     {
         if (serverMajorVersion < 13) return SettingReading.Missing("database-scoped configuration needs SQL Server 2016");
-        var row = SettingSql.FirstRow(cmd, "SELECT CAST(value AS NVARCHAR(4000)) FROM sys.database_scoped_configurations WHERE UPPER(name) = UPPER(@name)", ("@name", name));
+        // Folded here: UPPER follows the database's collation, and a Turkish one makes another letter of an i.
+        var row = SettingSql.FirstRow(cmd, "SELECT CAST(value AS NVARCHAR(4000)) FROM sys.database_scoped_configurations WHERE UPPER(name) = @name", ("@name", name.ToUpperInvariant()));
         return row == null
             ? SettingReading.Missing($"'{name}' is not a database-scoped configuration on this server")
             : new SettingReading(true, row[0], row[0], false, null);
@@ -104,7 +105,8 @@ public sealed class PostgreSqlDatabaseParameterDescriptor : ISettingDescriptor
     public bool Equivalent(string declared, SettingReading current) => EquivalentFor(_name, declared, current);
 
     public bool EquivalentFor(string name, string declared, SettingReading current) =>
-        PostgreSqlLists.IsList(name) ? PostgreSqlLists.Same(declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
+        PostgreSqlNames.IsName(name) ? PostgreSqlNames.Same(declared, current.Configured)
+        : PostgreSqlLists.IsList(name) ? PostgreSqlLists.Same(name, declared, current.Configured) : SettingValueComparer.PostgreSql(declared, current.Configured, _unit);
 
     public void Apply(IDbCommand cmd, string name, string value, string database) =>
         SettingSql.Execute(cmd, $"ALTER DATABASE {SettingSql.DoubleQuote(database)} SET {SettingSql.DoubleQuote(PostgreSqlServerParameterDescriptor.RequireName(name).ToLowerInvariant())} = {PostgreSqlLists.Literal(name, value)}");
@@ -238,13 +240,37 @@ internal static class PostgreSqlLists
 
     internal static bool IsList(string name) => name != null && Lists.Contains(name);
 
-    private static IEnumerable<string> Elements(string value) =>
-        (value ?? "").Split(',').Select(e => e.Trim()).Where(e => e.Length > 0)
-            .Select(e => e.Length >= 2 && e[0] == '"' && e[^1] == '"' ? e[1..^1].Replace("\"\"", "\"") : e);
+    private static IEnumerable<string> Parts(string value) => (value ?? "").Split(',').Select(e => e.Trim()).Where(e => e.Length > 0);
+
+    private static bool IsQuoted(string part) => part.Length >= 2 && part[0] == '"' && part[^1] == '"';
+
+    private static string Bare(string part) => IsQuoted(part) ? part[1..^1].Replace("\"\"", "\"") : part;
+
+    private static IEnumerable<string> Elements(string value) => Parts(value).Select(Bare);
 
     internal static string Literal(string name, string value) =>
         IsList(name) ? string.Join(", ", Elements(value).Select(SettingSql.StandardLiteral)) : SettingSql.StandardLiteral(value);
 
-    internal static bool Same(string declared, string current) =>
-        Elements(declared).Select(e => e.ToLowerInvariant()).SequenceEqual(Elements(current).Select(e => e.ToLowerInvariant()));
+    internal static bool Same(string name, string declared, string current)
+    {
+        var wanted = Parts(declared).ToList();
+        var held = Elements(current).ToList();
+        return wanted.Count == held.Count && wanted.Zip(held).All(p => SameElement(p.First, p.Second));
+
+        // "Tenant" and tenant are two schemas or tablespaces. A name declared without quotes may be meant as PostgreSQL reads one.
+        bool SameElement(string part, string element) =>
+            !name.EndsWith("_libraries", StringComparison.OrdinalIgnoreCase)
+                ? string.Equals(Bare(part), element, StringComparison.Ordinal) || !IsQuoted(part) && string.Equals(part.ToLowerInvariant(), element, StringComparison.Ordinal)
+                : string.Equals(Bare(part), element, StringComparison.OrdinalIgnoreCase);
+    }
+}
+
+/// <summary>PostgreSQL parameters whose value is one object's name, which the server takes exactly as it is written.</summary>
+internal static class PostgreSqlNames
+{
+    private static readonly HashSet<string> Names = new(StringComparer.OrdinalIgnoreCase) { "default_tablespace", "default_table_access_method", "role", "session_authorization" };
+
+    internal static bool IsName(string parameter) => parameter != null && Names.Contains(parameter);
+
+    internal static bool Same(string declared, string current) => string.Equals((declared ?? "").Trim(), (current ?? "").Trim(), StringComparison.Ordinal);
 }

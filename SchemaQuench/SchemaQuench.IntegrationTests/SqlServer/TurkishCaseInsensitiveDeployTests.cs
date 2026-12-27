@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.IO;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
@@ -63,6 +64,20 @@ public class TurkishCaseInsensitiveDeployTests(IngestEncoding encoding) : Object
         command.CommandText = sql;
         command.CommandTimeout = 300;
         command.ExecuteNonQuery();
+    }
+
+    // The server's UPPER made LEGACY_CARDİNALİTY_ESTİMATİON of it, which is no configuration, so the setting was not applied.
+    [Test]
+    public void AScopedConfigurationNamedInLowerCase_IsSet()
+    {
+        WritePackage("");
+        File.WriteAllText(Path.Join(TemplateDir, "DatabaseSettings.json"),
+            """{ "Settings": [ { "Kind": "ScopedConfiguration", "Name": "legacy_cardinality_estimation", "Value": "ON", "Fix": true, "OnDrift": "Warn" } ] }""");
+
+        var run = Deploy();
+
+        Assert.That(Scalar("SELECT CAST(value AS INT) FROM sys.database_scoped_configurations WHERE name = N'LEGACY_CARDINALITY_ESTIMATION'"), Is.EqualTo(1),
+            string.Join(" | ", run.Log));
     }
 
     // Extraction before 2026.12 upper-cased a system type's name under the database collation, so a package extracted

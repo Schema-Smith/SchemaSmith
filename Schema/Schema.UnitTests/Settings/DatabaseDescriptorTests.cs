@@ -142,10 +142,26 @@ public class DatabaseDescriptorTests
     [TestCase("app, public", "app,public", true)]
     [TestCase("app,public", "\"app\", public", true)]
     [TestCase("app, public", "public, app", false)]
+    [TestCase("\"Tenant\"", "tenant", false)]
+    [TestCase("tenant", "\"Tenant\"", false)]
+    [TestCase("\"Tenant\", public", "\"Tenant\", public", true)]
+    // Written without quotes, a name may be meant as PostgreSQL would read it.
+    [TestCase("Public", "public", true)]
+    [TestCase("Tenant", "\"Tenant\"", true)]
     public void PostgreSqlParameter_AListComparesElementByElement(string declared, string current, bool equal)
     {
         var d = new PostgreSqlDatabaseParameterDescriptor();
         Assert.That(d.EquivalentFor("search_path", declared, new SettingReading(true, current, current, false, null)), Is.EqualTo(equal));
+    }
+
+    [TestCase("default_tablespace", "Fast", "fast", false)]
+    [TestCase("default_tablespace", "fast", "fast", true)]
+    [TestCase("role", "Reporting", "reporting", false)]
+    [TestCase("client_min_messages", "WARNING", "warning", true)]
+    public void PostgreSqlParameter_ThatNamesAnObject_IsComparedExactly(string name, string declared, string current, bool equal)
+    {
+        var d = new PostgreSqlDatabaseParameterDescriptor();
+        Assert.That(d.EquivalentFor(name, declared, new SettingReading(true, current, current, false, null)), Is.EqualTo(equal));
     }
 
     [TestCase("utf8_general_ci", "utf8mb3_general_ci", true)]
