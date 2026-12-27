@@ -45,8 +45,8 @@ public static class SchemaDiscoveryRules
         "db_datareader", "db_datawriter", "db_denydatareader", "db_denydatawriter"
     };
 
-    // PostgreSQL fixed names; pg_temp_* and pg_toast_temp_* are matched by prefix in IsReserved.
-    private static readonly HashSet<string> PostgreSqlReservedFixed = new(StringComparer.OrdinalIgnoreCase)
+    // PostgreSQL fixed names; pg_temp_* and pg_toast_temp_* are matched by prefix in IsReserved. Exact, as "Public" is not public there.
+    private static readonly HashSet<string> PostgreSqlReservedFixed = new(StringComparer.Ordinal)
     {
         "public", "pg_catalog", "pg_toast", "information_schema"
     };
@@ -65,8 +65,8 @@ public static class SchemaDiscoveryRules
     {
         Platform.SqlServer => SqlServerReserved.Contains(name),
         Platform.PostgreSQL => PostgreSqlReservedFixed.Contains(name)
-                               || name.StartsWith("pg_temp_", StringComparison.OrdinalIgnoreCase)
-                               || name.StartsWith("pg_toast_temp_", StringComparison.OrdinalIgnoreCase),
+                               || name.StartsWith("pg_temp_", StringComparison.Ordinal)
+                               || name.StartsWith("pg_toast_temp_", StringComparison.Ordinal),
         _ => false
     };
 

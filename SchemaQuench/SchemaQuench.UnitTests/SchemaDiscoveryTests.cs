@@ -175,18 +175,19 @@ public class SchemaDiscoveryTests
     [TestCase("Public")]
     [TestCase("PG_CATALOG")]
     [TestCase("INFORMATION_SCHEMA")]
-    public void Discover_PostgreSql_ReservedName_CaseInsensitive_Throws(string reserved)
+    [TestCase("PG_TEMP_5")]
+    [TestCase("PG_TOAST_TEMP_5")]
+    public void Discover_PostgreSql_ANameApartInCaseFromAReservedOne_IsATenant(string schema)
     {
         var template = PostgreSqlSchemaTemplate();
-        var cmd = MockCommandReturning(reserved);
+        var cmd = MockCommandReturning(schema);
 
-        Assert.Throws<InvalidOperationException>(() => SchemaDiscovery.Discover(cmd, template));
+        Assert.That(SchemaDiscovery.Discover(cmd, template), Is.EqualTo(new[] { schema }));
     }
 
     [TestCase("pg_temp_5")]
     [TestCase("pg_temp_1")]
     [TestCase("pg_temp_999")]
-    [TestCase("PG_TEMP_5")]
     public void Discover_PostgreSql_PgTempWildcard_Throws(string reserved)
     {
         var template = PostgreSqlSchemaTemplate();
@@ -197,7 +198,6 @@ public class SchemaDiscoveryTests
 
     [TestCase("pg_toast_temp_2")]
     [TestCase("pg_toast_temp_1")]
-    [TestCase("PG_TOAST_TEMP_5")]
     public void Discover_PostgreSql_PgToastTempWildcard_Throws(string reserved)
     {
         var template = PostgreSqlSchemaTemplate();

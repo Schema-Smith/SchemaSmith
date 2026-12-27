@@ -42,6 +42,13 @@ public class SchemaDiscoveryRulesTests
             "'dbo' is SQL Server's namespace, not PostgreSQL's");
     }
 
+    // PostgreSQL tells a quoted name's case apart, so none of these is the namespace it resembles.
+    [TestCase("Public")]
+    [TestCase("PG_CATALOG")]
+    [TestCase("PG_TEMP_1")]
+    public void APostgreSqlNameApartInCaseFromAReservedOne_IsNotReserved(string name) =>
+        Assert.That(SchemaDiscoveryRules.Validate([name], Platform.PostgreSQL), Is.Null);
+
     [Test]
     public void ValidNames_ReturnNoViolation() =>
         Assert.That(SchemaDiscoveryRules.Validate(new[] { "tenant_a", "Tenant B", "t-3", "t.4", "Ünïcødé" },

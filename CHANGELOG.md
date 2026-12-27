@@ -242,6 +242,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **A tenant schema listed twice in `Target:TemplateTargets` is deployed once — #1000.** Two deploys of it ran at the same time, and the run failed, exit code `2`.
 - **SchemaTongs, SQL Server: a procedure or view with a `]` in its name is written under its own name — #1004.** The script for a procedure `a]b` created `a]b]b`, and the log said it had been renamed with `sp_rename`. A name with a dot, such as `[b.c]`, got the same wrong warning.
 - **Schema templates: a table with a dot in its name loads — #1005.** SchemaTongs wrote `Order.Lines.json` for a table `Order.Lines`, and SchemaQuench and `--Validate` refused the file as schema-qualified, exit code `2`.
+- **PostgreSQL: a tenant schema such as `"Public"` is no longer refused as a reserved name — #1006.** PostgreSQL keeps `"Public"` and `public` apart, so only the reserved names as written are refused.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
