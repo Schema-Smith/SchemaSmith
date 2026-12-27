@@ -16,14 +16,25 @@ AS $$
 $$;
 
 -- A name as extraction writes it inside a comma-separated list (IndexColumns, a key's Columns, StatisticsColumns): bare,
--- unless it holds a double quote or a comma, which a list cannot carry bare, and then quoted with its quotes doubled.
+-- unless it holds a quote of either kind or a comma, which a list cannot carry bare, and then quoted with its quotes doubled.
 CREATE OR REPLACE FUNCTION "SchemaSmith"."ListName"(p_Name TEXT)
     RETURNS TEXT
     LANGUAGE sql
     IMMUTABLE
     STRICT
 AS $$
-  SELECT CASE WHEN p_Name LIKE '%"%' OR p_Name LIKE '%,%' THEN '"' || REPLACE(p_Name, '"', '""') || '"' ELSE p_Name END
+  SELECT CASE WHEN p_Name ~ '[",'']' THEN '"' || REPLACE(p_Name, '"', '""') || '"' ELSE p_Name END
+$$;
+
+-- The same for a list whose items carry options after the name (IndexColumns, StatisticsColumns, an exclusion's columns):
+-- a space ends the name there and a parenthesis makes it an expression, so a name holding either is quoted as well.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."KeyListName"(p_Name TEXT)
+    RETURNS TEXT
+    LANGUAGE sql
+    IMMUTABLE
+    STRICT
+AS $$
+  SELECT CASE WHEN p_Name ~ '[" ,()'']' THEN '"' || REPLACE(p_Name, '"', '""') || '"' ELSE p_Name END
 $$;
 
 -- #781: a column list with one column renamed, for a preview that reads the working set under the names the server still

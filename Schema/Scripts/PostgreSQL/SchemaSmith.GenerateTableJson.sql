@@ -137,7 +137,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                                idx.indisclustered AS "Clustered",
                                -- The key list as the engine writes it: a non-default operator class, a differing
                                -- COLLATE and the operator-class parameters stay in the key (IndexKeyForms).
-                               "SchemaSmith"."IndexKeyList"(idx.indexrelid) AS "IndexColumns",
+                               ARRAY_TO_STRING("SchemaSmith"."IndexKeyItems"(idx.indexrelid, TRUE), ',') AS "IndexColumns",
                                (SELECT STRING_AGG("SchemaSmith"."ListName"(a.attname), ',' ORDER BY idx)
                                   FROM pg_attribute a
                                   CROSS JOIN LATERAL UNNEST(idx.indkey) WITH ORDINALITY AS u(element, idx)
@@ -236,7 +236,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                                -- kind, so extracting it produced a package that could not be deployed.
                                COALESCE((SELECT STRING_AGG(CASE k WHEN 'd' THEN 'NDISTINCT' WHEN 'f' THEN 'DEPENDENCIES' WHEN 'm' THEN 'MCV' ELSE k::text END, ',' ORDER BY ord)
                                            FROM UNNEST(se.stxkind) WITH ORDINALITY AS u(k, ord) WHERE k <> 'e'), '') AS "Kind",
-                               COALESCE(ARRAY_TO_STRING(ARRAY_CAT(COALESCE((SELECT ARRAY_AGG("SchemaSmith"."ListName"(a.attname::text) ORDER BY t.ord)
+                               COALESCE(ARRAY_TO_STRING(ARRAY_CAT(COALESCE((SELECT ARRAY_AGG("SchemaSmith"."KeyListName"(a.attname::text) ORDER BY t.ord)
                                                                               FROM UNNEST(se.stxkeys) WITH ORDINALITY AS t(attnum, ord)
                                                                               JOIN pg_attribute a ON a.attrelid = se.stxrelid AND a.attnum = t.attnum
                                                                               WHERE a.attnum > 0),
@@ -254,7 +254,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                                -- paired with its exclusion operator by position.
                                (SELECT JSON_AGG(ROW_TO_JSON(cols))
                                   FROM (SELECT k.item AS "Column", COALESCE(nsp.nspname || '.' || o.oprname, o.oprname) AS "Operator"
-                                          FROM UNNEST("SchemaSmith"."IndexKeyItems"(idx.indexrelid)) WITH ORDINALITY AS k(item, idx)
+                                          FROM UNNEST("SchemaSmith"."IndexKeyItems"(idx.indexrelid, TRUE)) WITH ORDINALITY AS k(item, idx)
                                           LEFT JOIN LATERAL (SELECT (con.conexclop::oid[])[k.idx] AS opr_oid) co ON TRUE
                                           LEFT JOIN pg_operator o ON o.oid = co.opr_oid
                                           LEFT JOIN pg_namespace nsp ON nsp.oid = o.oprnamespace AND nsp.nspname != 'pg_catalog'

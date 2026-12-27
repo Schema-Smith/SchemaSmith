@@ -35,6 +35,57 @@ public class GenerateTableJsonTests
         _testConnectionString = ConnectionString.Build(Platform.PostgreSQL, config["PostgreSQL:Server"], _integrationDb, config["PostgreSQL:User"], config["PostgreSQL:Password"], config["PostgreSQL:Port"], connProps);
     }
 
+    // Written bare, "net price" read back as column net with an operator class price, so the extracted package could not be deployed.
+    [TestCase("net price")]
+    [TestCase("net,price")]
+    [TestCase("net\"price")]
+    [TestCase("net'price")]
+    [TestCase("net(price)")]
+    [TestCase("\"net\"")]
+    public void AColumnsName_ReadsBackFromEachListItIsWrittenIn(string column)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_testConnectionString);
+        conn.Open();
+        using var cmd = conn.CreateCommand();
+        var quoted = "\"" + column.Replace("\"", "\"\"") + "\"";
+        cmd.CommandText = $@"
+DROP TABLE IF EXISTS public.list_names;
+CREATE TABLE public.list_names (id INT PRIMARY KEY, {quoted} INT NOT NULL, other INT, EXCLUDE USING btree ({quoted} WITH =));
+CREATE INDEX ix_list ON public.list_names ({quoted} DESC, other) INCLUDE ({quoted}, id);
+CREATE STATISTICS st_list ON {quoted}, other FROM public.list_names;
+CREATE MATERIALIZED VIEW public.list_names_mv AS SELECT * FROM public.list_names;
+CREATE INDEX ix_list_mv ON public.list_names_mv ({quoted}, other) INCLUDE ({quoted}, id);";
+        cmd.ExecuteNonQuery();
+        try
+        {
+            string Scalar(string sql) { cmd.CommandText = sql; return cmd.ExecuteScalar()?.ToString(); }
+            string ReadBack(string list, string function = "QuoteIndexColumnList") => Scalar($"SELECT \"SchemaSmith\".\"{function}\"('{list.Replace("'", "''")}')");
+            cmd.CommandText = ResourceLoader.Load("SchemaSmith.GenerateMaterializedViewJson.sql", Platform.PostgreSQL);
+            cmd.ExecuteNonQuery();
+            var table = GenerateTable(cmd, "public", "list_names");
+            var index = (PostgreSqlIndex)table.Indexes.Single(i => i.Name == "ix_list");
+            var view = Newtonsoft.Json.Linq.JToken.Parse(Scalar("SELECT \"SchemaSmith\".\"GenerateMaterializedViewJson\"('public', 'list_names_mv')"));
+            var viewIndex = view.SelectToken("$..Indexes[0]");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(ReadBack(index.IndexColumns), Is.EqualTo($"{quoted} DESC,\"other\""));
+                Assert.That(ReadBack(index.IncludeColumns, "QuoteColumnList"), Is.EqualTo($"{quoted},\"id\""));
+                Assert.That(ReadBack(table.Statistics.Single().StatisticsColumns), Is.EqualTo($"{quoted},\"other\""));
+                Assert.That(ReadBack(table.Statistics.Single().StatisticsColumns, "NormalizeStatisticsColumnList"),
+                    Is.EqualTo(Scalar("SELECT \"SchemaSmith\".\"StatisticsLiveColumns\"(oid) FROM pg_statistic_ext WHERE stxname = 'st_list'")), "a second deploy finds it unchanged");
+                Assert.That(ReadBack(table.ExcludeConstraints.Single().ExcludeColumns.Single().Column), Is.EqualTo(quoted));
+                Assert.That(ReadBack((string)viewIndex["IndexColumns"]), Is.EqualTo($"{quoted},\"other\""));
+                Assert.That(ReadBack((string)viewIndex["IncludeColumns"], "QuoteColumnList"), Is.EqualTo($"{quoted},\"id\""));
+            });
+        }
+        finally
+        {
+            cmd.CommandText = "DROP TABLE IF EXISTS public.list_names CASCADE";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void ShouldGenerateCorrectJsonForForeignKeys()
     {

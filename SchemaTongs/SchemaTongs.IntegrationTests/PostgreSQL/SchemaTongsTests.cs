@@ -360,6 +360,42 @@ ALTER TABLE ""Test"".""TestTable"" DROP CONSTRAINT IF EXISTS ""chk_column2_not_b
         }
     }
 
+    // The read of a table's own checks put the name between quotes without doubling the one inside it, and the extraction failed.
+    [Test]
+    public void ATableWithAQuoteInItsName_IsExtracted_WithItsCheck()
+    {
+        var file = Substitute.For<IFile>();
+        lock (FactoryContainer.SharedLockObject)
+        {
+            ExecuteOnIntegrationDb(@"CREATE TABLE ""Test"".""Quo""""ted"" (id INT PRIMARY KEY, a INT CONSTRAINT ""CK_Quo""""ted_a"" CHECK (a > 0))");
+            try
+            {
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+                FactoryContainer.Register(Substitute.For<IEnvironment>());
+                FactoryContainer.Register(file);
+                FactoryContainer.Register(Substitute.For<IDirectory>());
+                var config = SetupConfig();
+                config["ShouldCast:Tables"] = "true";
+                string tableJson = null;
+                file.When(f => f.WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s != null && s.Contains("Quo\\\"ted")))).Do(ci => tableJson = ci.ArgAt<string>(1));
+
+                new SchemaTongs(Platform.PostgreSQL).CastTemplate();
+
+                Assert.That(tableJson, Is.Not.Null, "the table was not written");
+                var table = PlatformDeserializer.DeserializeTable(tableJson, Platform.PostgreSQL);
+                Assert.That(table.CheckConstraints.Single().Expression, Does.Contain("a > 0"));
+                config["ShouldCast:Tables"] = "false";
+            }
+            finally
+            {
+                ExecuteOnIntegrationDb(@"DROP TABLE ""Test"".""Quo""""ted""");
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
     private void ExecuteOnIntegrationDb(string sql)
     {
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);

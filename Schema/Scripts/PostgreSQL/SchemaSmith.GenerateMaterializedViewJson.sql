@@ -23,7 +23,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(mv))
                                idx.indisunique AS "Unique",
                                idx.indisclustered AS "Clustered",
                                -- The key list as the engine writes it (IndexKeyForms), as GenerateTableJson.
-                               "SchemaSmith"."IndexKeyList"(idx.indexrelid) AS "IndexColumns",
+                               ARRAY_TO_STRING("SchemaSmith"."IndexKeyItems"(idx.indexrelid, TRUE), ',') AS "IndexColumns",
                                -- Storage parameters and placement, as GenerateTableJson: fillfactor is FillFactor's,
                                -- an index with no other option yields NULL here, and reltablespace 0 is the database
                                -- default, which is not a declared placement.
@@ -31,7 +31,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(mv))
                                   FROM UNNEST(i.reloptions) AS o(opt)
                                  WHERE opt NOT LIKE 'fillfactor=%') AS "StorageParameters",
                                (SELECT its.spcname FROM pg_tablespace its WHERE its.oid = i.reltablespace AND i.reltablespace <> 0) AS "Tablespace",
-                               (SELECT STRING_AGG(a.attname, ',' ORDER BY idx)
+                               (SELECT STRING_AGG("SchemaSmith"."ListName"(a.attname), ',' ORDER BY idx)
                                   FROM pg_attribute a
                                   CROSS JOIN LATERAL UNNEST(idx.indkey) WITH ORDINALITY AS u(element, idx)
                                   WHERE a.attrelid = idx.indrelid

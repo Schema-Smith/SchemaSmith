@@ -3363,7 +3363,7 @@ SELECT con.conname AS ""Name"",
        a.attname AS ""ColumnName""
   FROM pg_catalog.pg_constraint con
   JOIN pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
- WHERE con.conrelid = '""{EscapeSql(schema)}"".""{EscapeSql(table)}""'::regclass
+ WHERE con.conrelid = '""{EscapeSql(schema.Replace("\"", "\"\""))}"".""{EscapeSql(table.Replace("\"", "\"\""))}""'::regclass
    AND con.contype = 'c'
    AND array_length(con.conkey, 1) = 1
  ORDER BY con.conname";

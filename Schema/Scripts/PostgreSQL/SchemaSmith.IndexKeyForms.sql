@@ -168,10 +168,18 @@ BEGIN
   RETURN "SchemaSmith"."IndexKeyCanonical"(item, FALSE);
 END $$;
 
+-- One live key item as extraction writes it: the canonical form, with a name the list could not carry bare quoted.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."IndexKeyExtracted"(p_item TEXT) RETURNS TEXT
+    LANGUAGE sql IMMUTABLE
+AS $$
+  SELECT "SchemaSmith"."IndexKeyCanonical"(p_item, p.expr LIKE '"%"' AND "SchemaSmith"."KeyListName"("SchemaSmith"."BareName"(p.expr)) LIKE '"%')
+    FROM (SELECT ("SchemaSmith"."IndexKeyParts"(p_item))[1] AS expr) p
+$$;
+
 -- The live side: a live index's key items in canonical form, read from the engine's own rendering
 -- (pg_get_indexdef writes a non-default operator class, a differing COLLATE and the parameters, and nothing else),
 -- one array element per key, in key order.
-CREATE OR REPLACE FUNCTION "SchemaSmith"."IndexKeyItems"(p_indexrelid OID) RETURNS TEXT[]
+CREATE OR REPLACE FUNCTION "SchemaSmith"."IndexKeyItems"(p_indexrelid OID, p_extracted BOOLEAN) RETURNS TEXT[]
     LANGUAGE plpgsql STABLE
 AS $$
 DECLARE
@@ -213,10 +221,16 @@ BEGIN
   END LOOP;
   keys := SUBSTR(def, start_at, i - start_at);
   -- Only the key columns: an INCLUDE list is rendered separately by the engine, so the group holds keys alone.
-  RETURN (SELECT COALESCE(ARRAY_AGG("SchemaSmith"."IndexKeyCanonical"(item, FALSE) ORDER BY ord), ARRAY[]::TEXT[])
+  RETURN (SELECT COALESCE(ARRAY_AGG(CASE WHEN p_extracted THEN "SchemaSmith"."IndexKeyExtracted"(item) ELSE "SchemaSmith"."IndexKeyCanonical"(item, FALSE) END ORDER BY ord), ARRAY[]::TEXT[])
             FROM UNNEST("SchemaSmith"."SplitTopLevelList"(keys)) WITH ORDINALITY AS u(item, ord)
            WHERE ord <= nkeys);
 END $$;
+
+CREATE OR REPLACE FUNCTION "SchemaSmith"."IndexKeyItems"(p_indexrelid OID) RETURNS TEXT[]
+    LANGUAGE sql STABLE
+AS $$
+  SELECT "SchemaSmith"."IndexKeyItems"(p_indexrelid, FALSE)
+$$;
 
 CREATE OR REPLACE FUNCTION "SchemaSmith"."IndexKeyList"(p_indexrelid OID) RETURNS TEXT
     LANGUAGE sql STABLE
