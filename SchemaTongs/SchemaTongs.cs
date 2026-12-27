@@ -2770,17 +2770,23 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
 
     // The object's name as its stored definition spells it. After sp_rename the catalog name changes but the stored
     // text does not, so the two disagree and a script written from the text would create the old name.
+    // A delimiter inside a quoted name is doubled.
+    private const string HeaderNamePart = @"(?:\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+""|[\w$#@]+)";
     private static readonly Regex CreateHeaderName = new(
-        @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<full>(\[[^\]]+\]|""[^""]+""|[\w$#@]+)(\s*\.\s*(\[[^\]]+\]|""[^""]+""|[\w$#@]+))?)",
+        @"(?<!\w)CREATE\s+(OR\s+ALTER\s+)?(PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<full>((?<schema>" + HeaderNamePart + @")\s*\.\s*)?(?<name>" + HeaderNamePart + "))",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     internal static string DefinedObjectName(string definition)
     {
         var match = CreateHeaderName.Match(SqlTextMask.Blank(definition));
         if (!match.Success) return null;
-        var full = definition.Substring(match.Groups["full"].Index, match.Groups["full"].Length);
-        var last = full.LastIndexOf('.');
-        return (last >= 0 ? full[(last + 1)..] : full).Trim().Trim('[', ']', '"');
+        return HeaderPart(definition, match.Groups["name"]);
+    }
+
+    private static string HeaderPart(string definition, Group part)
+    {
+        var text = definition.Substring(part.Index, part.Length);
+        return Identifier.Unwrap(text, text.StartsWith('"') ? Platform.PostgreSQL : Platform.SqlServer);
     }
 
     internal static string ReplaceDefinedName(string definition, string schemaName, string objectName)
@@ -2817,11 +2823,9 @@ SELECT sm.definition, sm.uses_ansi_nulls, sm.uses_quoted_identifier, tr.is_disab
         var header = CreateHeaderName.Match(SqlTextMask.Blank(definition));
         if (!header.Success) return definition;
         var full = header.Groups["full"];
-        var parts = Regex.Match(definition.Substring(full.Index, full.Length),
-            @"^(?<schema>\[[^\]]+\]|""[^""]+""|[\w$#@]+)\s*\.\s*(?<name>\[[^\]]+\]|""[^""]+""|[\w$#@]+)$");
-        if (!parts.Success
-            || !string.Equals(parts.Groups["schema"].Value.Trim('[', ']', '"'), schemaName, StringComparison.OrdinalIgnoreCase)
-            || !string.Equals(parts.Groups["name"].Value.Trim('[', ']', '"'), objectName, StringComparison.OrdinalIgnoreCase))
+        if (!header.Groups["schema"].Success
+            || !string.Equals(HeaderPart(definition, header.Groups["schema"]), schemaName, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(HeaderPart(definition, header.Groups["name"]), objectName, StringComparison.OrdinalIgnoreCase))
             return definition;
         return definition[..full.Index] + $"[{Identifier.EscapeDelimited(schemaName, Platform.SqlServer)}].[{Identifier.EscapeDelimited(objectName, Platform.SqlServer)}]" + definition[(full.Index + full.Length)..];
     }

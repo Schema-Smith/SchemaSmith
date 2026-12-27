@@ -240,6 +240,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **SchemaTongs, SQL Server: a procedure renamed in case only is written under its new name — #1001.** In a database that keeps case apart, the script still created the old name, and nothing said so. It now gets the new name and the same warning as any other rename.
 - **DataTongs, SQL Server: a text column is no longer read as a number because of a `FLOAT` or `REAL` column named the same but for case — #996.** `'007'` was written as `7.0000000000000000e+000`, exit code `0`, and `'n/a'` failed the run.
 - **A tenant schema listed twice in `Target:TemplateTargets` is deployed once — #1000.** Two deploys of it ran at the same time, and the run failed, exit code `2`.
+- **SchemaTongs, SQL Server: a procedure or view with a `]` in its name is written under its own name — #1004.** The script for a procedure `a]b` created `a]b]b`, and the log said it had been renamed with `sp_rename`. A name with a dot, such as `[b.c]`, got the same wrong warning.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

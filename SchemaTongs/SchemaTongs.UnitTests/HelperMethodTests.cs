@@ -186,6 +186,23 @@ public class HelperMethodTests
         });
     }
 
+    [TestCase("CREATE PROC [dbo].[a]]b] AS SELECT 1", "a]b")]
+    [TestCase("CREATE PROC [a]]b] AS SELECT 1", "a]b")]
+    [TestCase("CREATE PROC [dbo].[b.c] AS SELECT 1", "b.c")]
+    [TestCase("CREATE PROC \"dbo\".\"a\"\"b\" AS SELECT 1", "a\"b")]
+    [TestCase("CREATE PROC dbo.[[x] AS SELECT 1", "[x")]
+    public void AModuleNameHoldingADelimiterOrADot_IsReadWhole(string definition, string name) =>
+        Assert.That(SchemaTongs.DefinedObjectName(definition), Is.EqualTo(name));
+
+    [TestCase("CREATE PROC [dbo].[a]]b] AS SELECT 1", "a]b")]
+    [TestCase("CREATE PROC dbo.[old]]name] AS SELECT 1", "a]b")]
+    public void AModuleNameHoldingADelimiter_IsReplacedWhole(string definition, string name) =>
+        Assert.That(SchemaTongs.ReplaceDefinedName(definition, "dbo", name), Is.EqualTo("CREATE PROC [dbo].[a]]b] AS SELECT 1"));
+
+    [Test]
+    public void AModuleNameHoldingADelimiter_IsQualifiedWhole() =>
+        Assert.That(SchemaTongs.ConvertToCreateOrAlter("CREATE PROC dbo.[a]]b] AS SELECT 1", "dbo", "a]b"), Is.EqualTo("CREATE OR ALTER PROC [dbo].[a]]b] AS SELECT 1"));
+
     [Test]
     public void ReplaceDefinedName_WritesTheCurrentNameInPlaceOfTheStaleOne()
     {
