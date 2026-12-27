@@ -2242,6 +2242,9 @@ public sealed class CoherenceCheck : ISchemaCheck
             .Where(part => part != null && !IsExpressionKeyPart(part))
             .Select(NormalizeIdentifier)
             .ToHashSet(NameComparer(table));
-        return table.Columns.Where(c => keyNames.Contains(NormalizeIdentifier(c.Name ?? "")));
+        // Where two columns differ only in case, the key names the one spelled as it is.
+        return table.Columns.Where(c => keyNames.TryGetValue(NormalizeIdentifier(c.Name ?? ""), out var named)
+                                        && (NormalizeIdentifier(c.Name ?? "").Equals(named, StringComparison.Ordinal)
+                                            || !table.Columns.Any(other => NormalizeIdentifier(other.Name ?? "").Equals(named, StringComparison.Ordinal))));
     }
 }

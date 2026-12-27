@@ -488,8 +488,10 @@ BEGIN
                     CAST(ISNULL(idx.value('(Unique/text())[1]', 'VARCHAR(8)'), 'false') AS BIT),
                     CAST(ISNULL(idx.value('(Clustered/text())[1]', 'VARCHAR(8)'), 'false') AS BIT),
                     -- Each name bracketed as the live side's QUOTENAME writes it (the JSON tier's twin).
-                    STUFF((SELECT ',' + CASE WHEN RTRIM(LTRIM(l.[value])) LIKE '% DESC'
+                    STUFF((SELECT ',' + CASE WHEN UPPER(RTRIM(LTRIM(l.[value])) COLLATE Latin1_General_BIN2) LIKE '% DESC'
                                              THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM(LTRIM(l.[value])), 1, LEN(RTRIM(LTRIM(l.[value]))) - 5)) + ' DESC'
+                                             WHEN UPPER(RTRIM(LTRIM(l.[value])) COLLATE Latin1_General_BIN2) LIKE '% ASC'
+                                             THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM(LTRIM(l.[value])), 1, LEN(RTRIM(LTRIM(l.[value]))) - 4))
                                              ELSE SchemaSmith.fn_SafeBracketWrap(LTRIM(RTRIM(l.[value])))
                                              END
                              FROM SchemaSmith.fn_SplitList(idx.value('(IndexColumns/text())[1]', 'NVARCHAR(MAX)'), ',') l

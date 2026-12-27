@@ -485,8 +485,10 @@ BEGIN
                     CAST(ISNULL(JSON_VALUE(idx.value, '$.Clustered'), 'false') AS BIT),
                     -- Each name bracketed as the live side's QUOTENAME writes it, as the table path does: written unbracketed,
                     -- or with a space after a comma, the index was dropped and re-created on every deploy.
-                    (SELECT STRING_AGG(CAST(CASE WHEN RTRIM(LTRIM([value])) LIKE '% DESC'
+                    (SELECT STRING_AGG(CAST(CASE WHEN UPPER(RTRIM(LTRIM([value])) COLLATE Latin1_General_BIN2) LIKE '% DESC'
                                                  THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM(LTRIM([value])), 1, LEN(RTRIM(LTRIM([value]))) - 5)) + ' DESC'
+                                                 WHEN UPPER(RTRIM(LTRIM([value])) COLLATE Latin1_General_BIN2) LIKE '% ASC'
+                                                 THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM(LTRIM([value])), 1, LEN(RTRIM(LTRIM([value]))) - 4))
                                                  ELSE SchemaSmith.fn_SafeBracketWrap(LTRIM(RTRIM([value])))
                                                  END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal])
                        FROM SchemaSmith.fn_SplitList(JSON_VALUE(idx.value, '$.IndexColumns'), ',')

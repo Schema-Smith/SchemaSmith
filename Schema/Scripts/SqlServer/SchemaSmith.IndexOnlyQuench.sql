@@ -78,8 +78,10 @@ BEGIN TRY
          [UniqueConstraint] = ISNULL(i.[UniqueConstraint], 0), [Clustered] = ISNULL(i.[Clustered], 0), [ColumnStore] = ISNULL(i.[ColumnStore], 0), [FillFactor] = ISNULL(NULLIF(i.[FillFactor], 0), 100),
          i.[FilterExpression], [FileGroup] = SchemaSmith.fn_SafeBracketWrap(i.[FileGroup]),
          [PartitionScheme] = SchemaSmith.fn_SafeBracketWrap(i.[PartitionScheme]), [PartitionColumn] = SchemaSmith.fn_SafeBracketWrap(i.[PartitionColumn]), i.[BucketCount], [UpdateFillFactor] = CONVERT(BIT, CASE WHEN @UpdateFillFactor = 1 OR t.[UpdateFillFactor] = 1 OR i.[UpdateFillFactor] = 1 THEN 1 ELSE 0 END),
-         [IndexColumns] = (SELECT STRING_AGG(CAST(CASE WHEN RTRIM([value]) LIKE '% DESC'
+         [IndexColumns] = (SELECT STRING_AGG(CAST(CASE WHEN UPPER(RTRIM([value]) COLLATE Latin1_General_BIN2) LIKE '% DESC'
                                                        THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM([value]), 1, LEN(RTRIM([value])) - 5)) + ' DESC'
+                                                       WHEN UPPER(RTRIM([value]) COLLATE Latin1_General_BIN2) LIKE '% ASC'
+                                                       THEN SchemaSmith.fn_SafeBracketWrap(SUBSTRING(RTRIM([value]), 1, LEN(RTRIM([value])) - 4))
                                                        ELSE SchemaSmith.fn_SafeBracketWrap([value])
                                                        END AS NVARCHAR(MAX)), ',') WITHIN GROUP (ORDER BY [Ordinal]) 
                              FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') 

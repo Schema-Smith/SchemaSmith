@@ -327,14 +327,14 @@ BEGIN
           LEFT JOIN sys.hash_indexes hi ON hi.[object_id] = i.[object_id] AND hi.index_id = i.index_id
          WHERE o.is_memory_optimized = 1 AND i.index_id >= 1 AND i.[type] <> 0'
 
-    -- Deployed key-column set, sorted and lowercased. sys.index_columns / sys.columns exist on every
+    -- Deployed key-column set, sorted. sys.index_columns / sys.columns exist on every
     -- version, so this is a static all-version aggregation (FOR XML PATH, not STRING_AGG).
     UPDATE p
-      SET colset = STUFF((SELECT ',' + LOWER(c.[name])
+      SET colset = STUFF((SELECT ',' + c.[name] COLLATE DATABASE_DEFAULT
                             FROM sys.index_columns ic
                             JOIN sys.columns c ON c.[object_id] = ic.[object_id] AND c.column_id = ic.column_id
                             WHERE ic.[object_id] = p.obj_id AND ic.index_id = p.idx_id AND ic.is_included_column = 0
-                            ORDER BY LOWER(c.[name])
+                            ORDER BY c.[name] COLLATE DATABASE_DEFAULT
                             FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
       FROM #MODeplIx p
 
@@ -345,9 +345,9 @@ BEGIN
            is_unique = CONVERT(BIT, i.[Unique]),
            is_hash = CONVERT(BIT, CASE WHEN i.[BucketCount] IS NOT NULL THEN 1 ELSE 0 END),
            decl_buckets = CONVERT(BIGINT, ISNULL(i.[BucketCount], 0)),
-           colset = STUFF((SELECT ',' + LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END)))
+           colset = STUFF((SELECT ',' + SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END))
                              FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') sl
-                             ORDER BY LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END)))
+                             ORDER BY SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END))
                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
       INTO #MODeclIx
       FROM #Indexes i WITH (NOLOCK)

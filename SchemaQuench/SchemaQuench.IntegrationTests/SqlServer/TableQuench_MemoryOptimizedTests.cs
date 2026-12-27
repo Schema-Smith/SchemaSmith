@@ -569,6 +569,34 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         }
     }
 
+    // This database keeps case apart, so Val and val are two columns; the change was read as none and then failed inside the engine.
+    [Test]
+    public void AnIndexMovedToAColumnThatDiffersOnlyInCase_IsRefusedByName()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MOCaseIx_{uid}";
+        string On(string column) => OneIndexMemOptTable(table)
+            .Replace("""{ "Name": "[Val]", "DataType": "NVARCHAR(50)", "Nullable": true }""",
+                """{ "Name": "[Val]", "DataType": "INT", "Nullable": false }, { "Name": "[val]", "DataType": "INT", "Nullable": false }""")
+            .Replace("\"BucketCount\": 1024 }", $"\"BucketCount\": 1024 }}, {{ \"Name\": \"[IX_{table}]\", \"IndexColumns\": \"[{column}]\" }}");
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, On("Val"), productName: $"MOCaseIx_{uid}");
+            RunTableQuenchProc(cmd, On("Val"), productName: $"MOCaseIx_{uid}");
+            var refusal = Assert.Throws<SqlException>(() => RunTableQuenchProc(cmd, On("val"), productName: $"MOCaseIx_{uid}"));
+            Assert.That(refusal!.Message, Does.Contain(table).And.Contain("inline index"));
+            Assert.That(Indexes(cmd, table), Does.Contain("(Val)"));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // SQL Server alters an indexed column only once its indexes are gone, and takes neither DROP INDEX nor CREATE INDEX on a
     // memory-optimized table. The indexes failed the deploy; the unique constraint came off and could not be put back.
     [Test]

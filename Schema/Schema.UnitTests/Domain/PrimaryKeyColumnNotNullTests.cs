@@ -107,6 +107,19 @@ namespace Schema.UnitTests.Domain
             Assert.That(template.LoadNotices, Is.Empty);
         }
 
+        // A case-sensitive database holds Id and ID as two columns, and the key names one of them.
+        [TestCase("Id", "ID")]
+        [TestCase("ID", "Id")]
+        public void SqlServer_AColumnApartFromTheKeyColumnOnlyInCase_KeepsItsDeclaration(string key, string other)
+        {
+            var template = Load(Platform.SqlServer, $@"{{ ""Name"": ""Widget"",
+                ""Columns"": [ {{ ""Name"": ""Id"", ""DataType"": ""INT"", ""Nullable"": true }}, {{ ""Name"": ""ID"", ""DataType"": ""INT"", ""Nullable"": true }} ],
+                ""Indexes"": [ {{ ""Name"": ""PK_Widget"", ""PrimaryKey"": true, ""IndexColumns"": ""[{key}]"" }} ] }}");
+
+            Assert.That((bool?)DeployedColumn(template, other)["Nullable"], Is.True);
+            Assert.That(DeployedColumn(template, key)["Nullable"], Is.Null);
+        }
+
         [Test]
         public void AConditionalKey_LeavesTheColumnAsDeclared()
         {
