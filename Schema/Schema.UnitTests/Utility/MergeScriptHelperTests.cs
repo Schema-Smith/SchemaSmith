@@ -3060,6 +3060,9 @@ public class MergeScriptHelperTests
             Assert.That(rewritten, Is.EqualTo("INSERT INTO `t` (`id`) SELECT jt.`id` FROM " +
                                               MergeScriptHelper.BuildJsonRowSourceMySql(cols, 800, jsonTableMisreadsScalars: true) + ";"),
                 "the typed clause becomes the read-as-JSON form, over the clause's own columns only");
+            var respelled = target.Select(c => new MergeScriptHelper.MySqlColumnInfo { Name = c.Name.ToUpperInvariant(), DataType = c.DataType, ColumnType = c.ColumnType, CharMaxLength = c.CharMaxLength }).ToList();
+            Assert.That(MergeScriptHelper.RewriteTypedRowSourcesMySql(script, _ => respelled), Is.EqualTo(rewritten),
+                "a target that spells the columns in another case has the same columns, and the rows' keys keep the script's spelling");
             Assert.That(MergeScriptHelper.RewriteTypedRowSourcesMySql("SELECT 1", _ => throw new AssertionException("asked")), Is.EqualTo("SELECT 1"));
         });
     }
@@ -3148,6 +3151,15 @@ public class MergeScriptHelperTests
     {
         const string content = "<rows><row><c n=\"id\">a</c><c n=\"doc\">te&lt;xt</c></row><row><c n=\"doc\">\"x\"</c></row><row><c n=\"doc\">1</c></row></rows>";
         Assert.That(MergeScriptHelper.QuoteBareJsonStrings(content, true, new HashSet<string> { "doc" }), Is.EqualTo(content.Replace(">te&lt;xt<", ">\"te&lt;xt\"<")));
+    }
+
+    // Written raw, the carriage return is read back as a line feed, in every column of the file.
+    [Test]
+    public void QuoteBareJsonStrings_Xml_KeepsACarriageReturnInAnotherColumn()
+    {
+        const string content = "<rows><row><c n=\"doc\">text</c><c n=\"note\">a&#xD;&#xA;b</c></row></rows>";
+        var written = System.Xml.Linq.XDocument.Parse(MergeScriptHelper.QuoteBareJsonStrings(content, true, new HashSet<string> { "doc" }));
+        Assert.That(written.Descendants("c").Select(c => c.Value), Is.EqualTo(new[] { "\"text\"", "a\r\nb" }));
     }
 
     // MariaDB 10.4 crashed comparing one JSON_EXTRACT result with another, so there neither is compared as JSON.

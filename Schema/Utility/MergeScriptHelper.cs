@@ -2984,7 +2984,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var bare = document.Descendants("row").SelectMany(row => row.Elements("c"))
             .Where(c => columns.Contains((string)c.Attribute("n") ?? "") && !JsonText.IsJson(c.Value)).ToList();
         foreach (var c in bare) c.Value = Newtonsoft.Json.JsonConvert.ToString(c.Value);
-        return bare.Count == 0 ? content : document.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+        return bare.Count == 0 ? content : ContentKeys.Written(document);
     }
 
     private static string UnescapedKey(string key) =>
@@ -3225,7 +3225,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         {
             var table = Encoding.UTF8.GetString(Convert.FromBase64String(m.Groups[1].Value));
             var clause = m.Groups[2].Value;
-            var columns = columnsOf(table).Where(c => clause.Contains(MyQuote(c.Name) + " ", StringComparison.Ordinal)).ToList();
+            // MySQL finds a column in any case, so the target may spell it unlike the script. The script's spelling stays: the
+            // rows' keys are in it.
+            var columns = new List<MySqlColumnInfo>();
+            foreach (var column in columnsOf(table))
+            {
+                var at = clause.IndexOf(MyQuote(column.Name) + " ", StringComparison.OrdinalIgnoreCase);
+                if (at >= 0) columns.Add(column with { Name = clause.Substring(at, MyQuote(column.Name).Length)[1..^1].Replace("``", "`") });
+            }
             return jsonTableUnusable ? BuildJsonRowSourceMySql(columns, 1005) : BuildJsonRowSourceMySql(columns, 800, jsonTableMisreadsScalars: true);
         });
 
@@ -3437,7 +3444,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             .ToList();
     }
 
-    internal class MySqlColumnInfo
+    internal record MySqlColumnInfo
     {
         public string Name { get; init; } = "";
         public string DataType { get; init; } = "";

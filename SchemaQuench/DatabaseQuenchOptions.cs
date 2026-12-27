@@ -47,7 +47,7 @@ public sealed record DatabaseQuenchOptions
     /// <summary>A template with no table runs no table step, so it drops nothing; the run names what it leaves (#866).</summary>
     public bool WarnTablesKeptWithoutTableStep { get; init; }
     /// <summary>Every table name the package declares, in any template: the warning leaves these out.</summary>
-    public System.Collections.Generic.IReadOnlyCollection<string> PackageTableNames { get; init; } = [];
+    public System.Collections.Generic.IReadOnlyCollection<(string Schema, string Name)> PackageTables { get; init; } = [];
     /// <summary>The run's settings are a data fix's: KindleTheForge and UpdateTables both off (not a template that merely has no tables).</summary>
     public bool DataFix { get; init; }
     public bool DeliverData { get; init; } = true;

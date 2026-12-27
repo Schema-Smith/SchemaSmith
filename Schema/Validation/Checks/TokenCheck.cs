@@ -116,7 +116,7 @@ public sealed class TokenCheck : ISchemaCheck
 
             var isProductOrTemplate = JsonSchemaCheck.MapFileToType(ctx.PackagePath, jsonFile) is "products" or "templates";
 
-            if (isProductOrTemplate && root["ScriptTokens"] is JObject scriptTokens)
+            if (isProductOrTemplate && root[JsonText.Key(root, "ScriptTokens")] is JObject scriptTokens)
             {
                 foreach (var prop in scriptTokens.Properties())
                 {
@@ -337,7 +337,7 @@ public sealed class TokenCheck : ISchemaCheck
             case JObject obj:
                 foreach (var prop in obj.Properties())
                 {
-                    if (prop.Name == "Extensions" && prop.Value is JObject extObj)
+                    if (prop.Name.Equals("Extensions", StringComparison.OrdinalIgnoreCase) && prop.Value is JObject extObj)
                     {
                         foreach (var name in CollectNames(extObj, ""))
                             yield return name;

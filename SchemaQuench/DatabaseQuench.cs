@@ -258,7 +258,7 @@ public partial class DatabaseQuench
     private readonly bool _dropRemovedViews;
     private readonly bool _updateTables;
     private readonly bool _warnTablesKept;
-    private readonly IReadOnlyCollection<string> _packageTableNames;
+    private readonly IReadOnlyCollection<(string Schema, string Name)> _packageTables;
     private readonly bool _dataFix;
 
     /// <summary>
@@ -295,6 +295,10 @@ public partial class DatabaseQuench
     private bool _skipUnchangedObjects = true; // Target:SkipUnchangedObjects (default true)
     private readonly HashSet<string> _tablesChangedThisRun = new(StringComparer.OrdinalIgnoreCase);
     private readonly Lock _tablesChangedGate = new();
+    // Ordinary columns the package makes computed that still hold their values: the server refused the expression, which may
+    // call a function a later script creates, so the indexes step replaces them.
+    private List<(string Table, string Column, string Expression)> _columnsStillToReplace = [];
+    private readonly HashSet<SqlScript> _heldForAColumn = [];
     private bool _stampWriteFailureLogged;
     private string _unsupportedFeaturePolicy; // Target:UnsupportedFeaturePolicy (warn | fail, default warn); general all-engine policy, not just the MySQL data-delivery gate
 
@@ -477,7 +481,7 @@ public partial class DatabaseQuench
         _dropUnknownIndexes = options.Drops.UnknownIndexes;
         _updateTables = options.UpdateTables;
         _warnTablesKept = options.WarnTablesKeptWithoutTableStep;
-        _packageTableNames = options.PackageTableNames;
+        _packageTables = options.PackageTables;
         _deliverData = options.DeliverData;
         // A preview never reads, writes or deletes a checkpoint (A16).
         _checkpointing = _whatIfOnly ? NoCheckpointing.Instance : checkpointing ?? NoCheckpointing.Instance;
@@ -956,7 +960,9 @@ public partial class DatabaseQuench
                 // connections closed.
                 try
                 {
-                    if (AuditIsRead && !_helpersRefused) DrainChangeAudit(tableCommand ?? command);
+                    // A unit refused before its first step may be on a database without the helpers yet.
+                    if (AuditIsRead && !_helpersRefused && (lanes != null || ChangeAuditReader.IsInstalled(_product.Platform, tableCommand ?? command)))
+                        DrainChangeAudit(tableCommand ?? command);
                 }
                 finally
                 {
@@ -1270,13 +1276,13 @@ public partial class DatabaseQuench
         // that each quench COALESCEs to the platform default, the engine is handed the literal
         // "{{SchemaName}}" as a schema name. Domain types were missing here, which is exactly that,
         // and it went unnoticed because the five neighbours were right.
-        _iteration.TableSchema = (_template.TableSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.MaterializedViewSchema = (_template.MaterializedViewSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.IndexedViewSchema = (_template.IndexedViewSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.EventSchema = (_template.EventSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.DomainTypeSchema = (_template.DomainTypeSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.EnumTypeSchema = (_template.EnumTypeSchema ?? "").Replace("{{SchemaName}}", _schemaName);
-        _iteration.SequenceSchema = (_template.SequenceSchema ?? "").Replace("{{SchemaName}}", _schemaName);
+        _iteration.TableSchema = (_template.TableSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.MaterializedViewSchema = (_template.MaterializedViewSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.IndexedViewSchema = (_template.IndexedViewSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.EventSchema = (_template.EventSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.DomainTypeSchema = (_template.DomainTypeSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.EnumTypeSchema = (_template.EnumTypeSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
+        _iteration.SequenceSchema = (_template.SequenceSchema ?? "").Replace("{{SchemaName}}", _schemaName, StringComparison.OrdinalIgnoreCase);
     }
 
     // This iteration's own copy of each template script, made once and shared by every slot list the script is in.
@@ -3104,7 +3110,7 @@ SET NOCOUNT ON
     internal void WarnTablesKeptWithoutTableStep(IDbCommand command)
     {
         var kept = ProductTablesHere(command)
-            .Where(t => !_packageTableNames.Contains(t.Name))
+            .Where(t => !IsDeclaredByATemplate(t.Schema, t.Name))
             .Select(t => _product.Platform.GetBasePlatform() == Platform.SqlServer ? $"[{t.Schema}].[{t.Name}]" : $"{t.Schema}.{t.Name}")
             .ToList();
         if (kept.Count == 0) return;
@@ -3113,6 +3119,15 @@ SET NOCOUNT ON
                               + $"{string.Join(", ", kept)} {(kept.Count == 1 ? "stays" : "stay")}, although this product deployed "
                               + $"{(kept.Count == 1 ? "it" : "them")} and no template declares {(kept.Count == 1 ? "it" : "them")}. "
                               + "Drop by hand what is meant to go, or remove a table while the template still declares another.");
+    }
+
+    // A schema template's table lands in each tenant's schema, and MySQL's tables name none, so there the name alone decides.
+    private bool IsDeclaredByATemplate(string schema, string name)
+    {
+        var comparison = _product.Platform == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        return _packageTables.Any(p => string.Equals(p.Name, name, comparison)
+                                       && (string.IsNullOrEmpty(p.Schema) || p.Schema.Contains("{{") || _product.Platform.GetBasePlatform() == Platform.MySQL
+                                           || string.Equals(p.Schema, schema, comparison)));
     }
 
     private List<(string Schema, string Name)> ProductTablesHere(IDbCommand command)
@@ -3258,6 +3273,7 @@ ORDER BY po.ObjectName"
     internal void QuenchDatabaseObjectsWithCheckpoint(IDbCommand destCmd, List<SqlScript> templateObjects, bool showErrors, DatabaseScriptSlot slot)
     {
         var lastQuenchCount = 0;
+        var held = new HashSet<SqlScript>();
         while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
         {
             lastQuenchCount = templateObjects.Count(s => !s.HasBeenQuenched);
@@ -3267,6 +3283,14 @@ ORDER BY po.ObjectName"
                 {
                     SafeProgressLog($"    Skipping (previously quenched per checkpoint) {script.LogPath}");
                     script.HasBeenQuenched = true;
+                    continue;
+                }
+
+                // Created now it would hold on to the old column, or describe it. The final pass creates it over the new one.
+                if (!showErrors && slot == DatabaseScriptSlot.AfterTablesObject
+                    && (ColumnsStillToReplace.IsReadBy(script, _product.Platform, _columnsStillToReplace, out var column) || _heldForAColumn.Contains(script)))
+                {
+                    if (held.Add(script)) SafeProgressLog($"    Left for the final pass, because {column ?? "a column it reads"} is still to be replaced: {script.LogPath}");
                     continue;
                 }
 
@@ -3779,6 +3803,15 @@ ORDER BY po.ObjectName"
                .Append("CREATE TEMPORARY TABLE IF NOT EXISTS temp_preserved_module_permissions (\"ObjectType\" TEXT, \"Schema\" TEXT, \"Name\" TEXT, \"Script\" TEXT);");
             if (declared.Count > 0)
                 sql.Append(" INSERT INTO temp_declared_modules VALUES ").Append(string.Join(", ", declared.Select(d => $"({Literal(d.Schema)}, {Literal(d.Name)})"))).Append(';');
+            var attachments = _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts).SelectMany(s => PostgreSqlAttachment.In(s.Batches)).Distinct().ToList();
+            sql.Append(" DROP TABLE IF EXISTS temp_declared_attachments; CREATE TEMPORARY TABLE temp_declared_attachments (\"Kind\" TEXT, \"Schema\" TEXT, \"OnTable\" TEXT, \"Name\" TEXT);");
+            if (attachments.Count > 0)
+                sql.Append(" INSERT INTO temp_declared_attachments VALUES ").Append(string.Join(", ", attachments.Select(a => $"({Literal(a.Kind)}, {Literal(a.Schema)}, {Literal(a.Table)}, {Literal(a.Name)})"))).Append(';');
+            // The materialized views this template deployed and no longer declares, and whether the deploy drops them.
+            sql.Append(" DROP TABLE IF EXISTS temp_undeclared_matviews; CREATE TEMPORARY TABLE temp_undeclared_matviews AS ")
+               .Append(CultureInfo.InvariantCulture, $"SELECT po.\"Schema\", po.\"TableName\" AS \"Name\", {SqlFlag(_dropRemovedViews)} AS \"Drops\" FROM \"SchemaSmith\".\"ProductOwnership\" po ")
+               .Append(CultureInfo.InvariantCulture, $"JOIN pg_class c ON c.oid = to_regclass(quote_ident(po.\"Schema\") || '.' || quote_ident(po.\"TableName\")) AND c.relkind = 'm' WHERE po.\"IndexName\" IS NULL AND po.\"ProductName\" = {Literal(_product.Name)} AND po.template_name = {Literal(_template.Name)} ")
+               .Append(CultureInfo.InvariantCulture, $"AND ({Literal(_schemaName)} = '' OR po.\"Schema\" = {Literal(_schemaName)}) AND NOT EXISTS (SELECT 1 FROM temp_declared_modules m WHERE m.\"Schema\" = po.\"Schema\" AND m.\"Name\" = po.\"TableName\");");
         }
         tableCommand.CommandText = sql.ToString();
         tableCommand.ExecuteNonQuery();
@@ -3842,32 +3875,116 @@ ORDER BY po.ObjectName"
             if (dot <= 0) continue;
             foreach (var script in ScriptsCreating(row.ObjectName[..dot], row.ObjectName[(dot + 1)..]))
             {
+                RetractOutcome(script);
                 script.HasBeenQuenched = false;
                 script.Outcome = ScriptOutcome.Applied;
             }
         }
-        RequeueViewsOverChangedTables(rows);
+        RequeueScriptsOfDroppedAttachments(rows);
+        _columnsStillToReplace = ReadColumnsStillToReplace(tableCommand);
+        HoldModulesOverColumnsStillToReplace(tableCommand);
+        RequeueViewsOverChangedTables(tableCommand, rows);
+    }
+
+    // A trigger, rule or publication entry over a column the package removed cannot go back as it was, so the script that
+    // creates it runs again.
+    private void RequeueScriptsOfDroppedAttachments(IReadOnlyList<ChangeAuditRow> rows)
+    {
+        if (_product.Platform.GetBasePlatform() != Platform.PostgreSQL) return;
+        var back = rows.Where(r => r.Action == "created").Select(r => (r.ObjectType, r.ObjectName)).ToHashSet();
+        var gone = rows.Where(r => r.Action == "dropped" && r.ObjectType is "trigger" or "rule" or "publication" && !back.Contains((r.ObjectType, r.ObjectName)))
+            .Select(r => (r.ObjectType, r.ObjectName)).ToHashSet();
+        if (gone.Count == 0) return;
+        foreach (var script in _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts)
+                     .Where(s => PostgreSqlAttachment.In(s.Batches).Any(a => gone.Any(g => a.IsNamed(g.ObjectType, g.ObjectName)))))
+        {
+            RetractOutcome(script);
+            script.HasBeenQuenched = false;
+            script.Outcome = ScriptOutcome.Applied;
+        }
+    }
+
+    // A script that goes back to the queue is reported once, for the run that counts.
+    private void RetractOutcome(SqlScript script)
+    {
+        if (!script.HasBeenQuenched) return;
+        ChangeAudit?.Retract(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), script.Outcome == ScriptOutcome.Unchanged ? "unchanged" : "ran", AuditTarget);
+    }
+
+    // On PostgreSQL the indexes step drops what reads such a column, directly or through another view or routine, and then the
+    // column. The scripts that create those objects wait for the final pass, which creates them again.
+    private void HoldModulesOverColumnsStillToReplace(IDbCommand command)
+    {
+        if (_columnsStillToReplace.Count == 0 || _product.Platform.GetBasePlatform() != Platform.PostgreSQL) return;
+        var readers = new List<(string Schema, string Name)>();
+        command.CommandText = ColumnsStillToReplace.PostgreSqlReaders;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) readers.Add((reader.GetString(0), reader.GetString(1)));
+        foreach (var script in readers.SelectMany(r => ScriptsCreating(r.Schema, r.Name)))
+        {
+            RetractOutcome(script);
+            script.HasBeenQuenched = false;
+            script.Outcome = ScriptOutcome.Applied;
+            _heldForAColumn.Add(script);
+        }
+    }
+
+    private List<(string Table, string Column, string Expression)> ReadColumnsStillToReplace(IDbCommand command)
+    {
+        var columns = new List<(string, string, string)>();
+        // MySQL and MariaDB replace every such column in one statement, and their expressions call no stored function.
+        if (_product.Platform.GetBasePlatform() == Platform.MySQL) return columns;
+        command.CommandText = _product.Platform.GetBasePlatform() == Platform.SqlServer ? ColumnsStillToReplace.SqlServer : ColumnsStillToReplace.PostgreSql;
+        using var reader = command.ExecuteReader();
+        while (reader.Read()) columns.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        return columns;
     }
 
     // A view takes its table's columns when it is created (SELECT * is expanded then, or its metadata fixed), so after a
     // table change its text and its rendering can both match the stamp while it still describes the old table. A view
     // skipped as unchanged whose text names a table this run changed, or names such a view, goes back to the
-    // after-tables pass, and none is skipped from here on. They go to the end of their list with each after the views it
-    // reads, since a view re-created ahead of the one it reads would take that one's old shape.
-    private void RequeueViewsOverChangedTables(IReadOnlyList<ChangeAuditRow> rows)
+    // after-tables pass, and none is skipped from here on. So does one that ran before the change, which then took the old
+    // columns (or, on PostgreSQL, went with one that was dropped). They go to the end of their list with each after the views
+    // it reads, since a view re-created ahead of the one it reads would take that one's old shape.
+    private void RequeueViewsOverChangedTables(IDbCommand command, IReadOnlyList<ChangeAuditRow> rows)
     {
         var changed = rows.Where(r => r.ObjectType is "table" or "column" && r.Action is "created" or "modified" or "dropped" or "renamed" or "rebuilt")
-            .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null).ToList();
+            .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
+            .Concat(_columnsStillToReplace.Select(c => c.Table)).ToList();
         if (changed.Count == 0) return;
+        // Tables and columns only added were there before the first object pass ran.
+        var changedSinceViewsRan = rows.Where(r => r.ObjectType is "table" or "column" && r.Action is "modified" or "dropped" or "rebuilt")
+            .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
+            .Concat(_columnsStillToReplace.Select(c => c.Table)).ToHashSet(_tablesChangedThisRun.Comparer);
         lock (_tablesChangedGate)
         {
             _tablesChangedThisRun.UnionWith(changed);
-            var skippedViews = _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts)
-                .Where(s => s.Outcome == ScriptOutcome.Unchanged)
+            var views = _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts).Distinct()
+                .Where(s => s.HasBeenQuenched && s.Error == null)
                 .Select(s => (Script: s, Identity: ModuleScriptIdentity.Parse(s.Batches, _product.Platform)))
                 .Where(v => v.Identity is { Kind: ModuleKind.View }).ToList();
+            var skippedViews = views.Where(v => v.Script.Outcome == ScriptOutcome.Unchanged).ToList();
+            var ranViews = views.Where(v => v.Script.Outcome == ScriptOutcome.Applied).ToList();
             var requeued = new List<(SqlScript Script, ModuleScriptIdentity Identity)>();
             List<(SqlScript Script, ModuleScriptIdentity Identity)> found;
+            do
+            {
+                found = ranViews.Where(v => changedSinceViewsRan.Any(name => Mentions(string.Join("\n", v.Script.Batches), name))).ToList();
+                foreach (var view in found)
+                {
+                    ranViews.Remove(view);
+                    changedSinceViewsRan.Add(view.Identity.Name);
+                    if (!CanRunOverItself(view.Script) && ModuleDefinitionReader.Read(command, _product.Platform, view.Identity) != null)
+                    {
+                        lock (_lockObject) _progressLog.Warn($"{LogPrefix} {view.Script.LogPath} ran before a table it reads changed, and it cannot run twice, so its view may keep the old columns. Write it as {(_product.Platform.GetBasePlatform() == Platform.SqlServer ? "CREATE OR ALTER VIEW" : "CREATE OR REPLACE VIEW")}.");
+                        continue;
+                    }
+                    view.Script.HasBeenQuenched = false;
+                    ChangeAudit?.Retract(ObjectScriptClassifier.Classify(view.Script.LogPath), GetPackageScriptPath(view.Script.LogPath), "ran", AuditTarget);
+                    _tablesChangedThisRun.Add(view.Identity.Name);
+                    requeued.Add(view);
+                }
+            } while (found.Count > 0);
             do
             {
                 found = skippedViews.Where(v => v.Script.Outcome == ScriptOutcome.Unchanged && NamesAChangedTable(v.Script)).ToList();
@@ -3887,6 +4004,10 @@ ORDER BY po.ObjectName"
         }
     }
 
+    private static bool CanRunOverItself(SqlScript script) => script.Batches.Any(b => RunsOverItself.IsMatch(b));
+
+    private static readonly Regex RunsOverItself = new(@"\b(OR\s+(ALTER|REPLACE)|(DROP|ALTER)\s+VIEW)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     private static List<SqlScript> ReadersLast(List<(SqlScript Script, ModuleScriptIdentity Identity)> views)
     {
         var ordered = new List<SqlScript>();
@@ -3901,7 +4022,7 @@ ORDER BY po.ObjectName"
         return ordered;
     }
 
-    private static bool Mentions(string text, string name) =>
+    internal static bool Mentions(string text, string name) =>
         Regex.IsMatch(text, $@"(?<![\w$#@]){Regex.Escape(name)}(?![\w$#@])", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static readonly Regex AuditNamePart = new(@"\[([^\]]+)\]|""([^""]+)""|`([^`]+)`|([^.\s\[\]""`]+)", RegexOptions.Compiled);

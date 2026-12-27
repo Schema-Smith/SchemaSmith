@@ -44,6 +44,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         // NUnit runs every test of a fixture on one instance.
         _identification.Clear();
         _createdBy = null;
+        _otherCaseFolderFor = null;
         Db = $"shareddb_{Guid.NewGuid():N}"[..20];
         _root = Path.Join(Path.GetTempPath(), $"SharedDb_{Guid.NewGuid():N}");
         Exec(AdminDatabase, CreateDatabaseSql(Db));
@@ -82,6 +83,19 @@ public abstract class TemplatesSharingADatabaseSharedTests
             Assert.That(Rows("p_b"), Is.EqualTo(1), "a later deploy leaves the moved table alone");
             Assert.That(Rows("p_a"), Is.EqualTo(1), "a later deploy leaves the other template's table alone");
         });
+    }
+
+    // Linux keeps the two folders apart, and the table in the second one was dropped as no longer declared.
+    [Test]
+    public void ATableWhoseFolderIsSpelledInAnotherCase_KeepsItsRows()
+    {
+        Deploy("v1", ("Main", ["p_a", "p_b"]));
+        AddRow("p_b");
+        _otherCaseFolderFor = "p_b";
+
+        Deploy("v2", ("Main", ["p_a", "p_b"]));
+
+        Assert.That(Rows("p_b"), Is.EqualTo(1));
     }
 
     [Test]
@@ -136,7 +150,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Assert.That(WarningsNaming("declares no table"), Is.Empty);
     }
 
-    private System.Collections.Generic.List<string> WarningsNaming(string text) =>
+    protected System.Collections.Generic.List<string> WarningsNaming(string text) =>
         _progressLog.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Warn")
             .Select(c => c.GetArguments()[0]?.ToString() ?? "").Where(m => m.Contains(text, StringComparison.Ordinal)).ToList();
 
@@ -209,6 +223,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
 
     private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
     private (string Template, string Database)? _createdBy;
+    private string? _otherCaseFolderFor;
 
     protected void Deploy(string version, params (string Template, string[] Tables)[] layout) => Deploy(version, [], layout);
 
@@ -264,7 +279,12 @@ public abstract class TemplatesSharingADatabaseSharedTests
                 : IdentificationScript;
             File.WriteAllText(Path.Join(package, "Templates", template, "Template.json"),
                 $$"""{ "Name": "{{template}}", "DatabaseIdentificationScript": "{{identification}}", "ScriptFolders": [] }""");
-            foreach (var table in tables) File.WriteAllText(Path.Join(folder, TableFileName(table)), TableJson(table));
+            foreach (var table in tables)
+            {
+                var place = table == _otherCaseFolderFor ? Path.Join(package, "Templates", template, "tables") : folder;
+                Directory.CreateDirectory(place);
+                File.WriteAllText(Path.Join(place, TableFileName(table)), TableJson(table));
+            }
         }
         File.WriteAllText(Path.Join(package, "Product.json"),
             $$"""

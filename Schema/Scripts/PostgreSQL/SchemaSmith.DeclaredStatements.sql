@@ -74,3 +74,20 @@ AS $$
     FROM JSONB_TO_RECORD(p_column) AS tc("Name" TEXT, "DataType" TEXT, "Collation" TEXT, "Generated" TEXT, "GenerationExpression" TEXT,
         "Virtual" BOOLEAN, "Nullable" BOOLEAN)
 $$;
+
+-- A row in temp_policies as the CREATE POLICY it declares.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."DeclaredPolicyStatement"(p_policy JSONB) RETURNS TEXT
+    LANGUAGE sql STABLE
+AS $$
+  SELECT 'CREATE POLICY ' || QUOTE_IDENT(tp."Name") ||
+         ' ON ' || QUOTE_IDENT(tp."TableSchema") || '.' || QUOTE_IDENT(tp."TableName") ||
+         ' AS ' || tp."Permissive" ||
+         ' FOR ' || tp."Command" ||
+         ' TO ' || tp."Roles" ||
+         CASE WHEN NULLIF(TRIM(tp."UsingExpression"), '') IS NOT NULL
+              THEN ' USING (' || tp."UsingExpression" || ')' ELSE '' END ||
+         CASE WHEN NULLIF(TRIM(tp."WithCheckExpression"), '') IS NOT NULL
+              THEN ' WITH CHECK (' || tp."WithCheckExpression" || ')' ELSE '' END || ';'
+    FROM JSONB_TO_RECORD(p_policy) AS tp("TableSchema" TEXT, "TableName" TEXT, "Name" TEXT, "Permissive" TEXT, "Command" TEXT,
+        "Roles" TEXT, "UsingExpression" TEXT, "WithCheckExpression" TEXT)
+$$;

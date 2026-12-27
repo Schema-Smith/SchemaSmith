@@ -17,6 +17,8 @@ SchemaQuench - Summary.json
 SchemaQuench - Summary.md
 ```
 
+When another run is using the same log directory at that moment, this run's process id goes before the extension (`SchemaQuench - Summary.12345.json`), and the `Deployment summary written:` line prints the path. See [Two runs can share a log directory](configuration.md#log-files).
+
 They're archived with the rest of the logs when a run finishes, so a report travels with the progress log, the errors log, and the failure roll-up it describes — one bundle per run, nothing to collect separately.
 
 > **Note:** The report is strictly best-effort. Writing it is wrapped so that a failure to assemble or serialize the summary can never disrupt the run's real logging, exit code, or control flow — a broken report never breaks a deployment. If it can't be written, you get a one-line warning in the progress log and the run proceeds exactly as it would have.

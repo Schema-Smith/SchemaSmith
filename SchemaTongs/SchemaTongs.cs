@@ -198,7 +198,12 @@ public class SchemaTongs
                                       $"Extracting to '{templateFolder.FolderPath}' per template definition.");
                 }
             }
-            else if (!RepositoryHelper.FoldersWrittenOnUse.Contains(type))
+            else if (RepositoryHelper.FoldersWrittenOnUse.Contains(type))
+            {
+                // The template declares it with the first object written into it.
+                ResolvedFolders[type] = configFolder;
+            }
+            else
             {
                 if (defaultSlots.TryGetValue(type, out var slot))
                 {
@@ -395,9 +400,44 @@ public class SchemaTongs
         return !string.IsNullOrEmpty(configured) ? configured : named ?? config[SettingsKeys.Source.Schema];
     }
 
-    // ShouldCast:ObjectList: names separated by ',' or ';', compared without case; "a, b" names b, not " b".
+    // ShouldCast:ObjectList: names separated by ',' or ';', compared without case; "a, b" names b, not " b". A comma between
+    // a routine's argument types, public.f(integer, text), separates no names.
     internal static string[] ParseObjectList(string raw) =>
-        (raw?.ToLowerInvariant() ?? "").Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        Regex.Split(raw?.ToLowerInvariant() ?? "", @"[,;](?![^()]*\))", RegexOptions.CultureInvariant)
+            .Select(n => n.Trim()).Where(n => n.Length > 0).ToArray();
+
+    private List<string> FilesToWrite(string template)
+    {
+        List<string> files = ["Product.json", $"{template}/Template.json"];
+        if (_castServerSettings) files.Add(SettingsFile.ServerFileName);
+        if (_castDatabaseSettings) files.Add($"{template}/{SettingsFile.DatabaseFileName}");
+        return files;
+    }
+
+    // The folders a template declares are made whatever the run extracts, and so are the mapped ones it does not declare yet.
+    private List<string> FoldersToWrite(string template, FolderMappingConfig mapping)
+    {
+        var defaults = Template.GetDefaultTemplateFolders(_platform, _isSchemaTemplate).Where(f => !RepositoryHelper.FoldersWrittenOnUse.Contains(f.ObjectType)).ToList();
+        var templateFile = Path.Join(_productPath, template, "Template.json");
+        List<TemplateFolder> declared;
+        try
+        {
+            declared = FileWrapper.GetFromFactory().Exists(templateFile) ? ReadTemplate(templateFile).ScriptFolders : [];
+        }
+        catch (JsonException)
+        {
+            // Named by the check of the package's files, which follows.
+            declared = [];
+        }
+
+        List<string> folders = [".json-schemas", template, .. declared.Select(f => $"{template}/{f.FolderPath}"),
+            .. defaults.Where(f => declared.All(d => d.ObjectType != f.ObjectType)).Select(f => mapping.GetFolderName(f.ObjectType) ?? (declared.Count == 0 ? f.FolderPath : null))
+                .Where(f => f != null).Select(f => $"{template}/{f}")];
+        if (_includeTables) folders.Add($"{template}/Tables");
+        if (_includeIndexedViews) folders.Add($"{template}/Indexed Views");
+        if (_includeMaterializedViews) folders.Add($"{template}/Materialized Views");
+        return folders;
+    }
 
     public void CastTemplate()
     {
@@ -434,6 +474,13 @@ public class SchemaTongs
 
         // Another platform's package is refused for its platform, as before, rather than for the keys that platform declares.
         RepositoryHelper.RefuseOtherPlatform(_productPath, _platform);
+
+        var writtenTemplate = $"Templates/{(string.IsNullOrEmpty(config[SettingsKeys.TemplateKeys.Name]) ? targetDb : config[SettingsKeys.TemplateKeys.Name])}";
+        var spellings = PackageFiles.OtherSpellings(_productPath, FoldersToWrite(writtenTemplate, new FolderMappingConfig(config, _platform)), FilesToWrite(writtenTemplate));
+        if (spellings.Count > 0)
+            throw new RunFailedException("Stopped before writing anything: this file system keeps case apart, and the package holds names that differ only in case from the ones an extraction writes, "
+                + "so it would write a second copy of the same objects beside them. Correct each, then run again:"
+                + Environment.NewLine + string.Join(Environment.NewLine, spellings.Select(s => "  " + s)));
 
         // Before anything is written: a package file this run would write back, holding what the deploy would refuse, lost it
         // without a word. Every such file and key is named, and nothing is written.
@@ -1106,12 +1153,14 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
     }
 
     // An object found in the database and taken in hand this run: whatever then becomes of it (refused, failed, its file
-    // locked), its file is not an orphan. Named by both of the stems an extractor writes, with and without its schema.
+    // locked), its file is not an orphan. Named by the stems an extractor writes: with its schema, and without it where a file of that
+    // schema's can lack it, since on PostgreSQL orders.json is public.orders and never sales.orders.
     private void AttemptingObject(string baseFolderPath, string schema, string name)
     {
         var index = _folderIndexes.GetValueOrDefault(GetRelativeFolderName(baseFolderPath));
         if (index == null || string.IsNullOrEmpty(name)) return;
-        index.RetainAttempted(FileNameEncoder.Encode(name));
+        if (string.IsNullOrEmpty(schema) || _isSchemaTemplate || _platform.GetBasePlatform() == Platform.MySQL || string.Equals(schema, _platform.GetDefaultSchema(), _schemaNameComparison))
+            index.RetainAttempted(FileNameEncoder.Encode(name));
         if (!string.IsNullOrEmpty(schema)) index.RetainAttempted($"{FileNameEncoder.Encode(schema)}.{FileNameEncoder.Encode(name)}");
     }
 
@@ -1518,7 +1567,7 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
 SELECT s.name, s.schema_id
   FROM sys.schemas s
  WHERE s.schema_id > 4
-   AND s.name NOT LIKE 'db[_]%'
+   AND s.schema_id NOT BETWEEN 16384 AND 16393 -- the fixed database roles' own
    AND s.name NOT LIKE '%\%'
    AND s.name <> 'SchemaSmith'
    AND s.principal_id IS NOT NULL
@@ -1971,7 +2020,7 @@ SELECT SCHEMA_NAME(p.[schema_id]), p.[name], p.is_enabled, p.is_schema_bound, p.
                 "ELSE\r\nBEGIN\r\n" +
                 $"  DECLARE @policy NVARCHAR(600) = {TenantLiteral(ForTheTenant(qualified))}, @v_Live NVARCHAR(MAX)\r\n" +
                 $"  SET @v_Live = ({signatureSql})\r\n" +
-                $"  IF @v_Live IS NULL OR @v_Live <> {LongTenantLiteral(ForTheTenant(signature))}\r\n" +
+                $"  IF @v_Live IS NULL OR @v_Live COLLATE Latin1_General_BIN2 <> {LongTenantLiteral(ForTheTenant(signature))} COLLATE Latin1_General_BIN2\r\n" +
                 "  BEGIN\r\n" +
                 "  BEGIN TRY\r\n" +
                 "    BEGIN TRANSACTION\r\n" +
@@ -3299,7 +3348,7 @@ SELECT con.conname AS ""Name"",
    AND array_length(con.conkey, 1) = 1
  ORDER BY con.conname";
 
-                    var singleColumnChecks = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    var singleColumnChecks = new Dictionary<string, string>(StringComparer.Ordinal);
                     using (var ccReader = command.ExecuteReader())
                     {
                         while (ccReader.Read())
@@ -3590,13 +3639,14 @@ SELECT 'Collations' AS Folder,
     {
         command.CommandText = @"
 SELECT CASE p.prokind
-            WHEN 'f' THEN CASE WHEN prorettype = (SELECT oid FROM pg_type WHERE typname = 'trigger') THEN 'Trigger ' ELSE '' END || 'Functions'
+            WHEN 'f' THEN CASE WHEN prorettype = 'pg_catalog.trigger'::regtype THEN 'Trigger ' ELSE '' END || 'Functions'
             WHEN 'w' THEN 'Window Functions'
             END AS Folder,
        n.nspname || '.' || p.proname ||
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
        n.nspname || '.' || p.proname AS BaseName,
+       n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        PG_GET_FUNCTIONDEF(p.oid)" + PgCommentTail("'FUNCTION ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ')'", "OBJ_DESCRIPTION(p.oid, 'pg_proc')", terminate: true) + @" AS Code
   FROM pg_proc p
   JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -3622,6 +3672,7 @@ SELECT 'Aggregates' AS Folder,
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
        n.nspname || '.' || p.proname AS BaseName,
+       n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        'CREATE OR REPLACE AGGREGATE ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ') (' ||
        E'\n    SFUNC = ' || sf.qname ||
        E',\n    STYPE = ' || FORMAT_TYPE(a.aggtranstype, NULL) ||
@@ -3677,6 +3728,7 @@ SELECT 'Procedures' AS Folder,
        CASE WHEN COUNT(*) OVER (PARTITION BY p.pronamespace, p.proname) > 1
             THEN '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' ELSE '' END AS FullName,
        n.nspname || '.' || p.proname AS BaseName,
+       n.nspname || '.' || p.proname || '(' || COALESCE((SELECT STRING_AGG(FORMAT_TYPE(u.t, NULL), ', ' ORDER BY u.n) FROM UNNEST(p.proargtypes::oid[]) WITH ORDINALITY AS u(t, n)), '') || ')' AS ListedAs,
        PG_GET_FUNCTIONDEF(p.oid)" + PgCommentTail("'PROCEDURE ' || QUOTE_IDENT(n.nspname) || '.' || QUOTE_IDENT(p.proname) || '(' || PG_GET_FUNCTION_IDENTITY_ARGUMENTS(p.oid) || ')'", "OBJ_DESCRIPTION(p.oid, 'pg_proc')", terminate: true) + @" AS Code
   FROM pg_proc p
   JOIN pg_namespace n ON p.pronamespace = n.oid
@@ -4007,6 +4059,7 @@ SELECT 'Rules' AS Folder,
         command.CommandText = @"
 SELECT 'Triggers' AS Folder,
        ns.nspname || '.' || tbl.relname || '.' || t.tgname AS FullName,
+       t.tgname AS ListedAs,
        'DROP TRIGGER IF EXISTS ' || QUOTE_IDENT(t.tgname) || ' ON ' || QUOTE_IDENT(ns.nspname) || '.' || QUOTE_IDENT(tbl.relname) || E';\n' ||
        PG_GET_TRIGGERDEF(t.oid) || ';' ||
        CASE t.tgenabled
@@ -4121,6 +4174,17 @@ SELECT mv.schemaname, mv.matviewname
     private bool NotListedToCast(string name, string schema = null) =>
         _objectsToCast.Length > 0 && !_objectsToCast.Contains(name.ToLowerInvariant()) && (schema == null || !_objectsToCast.Contains($"{schema}.{name}".ToLowerInvariant()));
 
+    // Another name the query gives an object: a routine's signature, overloaded or not, or a trigger's name without its table's.
+    private bool IsListedAs(IDataRecord record)
+    {
+        static string Compact(string name) => name.Replace(" ", "", StringComparison.Ordinal);
+        var column = Enumerable.Range(0, record.FieldCount).FirstOrDefault(i => string.Equals(record.GetName(i), "ListedAs", StringComparison.OrdinalIgnoreCase), -1);
+        if (column < 0) return false;
+        var name = Compact(record.GetValue(column)?.ToString()?.ToLowerInvariant() ?? "");
+        return _objectsToCast.Any(o => string.Equals(Compact(o), name, StringComparison.Ordinal)
+                                       || name.EndsWith(')') && string.Equals(Compact(o), name[(name.IndexOf('.') + 1)..], StringComparison.Ordinal));
+    }
+
     private bool IsListedToCast(string fullName)
     {
         var open = fullName.IndexOf('(');
@@ -4143,10 +4207,12 @@ SELECT mv.schemaname, mv.matviewname
         {
             while (reader.Read())
             {
-                var castPath = Path.Combine(_templatePath, reader["Folder"].ToString());
+                // The query names the default folder; the scripts go to the one the template declares for that type.
+                var folderName = reader["Folder"].ToString();
+                var castPath = GetCastPath(ScriptFolderTypeInference.InferFromFolderName(folderName), folderName);
                 DirectoryWrapper.GetFromFactory().CreateDirectory(castPath);
                 var fullName = reader["FullName"].ToString();
-                if (_objectsToCast.Length > 0 && !IsListedToCast(fullName)) continue;
+                if (_objectsToCast.Length > 0 && !IsListedToCast(fullName) && !IsListedAs(reader)) continue;
 
                 // Schema-template mode: skip objects outside the source schema; emit unqualified filenames.
                 // Delimiter-aware split so a dotted delimited schema name ([my.schema]) is not mis-split (#272).
@@ -4157,7 +4223,6 @@ SELECT mv.schemaname, mv.matviewname
                     ? EncodeFileName(objectName, ".sql")
                     : EncodeFullName(fullName, ".sql");
                 var fileName = ResolveOutputPath(castPath, outputName);
-                var folderName = reader["Folder"].ToString();
                 RetireUnsuffixedRoutineFile(reader, castPath, fullName, fileName);
                 if (ShouldSkipKnownBadScript(fileName)) { IncrementStatForFolder(folderName); continue; }
                 var script = reader["Code"].ToString();
@@ -5156,9 +5221,9 @@ SELECT TABLE_SCHEMA, TABLE_NAME
   JOIN sys.objects so ON so.[object_id] = OBJECT_ID(QUOTENAME(t.TABLE_SCHEMA) + '.' + QUOTENAME(t.TABLE_NAME))
                      AND so.is_ms_shipped = 0
   WHERE TABLE_TYPE = 'BASE TABLE'
-    AND TABLE_NAME NOT LIKE 'MSPeer[_]%'
-    AND TABLE_NAME NOT LIKE 'MSPub[_]%'
-    AND TABLE_NAME NOT IN ('dtproperties', 'sysdiagrams')
+    -- What replication and the database diagrams create, by name: a user's own table may start or be named alike.
+    AND NOT (TABLE_SCHEMA = 'dbo' AND TABLE_NAME IN ('dtproperties', 'sysdiagrams', 'MSpub_identity_range', 'MSpeer_lsns', 'MSpeer_request', 'MSpeer_response',
+             'MSpeer_topologyrequest', 'MSpeer_topologyresponse', 'MSpeer_originatorid_history', 'MSpeer_conflictdetectionconfigrequest', 'MSpeer_conflictdetectionconfigresponse'))
     AND TABLE_SCHEMA <> 'SchemaSmith'
     -- A temporal history table is created BY the versioned table's declaration (IsTemporal plus the
     -- HistoryTable* properties), so extracting it separately puts a second table file in the package
@@ -5356,18 +5421,33 @@ SELECT cc.name AS [Name],
 
         var tableName = StringHelper.StripIdentifierWrapper(table.Name);
 
+        // PostgreSQL keeps names apart by case, and cuts one at 63 bytes.
         foreach (var (constraintName, columnName) in singleColumnChecks
-                     .Where(c => string.Equals(c.Key, $"CK_{tableName}_{c.Value}", StringComparison.OrdinalIgnoreCase)))
+                     .Where(c => string.Equals(c.Key, PostgreSqlStoredName($"CK_{tableName}_{c.Value}"), StringComparison.Ordinal)))
         {
             var constraint = table.CheckConstraints
-                .FirstOrDefault(c => string.Equals(StringHelper.StripIdentifierWrapper(c.Name), constraintName, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(c => string.Equals(StringHelper.StripIdentifierWrapper(c.Name), constraintName, StringComparison.Ordinal));
             var column = table.Columns.OfType<PostgreSqlColumn>()
-                .FirstOrDefault(c => string.Equals(StringHelper.StripIdentifierWrapper(c.Name), columnName, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(c => string.Equals(StringHelper.StripIdentifierWrapper(c.Name), columnName, StringComparison.Ordinal));
             if (constraint == null || column == null) continue;
 
             column.CheckExpression = constraint.Expression;
             table.CheckConstraints.Remove(constraint);
         }
+    }
+
+    // The name as the server stores it: its first 63 bytes, whole characters only.
+    internal static string PostgreSqlStoredName(string name)
+    {
+        var bytes = 0;
+        var kept = 0;
+        foreach (var rune in name.EnumerateRunes())
+        {
+            bytes += rune.Utf8SequenceLength;
+            if (bytes > 63) break;
+            kept += rune.Utf16SequenceLength;
+        }
+        return name[..kept];
     }
 
     internal static string EscapeSql(string value) => value.Replace("'", "''");

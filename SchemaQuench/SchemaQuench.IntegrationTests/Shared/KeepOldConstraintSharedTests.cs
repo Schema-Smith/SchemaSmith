@@ -60,14 +60,14 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     private string _startingTablesFailure;
 
     /// <summary>How many tests start from a parent and a child: one set of the two is deployed for each.</summary>
-    protected virtual int ForeignKeyTests => ChangedKeyComesOffForRows ? 11 : 3;
+    protected virtual int ForeignKeyTests => ChangedKeyComesOffForRows ? 15 : 7;
 
     private void DeployStartingTables()
     {
         if (_checkSets != null) return;
-        _checkSets = Sets("c", CheckSupportIgnoreReason == null ? 4 : 0);
+        _checkSets = Sets("c", CheckSupportIgnoreReason == null ? 5 : 0);
         _keySets = Sets("k", ForeignKeyTests);
-        _uniqueSets = Sets("u", 3);
+        _uniqueSets = Sets("u", 4);
         DropEverySet();
         WritePackage("");
         foreach (var set in _checkSets) InSet(set, () => WriteTable("v >= 0"));
@@ -137,6 +137,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         Exec(DropTableSql(Table));
         Exec(DropTableSql(Uniq));
         Exec(DropTableSql(Child));
+        Exec(DropTableSql(ByHand));
         Exec(DropTableSql(Parent));
     });
 
@@ -247,18 +248,18 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
     /// <summary>The ALTER TABLE clause that drops a check by name.</summary>
     protected virtual string DropCheckClause => "DROP CONSTRAINT";
 
-    private void WriteParent() =>
+    private void WriteParent(string typeOfK = "INT", string policyJson = "", string typeOfId = "INT") =>
         WriteFile("Tables", Parent + ".json", $$"""
-            { {{TableIdentityJson(Parent)}},
-              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false } ],
+            { {{TableIdentityJson(Parent)}},{{policyJson}}
+              "Columns": [ { "Name": "id", "DataType": "{{typeOfId}}", "Nullable": false }, { "Name": "k", "DataType": "{{typeOfK}}", "Nullable": false } ],
               "Indexes": [ { "Name": "{{PrimaryKeyName(Parent)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" },
                            { "Name": "uq_{{Parent}}_k", "Unique": true, "IndexColumns": "k" } ] }
             """);
 
-    private void WriteChild(string relatedColumn) =>
+    private void WriteChild(string relatedColumn, string typeOfPid = "INT") =>
         WriteFile("Tables", Child + ".json", $$"""
             { {{TableIdentityJson(Child)}},
-              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "INT", "Nullable": true } ],
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "{{typeOfPid}}", "Nullable": true } ],
               "Indexes": [ { "Name": "{{PrimaryKeyName(Child)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
               "ForeignKeys": [ { "Name": "{{Key}}", "Columns": "pid", {{RelatedTableJson(Parent)}}, "RelatedColumns": "{{relatedColumn}}" } ] }
             """);
@@ -278,6 +279,97 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, {parentKey})");
         Exec($"INSERT INTO {Qualified(Child)} (id, pid) VALUES (1, 1)");
     }
+
+    // A rebuild takes the keys other tables hold off for the swap, and the step that puts them back is not reached.
+    [Test]
+    public void ADeployThatFailsAfterATableRebuild_PutsBackTheKeyItSetAside()
+    {
+        StartFrom(() => _keySets, WriteKeyTables, """{ "FolderPath": "AfterTables", "QuenchSlot": "AfterTablesScripts" }""", ["AfterTables"]);
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 1)");
+        WriteParent("BIGINT", """ "RebuildPolicy": { "Mode": "ALWAYS" },""");
+        WriteFile("AfterTables", OwnScript("fails"), "SELECT * FROM kot_no_such_table");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the script fails");
+            Assert.That(run.Audit.Select(r => r.Action), Does.Contain("rebuilt"), "setup: the parent was rebuilt; " + run.DescribeAudit());
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the child has its key: " + string.Join(" | ", run.Log));
+            Assert.That(RefusesChild(2, 99), Is.True, "in force");
+        });
+    }
+
+    [Test]
+    public void ADeployThatFailsAfterAKeysColumnsChangedType_PutsBackTheKey()
+    {
+        StartFrom(() => _keySets, WriteKeyTables, """{ "FolderPath": "AfterTables", "QuenchSlot": "AfterTablesScripts" }""", ["AfterTables"]);
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 1)");
+        WriteParent(typeOfId: "BIGINT");
+        WriteChild("id", "BIGINT");
+        WriteFile("AfterTables", OwnScript("fails"), "SELECT * FROM kot_no_such_table");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the script fails");
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the child has its key: " + string.Join(" | ", run.Log));
+            Assert.That(RefusesChild(2, 99), Is.True, "in force");
+        });
+    }
+
+    // Before the index step a rebuilt table may have no key to reference: the run says the foreign key is off, and the next one adds it.
+    [Test]
+    public void ADeployThatFailsBeforeTheRebuiltTableHasItsKeys_SaysTheKeyIsOff_AndTheNextOneAddsIt()
+    {
+        StartFrom(() => _keySets, WriteKeyTables, """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", ["Between"]);
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 1)");
+        WriteParent("BIGINT", """ "RebuildPolicy": { "Mode": "ALWAYS" },""");
+        WriteFile("Between", OwnScript("fails"), "SELECT * FROM kot_no_such_table");
+
+        var run = Deploy(expectSuccess: false);
+        var isBack = ForeignKeyCount(Child, Key) == 1;
+        WriteFile("Between", OwnScript("fails"), "SELECT 1");
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, "the script fails");
+            Assert.That(isBack, Is.EqualTo(Platform is Schema.Domain.Platform.MySQL or Schema.Domain.Platform.MariaDb), "only MySQL and MariaDB have the rebuilt table's key this early");
+            if (!isBack) Assert.That(run.Log, Has.Some.Match($"^WARN .*{Child}.*{Key}.* is off until the next deploy that succeeds"), string.Join(" | ", run.Log));
+            Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the next deploy adds it");
+            Assert.That(RefusesChild(2, 99), Is.True, "in force");
+        });
+    }
+
+    // The column a key made by hand references leaves the package, and the key goes with it. It can never go back, so nothing is
+    // recorded to put it back, and no later deploy speaks of it.
+    [Test]
+    public void AKeyWhoseReferencedColumnThePackageRemoves_GoesWithIt_AndIsNotRecorded()
+    {
+        WritePackage("");
+        WriteParent();
+        Deploy();
+        Exec($"CREATE TABLE {Qualified(ByHand)} (id INT NOT NULL PRIMARY KEY, pk INT NULL, CONSTRAINT fk_{ByHand} FOREIGN KEY (pk) REFERENCES {Qualified(Parent)} (k))");
+        WriteFile("Tables", Parent + ".json", $$"""
+            { {{TableIdentityJson(Parent)}},
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKeyName(Parent)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+            """);
+
+        var run = Deploy();
+        var next = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ForeignKeyCount(ByHand, $"fk_{ByHand}"), Is.Zero, "the key is gone with the column: " + string.Join(" | ", run.Log));
+            Assert.That(run.Log, Has.None.Contains("Not restoring"), string.Join(" | ", run.Log));
+            Assert.That(next.Log, Has.None.Contains($"fk_{ByHand}"), string.Join(" | ", next.Log));
+        });
+    }
+
+    private string ByHand => "kot_by_hand" + _set;
 
     protected bool RefusesChild(int id, int pid) => Refused($"INSERT INTO {Qualified(Child)} (id, pid) VALUES ({id}, {pid})");
 
@@ -522,6 +614,40 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
 
         Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)} WHERE pid = 50"), Is.EqualTo(1), "with the old key dropped first, the row is delivered");
         Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "and the declared key is in force");
+    }
+
+    // A refused change is not recorded as applied: the same package is refused again, and until the rows are right it is drift.
+    [Test]
+    public void AChangeTheRowsRefuse_IsRefusedEveryTime_AndIsDrift([Values("check", "foreign key", "unique")] string kind)
+    {
+        var prefer = new Dictionary<string, string> { ["OnlineApply"] = "Prefer" };
+        switch (kind)
+        {
+            case "check":
+                ADeployedCheckWithARow();
+                WriteTable("v > 10");
+                break;
+            case "foreign key":
+                ADeployedKeyWithRows(parentKey: 100);
+                WriteChild("k");
+                break;
+            default:
+                StartFrom(() => _uniqueSets, () => WriteUniq("a"), "", []);
+                Exec($"INSERT INTO {Qualified(Uniq)} (id, a, b) VALUES (1, 1, 7), (2, 2, 7)");
+                WriteUniq("b");
+                break;
+        }
+
+        var refused = Deploy(expectSuccess: false, settings: prefer);
+        var again = Deploy(expectSuccess: false, settings: prefer);
+        var drift = RunDrift(settings: new Dictionary<string, string>(prefer) { ["KindleTheForge"] = "false" });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure, Is.Not.Null, "the first deploy: " + string.Join(" | ", refused.Log));
+            Assert.That(again.Failure, Is.Not.Null, "the rows still break it: " + string.Join(" | ", again.Log));
+            Assert.That(drift.ExitCode, Is.EqualTo(5), $"the live object is not the declared one: {drift.Refusal} {string.Join(" | ", drift.Log)}");
+        });
     }
 
     private void WriteUniq(string uniqueColumns) =>

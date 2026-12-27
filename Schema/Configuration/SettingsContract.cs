@@ -7,6 +7,8 @@ using System.Reflection;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using Microsoft.Extensions.Configuration;
+using Schema.Domain;
+using Schema.Utility;
 
 namespace Schema.Configuration;
 
@@ -233,6 +235,60 @@ public static class SettingsContract
         if (warn == null) return;
         foreach (var key in UnrecognizedKeys(config, tool))
             warn($"Configuration key '{key}' is not read by {tool} and will have no effect. Check for a typo.");
+    }
+
+    // The switches a tool reads a value from that are not settings.
+    private static readonly string[] CommonValueSwitches = ["LogPath", "ConfigFile", "ConnectionString", "ResumeQuench"];
+    private static readonly Dictionary<SettingsTool, string[]> ValueSwitches = new()
+    {
+        [SettingsTool.SchemaQuench] = ["Tables", "DriftFailOn", "WhatIfDetail", "report", "WriteSummarySchema", "CheckpointDirectory"],
+        [SettingsTool.SchemaTongs] = [],
+        [SettingsTool.DataTongs] = ["DeliveryEncoding", "TemplatePath"],
+        [SettingsTool.SchemaShears] = ["Source", "Manifest", "AlwaysInclude", "Output", "Zip", "AllowDrops"]
+    };
+
+    internal static bool ReadsSwitch(SettingsTool tool, string name) =>
+        ToolKeys[tool].Contains(name) || CommonValueSwitches.Concat(ValueSwitches[tool]).Contains(name, StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Warns about each <c>--Key=value</c> switch that neither the tool nor its settings read. A mistyped member of a section
+    /// the tool owns is <see cref="WarnOnUnrecognizedKeys"/>'s to name.
+    /// </summary>
+    public static void WarnOnUnreadSwitches(SettingsTool tool, IEnumerable<string> knownArguments, Action<string> warn)
+    {
+        var flags = CommandLineParser.CommonBareFlags.Concat(knownArguments).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var key in CommandLineParser.ConfigOverrides.Keys.Where(k => !ReadsSwitch(tool, k) && !flags.Contains(k) && !IsOpenSection(k)
+                     // --ConnectionString:Server=db is one switch, whose value holds the '='.
+                     && (ToolKeys[tool].Contains(k.Split(':')[0]) || !ReadsSwitch(tool, k.Split(':')[0]))
+                     && !ToolKeys[tool].Any(a => a.StartsWith(k.Split(':')[0] + ":", StringComparison.OrdinalIgnoreCase))))
+            warn($"Configuration key '{key}' is not read by {tool} and will have no effect. Check for a typo.");
+    }
+
+    /// <summary>
+    /// Stops the run on a switch that gives a value to a whole section: <c>--Target:DestructiveChangePolicy:fail</c>, whose
+    /// value starts at the first ':' when there is no '=', or <c>--Target=x</c>. No tool reads such a value, so the setting
+    /// the user asked for kept its default and the run went ahead. The message never repeats the value: it can be a password.
+    /// </summary>
+    public static void RefuseSectionSwitches(SettingsTool tool)
+    {
+        var forms = CommandLineParser.ConfigOverrides.Where(o => IsSection(o.Key, tool)).Select(o => $"--{Setting(o.Key, o.Value, tool)}=<value>").ToList();
+        if (forms.Count == 0) return;
+        throw new RunFailedException($"A switch gives a value to a whole settings section, which {tool} does not read. Nothing was run. "
+                                     + $"Name the setting and put '=' before its value: {string.Join(" ", forms)}");
+    }
+
+    private static bool IsSection(string key, SettingsTool tool) =>
+        ToolKeys[tool].Contains(key)
+            ? OpenSections.Contains(key, StringComparer.OrdinalIgnoreCase)
+            : ToolKeys[tool].Any(k => k.StartsWith(key + ":", StringComparison.OrdinalIgnoreCase));
+
+    // The setting the user most likely meant: the longest start of what was typed that the tool reads.
+    private static string Setting(string section, string value, SettingsTool tool)
+    {
+        var typed = value.Split(':');
+        if (typed.Length == 1) return $"{section}:<setting>";
+        var names = Enumerable.Range(1, typed.Length - 1).Select(n => $"{section}:{string.Join(':', typed[..n])}").ToList();
+        return names.FirstOrDefault(n => (ToolKeys[tool].Contains(n) || IsOpenSection(n)) && !IsSection(n, tool)) ?? names[0];
     }
 
     // An array element is a numeric child of an array-valued setting (Target:Databases:0).

@@ -164,6 +164,51 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         Assert.That(ViewColumns("v_unchanged_over"), Is.EqualTo(3), "the view over the view shows the column too: " + third.Describe());
     }
 
+    // An edited view runs before its table changes, so it took the old columns, and was then stamped with them for good.
+    [Test]
+    public void AnEditedSelectStarView_FollowsAColumnTheSameDeployDrops_AndIsReportedOnce()
+    {
+        var starView = Scripts["Views"].Replace("SELECT x FROM", "SELECT * FROM").Replace("select `x` from", "select * from");
+        var scripts = new Dictionary<string, string>(Scripts) { ["Views"] = starView };
+        WritePackage(scripts);
+        Deploy();
+        Assert.That(ViewColumns("v_unchanged"), Is.EqualTo(2), "setup");
+
+        var narrowed = Regex.Replace(TableJson, @",\s*\{ ""Name"": ""\[?`?w\]?`?""[^}]*\}", "");
+        Assert.That(narrowed, Is.Not.EqualTo(TableJson), "setup: the table loses a column");
+        scripts["Views"] = "-- edited\n" + starView;
+        WritePackage(scripts, tableJson: narrowed);
+        var second = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ViewColumns("v_unchanged"), Is.EqualTo(1), "the view shows what its table has: " + second.Describe());
+            Assert.That(second.Audit.Count(r => r.Action == "ran" && FolderOf(r.ObjectName) == "Views"), Is.EqualTo(1), "one row for a view that ran twice");
+        });
+        Assert.That(Deploy().Outcomes["Views"], Is.EqualTo(ScriptOutcome.Unchanged), "stamped as it is now");
+    }
+
+    // A plain CREATE VIEW that ran before its table changed cannot run again over the view it made: the run says so.
+    [Test]
+    public void AnEditedPlainCreateView_OverATableTheSameDeployChanges_IsWarnedAbout()
+    {
+        WritePackage(Scripts);
+        Deploy();
+        Exec(DropOverView.Replace("v_unchanged_over", "v_unchanged"));
+        var plain = Regex.Replace(Scripts["Views"], @"\bCREATE OR (ALTER|REPLACE)\b", "CREATE", RegexOptions.IgnoreCase);
+        Assert.That(plain, Is.Not.EqualTo(Scripts["Views"]), "setup: the script cannot run twice");
+        var narrowed = Regex.Replace(TableJson, @",\s*\{ ""Name"": ""\[?`?w\]?`?""[^}]*\}", "");
+
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Views"] = plain }, tableJson: narrowed);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Log.Where(l => l != null && l.StartsWith("WARN") && l.Contains("it cannot run twice")).ToList(), Has.Count.EqualTo(1).And.All.Contain("v_unchanged"), run.Describe());
+            Assert.That(ViewColumns("v_unchanged"), Is.EqualTo(1), "the view is there");
+        });
+    }
+
     private string WidenedTableJson()
     {
         var widened = Regex.Replace(TableJson, @"\{ ""Name"": ""(\[?`?)w(\]?`?)"", ""DataType"": ""([^""]+)"", ""Nullable"": true \}",

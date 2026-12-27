@@ -21,6 +21,27 @@ BEGIN
   -- iterations against siblings creating their own tables. pg_catalog scoped to the
   -- named schema+table locks nothing it doesn't need.
 
+  -- The ordinary columns the package makes generated that ModifiedTableQuench left, because their expression was not accepted
+  -- yet (#929). Read from the catalog, so a resumed deploy that skips that step replaces them too. The add is below, in this
+  -- transaction. The indexes on them go with them, so the snapshot is taken again.
+  DROP TABLE IF EXISTS temp_columns_coming_off;
+  CREATE TEMPORARY TABLE temp_columns_coming_off AS
+    SELECT tc."TableSchema", tc."TableName", tc."Name" AS "ColumnName", FALSE AS "Removed"
+      FROM temp_columns tc
+      JOIN pg_attribute a ON a.attrelid = to_regclass("SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName"))
+                         AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped
+     WHERE NOT p_WhatIf AND tc."Generated" = 'ALWAYS' AND COALESCE(tc."GenerationExpression", '') <> '' AND a.attgenerated = ''
+       AND NOT (tc."Virtual" AND "SchemaSmith"."ServerVersionNum"() < 18);
+  IF EXISTS (SELECT 1 FROM temp_columns_coming_off) THEN
+    CALL "SchemaSmith"."TakeDownColumnReaders"(FALSE, FALSE);
+    SELECT STRING_AGG('RAISE NOTICE ''  Column %.%.% now generated'', ' || quote_literal(c."TableSchema") || ', ' || quote_literal(c."TableName") || ', ' || quote_literal(c."ColumnName") || ';' || CHR(10) ||
+                      'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || ' DROP COLUMN ' || "SchemaSmith"."QuoteName"(c."ColumnName") || ' CASCADE;', CHR(10))
+      INTO sql_script
+      FROM temp_columns_coming_off c;
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+    DROP TABLE IF EXISTS pg_temp.temp_existing_indexes;
+  END IF;
+
   -- #332: temp_existing_indexes is normally built by ModifiedTableQuench earlier in the
   -- same session. On a checkpoint-resumed run the ModifiedTables step is skipped, so the
   -- fresh session has no snapshot; rebuild it here when absent. Guarded so the normal path
@@ -86,6 +107,7 @@ BEGIN
                       AND NOT EXISTS (SELECT 1 FROM pg_attribute a JOIN pg_class rc ON rc.oid = a.attrelid JOIN pg_namespace nn ON nn.oid = rc.relnamespace WHERE nn.nspname = tc."TableSchema" AND rc.relname = tc."TableName" AND a.attname = tc."Name" AND a.attnum > 0 AND NOT a.attisdropped)
                       AND NOT (tc."Virtual" AND "SchemaSmith"."ServerVersionNum"() < 18));
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  IF NOT p_WhatIf THEN CALL "SchemaSmith"."PutBackColumnReaders"(FALSE); END IF;
 
   -- #363: WhatIf twin of the embedded computed-column 'created' audit above; same predicate.
   IF p_WhatIf THEN
@@ -189,7 +211,7 @@ BEGIN
   DROP TABLE IF EXISTS temp_swap_put_back;
   CREATE TEMPORARY TABLE temp_swap_put_back AS
     SELECT s."TableSchema", s."TableName", s."OldName", s."Online", fk.conname::TEXT AS "Name", fk.convalidated AS "Validated",
-           fk.conrelid::BIGINT AS "ChildOid", c."Child", cn.nspname || '.' || cc.relname || '.' || fk.conname AS "Label",
+           fk.conrelid::BIGINT AS "ChildOid", c."Child", "SchemaSmith"."ForgetPendingValidation"(cn.nspname, cc.relname, fk.conname) AS "Forget", cn.nspname || '.' || cc.relname || '.' || fk.conname AS "Label",
            format($f$DO $ss_put_back$
 BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conrelid = %s AND conname = %L)
@@ -204,7 +226,9 @@ END $ss_put_back$;$f$,
                   fk.conrelid::BIGINT, fk.conname, fk.confrelid::BIGINT, (SELECT array_agg(k ORDER BY k) FROM unnest(fk.confkey) k)::TEXT,
                   cn.nspname || '.' || cc.relname || '.' || fk.conname,
                   'ALTER TABLE ' || c."Child" || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(fk.conname) || ' ' || pg_get_constraintdef(fk.oid) ||
-                  CASE WHEN s."Online" AND fk.convalidated THEN ' NOT VALID' ELSE '' END || ';',
+                  CASE WHEN s."Online" AND fk.convalidated
+                       THEN ' NOT VALID; CALL "SchemaSmith"."NotePendingValidation"(' || quote_literal(cn.nspname) || ', ' || quote_literal(cc.relname) || ', ' || quote_literal(fk.conname) || ')'
+                       ELSE '' END || ';',
                   cn.nspname || '.' || cc.relname || '.' || fk.conname) AS "Script"
       FROM (SELECT sw."TableSchema", sw."TableName", sw."IndexName" AS "OldName", sw."Online" FROM temp_swap_indexes sw
             UNION ALL
@@ -257,14 +281,7 @@ END $ss_put_back$;$f$,
           UNION ALL
           SELECT spk."TableSchema", spk."TableName", spk."OldName", TRUE FROM temp_swap_primary_keys spk WHERE NOT spk."Online") sw;
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
-  IF NOT p_WhatIf THEN
-    SELECT STRING_AGG('CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Clearing a scratch index ' || sw."TableSchema" || '.' || sw."Scratch") || ', ' ||
-                      quote_literal('DROP INDEX CONCURRENTLY IF EXISTS ' || "SchemaSmith"."QuoteName"(sw."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ';') || ', NULL, NULL);', CHR(10))
-      INTO sql_script
-      FROM temp_swap_indexes sw
-     WHERE sw."Online";
-    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
-  END IF;
+  CALL "SchemaSmith"."ClearStoppedSwaps"('index', p_WhatIf, p_OnlineApply);
   -- Under WhatIf the index is still there; the 'wouldDrop' row has the pass below print it as built, as the real run builds it.
   IF p_WhatIf THEN
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -369,7 +386,7 @@ BEGIN
     EXECUTE %L;
   END IF;
 END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" || ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(pb."Name") || ';')) ||
-                      ', NULL, NULL);', CHR(10) ORDER BY pb."Label")
+                      ', NULL, ' || quote_literal(pb."Forget") || ');', CHR(10) ORDER BY pb."Label")
       INTO sql_script
       FROM temp_swap_put_back pb
      WHERE pb."Online" AND pb."Validated";
@@ -618,15 +635,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
   -- the text is not mistaken for a change.
   RAISE NOTICE 'Add Missing Row Level Security Policies';
   SELECT STRING_AGG('RAISE NOTICE ''  Creating policy %.%.%'', ''' || REPLACE((tp."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."Name")::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                    'CREATE POLICY ' || QUOTE_IDENT(tp."Name") ||
-                    ' ON ' || QUOTE_IDENT(tp."TableSchema") || '.' || QUOTE_IDENT(tp."TableName") ||
-                    ' AS ' || tp."Permissive" ||
-                    ' FOR ' || tp."Command" ||
-                    ' TO ' || tp."Roles" ||
-                    CASE WHEN NULLIF(TRIM(tp."UsingExpression"), '') IS NOT NULL
-                         THEN ' USING (' || tp."UsingExpression" || ')' ELSE '' END ||
-                    CASE WHEN NULLIF(TRIM(tp."WithCheckExpression"), '') IS NOT NULL
-                         THEN ' WITH CHECK (' || tp."WithCheckExpression" || ')' ELSE '' END || ';' || CHR(10) ||
+                    "SchemaSmith"."DeclaredPolicyStatement"(TO_JSONB(tp)) || CHR(10) ||
                     'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ''policy'', ''' || REPLACE((tp."TableSchema" || '.' || tp."TableName" || '.' || tp."Name")::TEXT, '''', '''''') || ''', ''created'');', CHR(10))
     INTO sql_script
     FROM temp_policies tp
@@ -779,7 +788,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
            "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, col."TableSchema", col."TableName", 'check') = 'online'
       FROM temp_columns col
       JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(col."TableSchema") || '.' || "SchemaSmith"."QuoteName"(col."TableName"))
-                            AND con.contype = 'c' AND con.conname = 'CK_' || col."TableName" || '_' || col."Name"
+                            AND con.contype = 'c' AND con.conname = ('CK_' || col."TableName" || '_' || col."Name")::NAME::TEXT
      WHERE NULLIF(col."CheckExpression", '') IS NOT NULL
        AND "SchemaSmith"."CheckPredicate"(con.oid) <> col."CheckExpression"
        AND NOT "SchemaSmith"."ExpressionMapUnchanged"(col."TableSchema", col."TableName", 'CHECK', con.conname,
@@ -790,18 +799,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
    WHERE p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
                                  AND a."ObjectName" = r."AuditName");
-  -- A scratch check a stopped online replace left behind, that no replace below reuses. Only a name this tool makes (the
-  -- prefix and sixteen hex digits) and only while NOT VALID: a scratch that validates is renamed in the same batch.
-  SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
-                    ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
-    INTO sql_script
-    FROM temp_tables tt
-    JOIN pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
-                          AND con.contype = 'c' AND con.conname ~ '^ss_swapc_[0-9a-f]{16}$' AND NOT con.convalidated
-   WHERE NOT EXISTS (SELECT 1 FROM temp_check_replace r
-                      WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name"
-                        AND con.conname = 'ss_swapc_' || LEFT(md5(r."TableSchema" || '.' || r."TableName" || '.' || r."LiveName"), 16));
-  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  CALL "SchemaSmith"."ClearStoppedSwaps"('check', p_WhatIf, p_OnlineApply);
   -- OnlineApply: the declared check is added NOT VALID under a scratch name beside the old one, validated after this pass,
   -- and swapped in by a follow-up that drops the old one and renames it, in one batch. Rows the declared check refuses
   -- stop the validation, and the old check stays in force.
@@ -851,7 +849,8 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
                     -- OnlineApply: the check is added NOT VALID, which holds its lock for an instant, and validated after this
                     -- pass under the weaker lock VALIDATE takes.
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
-                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
+                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferValidation"(' || quote_literal('Validating constraint ' || tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name") || ', ' || quote_literal(v."Validate") || ', ' ||
+                              quote_literal(tc."TableSchema") || ', ' || quote_literal(tc."TableName") || ', ' || quote_literal(tc."Name") || ');' || CHR(10)
                          ELSE '' END ||
                     CASE WHEN v."Form" IS NOT NULL
                          THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((tc."TableSchema" || '.' || tc."TableName" || '.' || tc."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');'
@@ -905,12 +904,13 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
   RAISE NOTICE 'Add Missing Column Check Constraints';
   SELECT STRING_AGG('RAISE NOTICE ''  Add missing column check constraint %.%.%'', ''' || REPLACE((tc."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tc."Name" || CASE WHEN COALESCE(tc."VariantName", '') <> '' THEN ' (variant: ' || REPLACE(tc."VariantName", '''', '''''') || ')' ELSE '' END ||
                     CASE WHEN v."Online" THEN ' (online, validated after this pass)' ELSE '' END)::TEXT, '''', '''''') || ''';' || CHR(10) ||
-                    'ALTER TABLE  ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"('CK_' || tc."TableName" || '_' || tc."Name") || ' CHECK (' || tc."CheckExpression" || ')' ||
+                    'ALTER TABLE  ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") || ' ADD CONSTRAINT ' || "SchemaSmith"."QuoteName"(('CK_' || tc."TableName" || '_' || tc."Name")::NAME::TEXT) || ' CHECK (' || tc."CheckExpression" || ')' ||
                     CASE WHEN v."Online" THEN ' NOT VALID' ELSE '' END || ';' || CHR(10) ||
                     -- OnlineApply: the check is added NOT VALID, which holds its lock for an instant, and validated after this
                     -- pass under the weaker lock VALIDATE takes.
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
-                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating constraint ' || tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
+                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferValidation"(' || quote_literal('Validating constraint ' || tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name") || ', ' || quote_literal(v."Validate") || ', ' ||
+                              quote_literal(tc."TableSchema") || ', ' || quote_literal(tc."TableName") || ', ' || quote_literal(('CK_' || tc."TableName" || '_' || tc."Name")::NAME::TEXT) || ');' || CHR(10)
                          ELSE '' END ||
                     CASE WHEN v."Form" IS NOT NULL
                          THEN 'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''constraint'', ''' || REPLACE((tc."TableSchema" || '.' || tc."TableName" || '.CK_' || tc."TableName" || '_' || tc."Name")::TEXT, '''', '''''') || ''', ''created'', ''' || REPLACE((v."Form")::TEXT, '''', '''''') || ''');'
@@ -919,7 +919,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
     FROM temp_columns tc
     CROSS JOIN LATERAL (SELECT f."Form", f."Form" = 'online' AS "Online",
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(tc."TableSchema") || '.' || "SchemaSmith"."QuoteName"(tc."TableName") ||
-                               ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"('CK_' || tc."TableName" || '_' || tc."Name") || ';' AS "Validate"
+                               ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(('CK_' || tc."TableName" || '_' || tc."Name")::NAME::TEXT) || ';' AS "Validate"
                           FROM (SELECT "SchemaSmith"."OnlineApplyForm"(p_OnlineApply, tc."TableSchema", tc."TableName", 'check') AS "Form") f) v
     WHERE NULLIF(tc."CheckExpression", '') IS NOT NULL
       AND (NOT EXISTS (SELECT 1
@@ -929,7 +929,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
                                              AND nsp.nspname = tc."TableSchema"
                                              AND rel.relname = tc."TableName"
                         WHERE con.contype = 'c'
-                          AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name")
+                          AND con.conname = ('CK_' || tc."TableName" || '_' || tc."Name")::NAME::TEXT)
            -- Under WhatIf a changed object was not really dropped, so it is printed as created too, as the real run re-creates it.
            OR (p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                                      WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'
@@ -952,7 +952,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
                                                   AND nsp.nspname = tc."TableSchema"
                                                   AND rel.relname = tc."TableName"
                              WHERE con.contype = 'c'
-                               AND con.conname = 'CK_' || tc."TableName" || '_' || tc."Name")
+                               AND con.conname = ('CK_' || tc."TableName" || '_' || tc."Name")::NAME::TEXT)
                -- Under WhatIf a modified column check was not really dropped, but the real run re-creates it.
                OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                            WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'constraint'

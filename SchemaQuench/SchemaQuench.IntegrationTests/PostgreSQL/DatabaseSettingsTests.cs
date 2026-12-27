@@ -59,4 +59,29 @@ public class DatabaseSettingsTests : DatabaseSettingsSharedTests
             Exec($"ALTER DATABASE \"{MainDb}\" RESET lock_timeout");
         }
     }
+
+    // The catalog spells three parameters with capitals (DateStyle, IntervalStyle, TimeZone); ALTER DATABASE takes any case.
+    [TestCase("timezone", "Asia/Tokyo")]
+    [TestCase("TimeZone", "Asia/Tokyo")]
+    [TestCase("DateStyle", "SQL, DMY")]
+    [TestCase("IntervalStyle", "iso_8601")]
+    public void AParameterTheCatalogSpellsWithCapitals_IsSet(string name, string value)
+    {
+        Exec($"ALTER DATABASE \"{MainDb}\" RESET {name}");
+        try
+        {
+            Package(One(value, fix: true, "Error", name: name));
+
+            Assert.That(SettingRows(Deploy()), Is.EqualTo(new[] { $"Parameter {name} changed" }));
+            Assert.That(SettingRows(Deploy()), Is.Empty, "the value is there, so the second deploy has nothing to change");
+            Assert.That(Scalar($"""
+                SELECT substr(x, strpos(x, '=') + 1) FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) AS x
+                 WHERE r.setrole = 0 AND r.setdatabase = (SELECT oid FROM pg_database WHERE datname = current_database()) AND lower(x) LIKE lower('{name}=%')
+                """)?.ToString(), Is.EqualTo(value), "the database holds it");
+        }
+        finally
+        {
+            Exec($"ALTER DATABASE \"{MainDb}\" RESET {name}");
+        }
+    }
 }

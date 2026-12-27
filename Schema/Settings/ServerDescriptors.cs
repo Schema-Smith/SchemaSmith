@@ -194,7 +194,7 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
     public SettingReading Read(IDbCommand cmd, string name, string database)
     {
         _name = name;
-        var row = SettingSql.FirstRow(cmd, "SELECT setting, unit, context, CASE WHEN pending_restart THEN 1 ELSE 0 END, source, boot_val FROM pg_settings WHERE name = lower(@name)",
+        var row = SettingSql.FirstRow(cmd, "SELECT setting, unit, context, CASE WHEN pending_restart THEN 1 ELSE 0 END, source, boot_val FROM pg_settings WHERE lower(name) = lower(@name)",
             ("@name", name));
         if (row == null) return SettingReading.Missing($"'{name}' is not a parameter on this server");
         _unit = row[1];
@@ -206,7 +206,7 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
         // read the server's from its configuration files instead, or the built-in value when they do not set it.
         try
         {
-            var file = SettingSql.FirstRow(cmd, "SELECT setting FROM pg_file_settings WHERE name = lower(@name) AND error IS NULL ORDER BY seqno DESC LIMIT 1",
+            var file = SettingSql.FirstRow(cmd, "SELECT setting FROM pg_file_settings WHERE lower(name) = lower(@name) AND error IS NULL ORDER BY seqno DESC LIMIT 1",
                 ("@name", name));
             var server = file?[0] ?? row[5];
             return new SettingReading(true, server, server, row[3] == "1", unfixable);

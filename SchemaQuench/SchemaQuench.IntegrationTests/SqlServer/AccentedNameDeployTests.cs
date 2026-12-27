@@ -73,6 +73,40 @@ public class AccentedNameDeployTests(IngestEncoding encoding) : ObjectScriptDepl
                        { "Name": "[ix_ÉtatCivil]", "IndexColumns": "[ÉtatCivil] DESC" } ] }
         """;
 
+    // Names here ignore case, so only a string's case changes what a view returns, #944.
+    [Test]
+    public void AnIndexedViewInAnotherCase_IsRebuiltOnlyWhereAStringChanged()
+    {
+        void View(string text) => WriteFile("Indexed Views", "dbo.iv_case.json", $$"""
+            { "Schema": "[dbo]", "Name": "[iv_case]", "Definition": "{{text}}",
+              "Indexes": [ { "Name": "[ix_iv_case]", "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ] }
+            """);
+        WritePackage("", "Indexed Views");
+        WriteFile("Tables", "dbo.iv_base.json", """{ "Schema": "[dbo]", "Name": "[iv_base]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ] }""");
+        View("SELECT Id, 'Open' AS St FROM dbo.iv_base");
+        try
+        {
+            DeployOnTheEncodingUnderTest();
+            var first = Scalar("SELECT OBJECT_ID(N'dbo.iv_case')");
+            View("select id, 'Open' as St from dbo.IV_Base");
+            DeployOnTheEncodingUnderTest();
+            var recased = Scalar("SELECT OBJECT_ID(N'dbo.iv_case')");
+            View("SELECT Id, 'OPEN' AS St FROM dbo.iv_base");
+            DeployOnTheEncodingUnderTest();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(first, Is.Not.EqualTo(DBNull.Value), "setup: the view was created");
+                Assert.That(recased, Is.EqualTo(first), "keywords and names in another case are the same view");
+                Assert.That(Convert.ToString(Scalar("SELECT OBJECT_DEFINITION(OBJECT_ID(N'dbo.iv_case'))")), Does.Contain("'OPEN'"), "a string in another case is another view");
+            });
+        }
+        finally
+        {
+            Exec("DROP VIEW IF EXISTS dbo.iv_case; DROP TABLE IF EXISTS dbo.iv_base");
+        }
+    }
+
     [Test]
     public void AccentedMixedCaseNames_DeployOnce_AndTheSecondDeployChangesNothing()
     {

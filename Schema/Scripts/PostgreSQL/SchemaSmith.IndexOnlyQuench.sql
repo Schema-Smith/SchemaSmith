@@ -41,7 +41,7 @@ BEGIN
            COALESCE(elem ->> 'OldName', '') AS "OldName",
            COALESCE((elem ->> 'RowLevelSecurity')::BOOLEAN, false) AS "RowLevelSecurity",
            COALESCE((elem ->> 'ForceRowLevelSecurity')::BOOLEAN, false) AS "ForceRowLevelSecurity",
-           COALESCE(elem ->> 'AccessMethod', '') AS "AccessMethod",
+           LOWER(COALESCE(elem ->> 'AccessMethod', '') COLLATE "C") AS "AccessMethod",
            COALESCE(elem ->> 'PersistenceType', '') AS "PersistenceType",
            -- ReplicaIdentityQuench runs immediately after this procedure in the SAME emitted batch
            -- (DatabaseQuench's PostgreSQL index-only branch) and reads both of these off temp_tables --
@@ -78,7 +78,7 @@ BEGIN
            COALESCE(celem ->> 'IncludeColumns', '') AS "IncludeColumns",
            -- A temporal key's backing index is GiST, implied by the flag rather than declared.
            CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 AND COALESCE((celem ->> 'WithoutOverlaps')::BOOLEAN, false) THEN 'gist'
-                ELSE COALESCE(celem ->> 'AccessMethod', 'btree') END AS "AccessMethod",
+                ELSE LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C") END AS "AccessMethod",
            -- IndexOnlyQuench builds its OWN temp_indexes rather than reusing the one
            -- ParseTableJsonIntoTempTables makes, so every index column has to be declared in both.
            COALESCE(celem ->> 'Tablespace', '') AS "Tablespace",
@@ -104,7 +104,7 @@ BEGIN
            -- when nobody set one; only a declared value is written into the CREATE (IndexWithClause).
            COALESCE(NULLIF((celem ->> 'FillFactor')::INT2, 0),
                     "SchemaSmith"."IndexFillFactorDefault"(CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 AND COALESCE((celem ->> 'WithoutOverlaps')::BOOLEAN, false) THEN 'gist'
-                                                                ELSE COALESCE(celem ->> 'AccessMethod', 'btree') END)) AS "FillFactor",
+                                                                ELSE LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C") END)) AS "FillFactor",
            NULLIF((celem ->> 'FillFactor')::INT2, 0) IS NOT NULL AS "FillFactorDeclared",
            -- Index storage parameters (the WITH clause) canonicalised for comparison: key=value pairs
            -- sorted by key, because reloptions reorders itself and the declared map has no order. fillfactor
@@ -137,7 +137,7 @@ BEGIN
     missing_tablespaces := (SELECT STRING_AGG(d.what || ' declares tablespace ' || d.ts, '; ' ORDER BY d.what)
                               FROM (SELECT 'index ' || i."TableSchema" || '.' || i."TableName" || '.' || i."Name" AS what, i."Tablespace" AS ts
                                   FROM temp_indexes i JOIN temp_tables t ON t."Schema" = i."TableSchema" AND t."Name" = i."TableName") d
-                             WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts COLLATE "C"))));
+                             WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname = d.ts));
     IF missing_tablespaces IS NOT NULL THEN
       RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
     END IF;
@@ -503,14 +503,7 @@ BEGIN
     DELETE FROM temp_indexes_to_drop d
      USING temp_swap_indexes sw
      WHERE sw."TableSchema" = d."TableSchema" AND sw."TableName" = d."TableName" AND sw."IndexName" = d."IndexName";
-    -- A scratch index a stopped run left is dropped first.
-    IF NOT p_WhatIf THEN
-      SELECT STRING_AGG('CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Clearing a scratch index ' || sw."TableSchema" || '.' || sw."Scratch") || ', ' ||
-                        quote_literal('DROP INDEX CONCURRENTLY IF EXISTS ' || "SchemaSmith"."QuoteName"(sw."TableSchema") || '.' || "SchemaSmith"."QuoteName"(sw."Scratch") || ';') || ', NULL, NULL);', CHR(10))
-        INTO sql_script
-        FROM temp_swap_indexes sw;
-      CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
-    END IF;
+    CALL "SchemaSmith"."ClearStoppedSwaps"('index', p_WhatIf, p_OnlineApply);
 
     RAISE NOTICE 'Drop Unknown, Removed, and Modified Indexes';
     -- OnlineApply: an index the package no longer declares is dropped CONCURRENTLY after this procedure. A changed one
@@ -800,6 +793,6 @@ BEGIN
   CALL "SchemaSmith"."DescriptionQuench"(p_WhatIf, true);
 
   -- #242: record what the index-only pass applied.
-  CALL "SchemaSmith"."ExpressionMapRecord"(p_WhatIf);
+  CALL "SchemaSmith"."ExpressionMapRecordWhenApplied"(p_WhatIf);
 
 END $$;

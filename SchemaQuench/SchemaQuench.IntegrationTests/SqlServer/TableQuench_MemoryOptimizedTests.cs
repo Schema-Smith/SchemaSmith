@@ -299,6 +299,32 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         conn.Close();
     }
 
+    // " DESC" was taken out of the middle of a name, so the key never equalled the deployed one and every later deploy was refused.
+    [Test]
+    public void AKeyColumnWithDescInsideItsName_DeploysTwice()
+    {
+        var table = $"MODesc_{Guid.NewGuid().ToString("N")[..8]}";
+        var json = $$"""
+            [ { "Schema": "[dbo]", "Name": "[{{table}}]", "MemoryOptimized": true, "Durability": "SCHEMA_AND_DATA",
+              "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[Ship DESCription]", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "[PK_{{table}}]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" },
+                           { "Name": "[IX_{{table}}]", "IndexColumns": "[Ship DESCription] DESC" } ] } ]
+            """;
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, json, productName: table);
+            Assert.DoesNotThrow(() => RunTableQuenchProc(cmd, json, productName: table));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void ChangingMemoryOptimizedOnADeployedTable_IsRefused()
     {

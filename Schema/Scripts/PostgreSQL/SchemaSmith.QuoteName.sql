@@ -28,19 +28,24 @@ $$;
 
 -- #781: a column list with one column renamed, for a preview that reads the working set under the names the server still
 -- has. An entry is renamed where the column is its first word, bare or quoted, and keeps the rest (DESC, an operator
--- class); any other entry is left as written.
+-- class); any other entry is left as written. What follows a bare name must be such an option: renaming Order took the
+-- column Order Date for Order with something after it.
 CREATE OR REPLACE FUNCTION "SchemaSmith"."RenameInList"(p_List TEXT, p_From TEXT, p_To TEXT)
     RETURNS TEXT
     LANGUAGE sql
-    IMMUTABLE
+    STABLE
 AS $$
   SELECT CASE WHEN COALESCE(p_List, '') = '' THEN p_List ELSE
     array_to_string(ARRAY(
-      SELECT CASE WHEN btrim(e.x) = p_From OR starts_with(btrim(e.x), p_From || ' ')
+      SELECT CASE WHEN btrim(e.x) = p_From
+                    OR (starts_with(btrim(e.x), p_From || ' ')
+                        AND (upper(o.word) IN ('ASC', 'DESC', 'NULLS', 'COLLATE')
+                             OR EXISTS (SELECT 1 FROM pg_catalog.pg_opclass c WHERE c.opcname = btrim(regexp_replace(o.word, '^.*[.]|[(].*$', '', 'g'), '"'))))
                     THEN p_To || substr(btrim(e.x), length(p_From) + 1)
                   WHEN btrim(e.x) = "SchemaSmith"."QuoteName"(p_From) OR starts_with(btrim(e.x), "SchemaSmith"."QuoteName"(p_From) || ' ')
                     THEN "SchemaSmith"."QuoteName"(p_To) || substr(btrim(e.x), length("SchemaSmith"."QuoteName"(p_From)) + 1)
                   ELSE e.x END
         FROM unnest("SchemaSmith"."SplitTopLevelList"(p_List)) WITH ORDINALITY AS e(x, n)
+       CROSS JOIN LATERAL (SELECT split_part(btrim(substr(btrim(e.x), length(p_From) + 1)), ' ', 1)) AS o(word)
        ORDER BY e.n), ',') END
 $$;

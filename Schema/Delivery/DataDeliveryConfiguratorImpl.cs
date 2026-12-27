@@ -38,7 +38,8 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         JObject delivery;
         var isArrayElement = false;
 
-        if (table["DataDelivery"] is JArray array)
+        var deliveryKey = JsonText.Key(table, "DataDelivery");
+        if (table[deliveryKey] is JArray array)
         {
             var displayName = string.IsNullOrEmpty(context.TableSchema) ? context.TableName : $"{context.TableSchema}.{context.TableName}";
 
@@ -50,7 +51,7 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
             }
 
             var matches = array.OfType<JObject>()
-                .Where(e => string.Equals((string)e["VariantName"], context.VariantName, StringComparison.OrdinalIgnoreCase))
+                .Where(e => string.Equals((string)e[JsonText.Key(e, "VariantName")], context.VariantName, StringComparison.OrdinalIgnoreCase))
                 .ToList();
 
             if (matches.Count == 0)
@@ -72,10 +73,10 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         }
         else
         {
-            if (table["DataDelivery"] is not JObject single)
+            if (table[deliveryKey] is not JObject single)
             {
                 single = new JObject();
-                table["DataDelivery"] = single;
+                table[deliveryKey] = single;
             }
             delivery = single;
         }
@@ -87,7 +88,7 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
             () => $"    ContentFile for '{context.TableName}' changed from '{delivery["ContentFile"]}' to '{relativePath}'.");
 
         var mergeType = string.IsNullOrWhiteSpace(context.MergeTypeOverride) ? context.DefaultMergeType : context.MergeTypeOverride;
-        changed |= SetIfDifferent(delivery, "MergeType", mergeType);
+        changed |= SetIfDifferent(delivery, "MergeType", mergeType, comparison: StringComparison.OrdinalIgnoreCase);
 
         var matchColumns = string.IsNullOrWhiteSpace(context.KeyColumnsOverride) ? null : context.KeyColumnsOverride;
         changed |= SetIfDifferent(delivery, "MatchColumns", matchColumns);
@@ -98,7 +99,7 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         // "Xml" writes ContentEncoding; "Json"/blank removes it (JSON is the default encoding, so we
         // don't clutter the entry with a redundant "ContentEncoding": "Json").
         var contentEncoding = string.Equals(context.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase) ? "Xml" : null;
-        changed |= SetIfDifferent(delivery, "ContentEncoding", contentEncoding);
+        changed |= SetIfDifferent(delivery, "ContentEncoding", contentEncoding, comparison: StringComparison.OrdinalIgnoreCase);
 
         changed |= SetIfDifferent(delivery, "Columns", string.IsNullOrWhiteSpace(context.Columns) ? null : context.Columns);
 
@@ -167,9 +168,10 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
         try
         {
             var declared = JObject.Parse(file.ReadAllText(path));
-            return string.Equals(Bare((string)declared["Name"]), tableName, StringComparison.OrdinalIgnoreCase)
-                   && (string.IsNullOrEmpty(tableSchema) || declared["Schema"] == null
-                       || string.Equals(Bare((string)declared["Schema"]), tableSchema, StringComparison.OrdinalIgnoreCase));
+            var schema = declared[JsonText.Key(declared, "Schema")];
+            return string.Equals(Bare((string)declared[JsonText.Key(declared, "Name")]), tableName, StringComparison.OrdinalIgnoreCase)
+                   && (string.IsNullOrEmpty(tableSchema) || schema == null
+                       || string.Equals(Bare((string)schema), tableSchema, StringComparison.OrdinalIgnoreCase));
         }
         catch (Newtonsoft.Json.JsonException)
         {
@@ -178,10 +180,12 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
     }
 
     private static bool SetIfDifferent(JObject obj, string propertyName, string value,
-        Action<string> warningLog = null, Func<string> warningMessage = null)
+        Action<string> warningLog = null, Func<string> warningMessage = null, StringComparison comparison = StringComparison.Ordinal)
     {
+        propertyName = JsonText.Key(obj, propertyName);
+        // A path, a column and a filter can each name something else in another case.
         var current = obj[propertyName]?.ToString();
-        if (string.Equals(current, value, StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(current, value, comparison))
             return false;
 
         if (warningLog != null && warningMessage != null && !string.IsNullOrEmpty(current))
@@ -197,6 +201,7 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
 
     private static bool SetBoolIfDifferent(JObject obj, string propertyName, bool value)
     {
+        propertyName = JsonText.Key(obj, propertyName);
         var current = obj[propertyName]?.Value<bool>() ?? false;
         if (current == value)
             return false;

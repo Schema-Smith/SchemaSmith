@@ -167,7 +167,7 @@ public abstract class ObjectScriptDeployFixture
     /// <param name="keepLegacyHelpers">Allows a legacy-encoding deploy to the main database, whose XML helpers stay, for a test of a later run on them.</param>
     protected DeployResult Deploy(bool skipUnchanged = true, bool whatIf = false, bool runTwice = false, bool expectSuccess = true, bool dropSchemaBoundDependents = false,
         bool updateTables = true, (string User, string Password)? login = null, bool dropRemovedTables = false,
-        string checkpointDir = null, bool resume = false, IReadOnlyDictionary<string, string> settings = null, bool keepColumns = false,
+        string checkpointDir = null, bool resume = false, IReadOnlyDictionary<string, string> settings = null, bool keepColumns = false, bool keepViews = false,
         bool deliverData = false, string schemaName = null, bool dropUnknownIndexes = false, Action<DatabaseQuench> configure = null,
         bool keepLegacyHelpers = false)
     {
@@ -215,7 +215,7 @@ public abstract class ObjectScriptDeployFixture
                 var audit = new ChangeAuditCapture();
                 var contention = new ContentionLog();
                 var whatIfCapture = new WhatIfCapture();
-                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SchemaName = schemaName ?? "", SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true, UnknownIndexes: dropUnknownIndexes), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention, WhatIf = whatIfCapture };
+                var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "127.0.0.1", DatabaseName = MainDb, SchemaName = schemaName ?? "", SuppressKindling = login != null, WhatIf = whatIf, RunScriptsTwice = runTwice, UpdateTables = updateTables, DeliverData = deliverData, Drops = new DropPolicy(Tables: dropRemovedTables, Columns: !keepColumns, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: !keepViews, UnknownIndexes: dropUnknownIndexes), Destructive = DestructivePolicy.Read(FactoryContainer.Resolve<IConfigurationRoot>()) }, new FileCheckpointManager(checkpointDir, resume)) { ChangeAudit = audit, DropSchemaBoundDependents = dropSchemaBoundDependents, Contention = contention, WhatIf = whatIfCapture };
                 configure?.Invoke(quench);
                 quench.Execute();
                 var scripts = quench.IterationObjectScripts.Concat(quench.IterationAfterTablesObjectScripts).ToList();

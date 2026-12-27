@@ -8,7 +8,8 @@ GO
 -- and the values the drop takes cannot be put back, so a table's columns go only when it accepts every new expression.
 -- ModifiedTableQuench calls it with @Final = 0: a refusal there leaves the columns as they are, because the package may
 -- create the function an expression calls later. MissingIndexesAndConstraintsQuench calls it again, and then a refusal is the
--- deploy's failure.
+-- deploy's failure. A security policy that reads such a column comes off and goes back in the same transaction. A temporal table
+-- with its versioning suspended loses the column in its history table too, and MirrorSuspendedHistory adds the new one there.
 CREATE PROCEDURE SchemaSmith.ReplaceColumnsMadeComputed
     @Final BIT
 AS
@@ -18,7 +19,11 @@ BEGIN
   -- A refusal would doom the caller's transaction.
   IF @Final = 0 AND @@TRANCOUNT > 0 RETURN
   DECLARE @v_CallerTransactions INT = @@TRANCOUNT, @v_Schema NVARCHAR(500), @v_Table NVARCHAR(500), @v_InMemory BIT, @v_Trial BIT,
-          @v_Drop NVARCHAR(MAX), @v_Add NVARCHAR(MAX), @v_TrialAdd NVARCHAR(MAX), @v_TrialDrop NVARCHAR(MAX), @v_Names NVARCHAR(2000), @v_Error NVARCHAR(4000)
+          @v_Drop NVARCHAR(MAX), @v_Add NVARCHAR(MAX), @v_TrialAdd NVARCHAR(MAX), @v_TrialDrop NVARCHAR(MAX), @v_Names NVARCHAR(2000), @v_Error NVARCHAR(4000),
+          @v_History NVARCHAR(600), @v_HistoryDrop NVARCHAR(MAX), @v_PolicyDrop NVARCHAR(MAX), @v_PolicyCreate NVARCHAR(MAX)
+  IF OBJECT_ID('tempdb..#PolicyColumns') IS NOT NULL DROP TABLE #PolicyColumns
+  CREATE TABLE #PolicyColumns ([ObjectId] INT, [ColumnName] NVARCHAR(500) COLLATE DATABASE_DEFAULT)
+  CREATE TABLE #MadeComputedPolicies ([PolicyName] NVARCHAR(300) COLLATE DATABASE_DEFAULT NOT NULL, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL)
 
   IF OBJECT_ID('tempdb..#MadeComputed') IS NOT NULL DROP TABLE #MadeComputed
   SELECT c.[Schema], c.[TableName], c.[ColumnName], c.[ColumnScript], [DefaultName] = dc.[name] COLLATE DATABASE_DEFAULT, [ObjectId] = sc.[object_id],
@@ -51,6 +56,23 @@ BEGIN
                          STUFF((SELECT ', ' + m.[TrialName] + STUFF(m.[ColumnScript], 1, LEN(m.[ColumnName]), '') FROM #MadeComputed m
                                  WHERE m.[Schema] = @v_Schema AND m.[TableName] = @v_Table
                                  ORDER BY m.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    SELECT @v_History = NULL, @v_HistoryDrop = NULL, @v_PolicyDrop = NULL, @v_PolicyCreate = NULL
+    SELECT @v_History = CAST(ep.[value] AS NVARCHAR(600)) FROM sys.extended_properties ep
+     WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.[name] = N'SchemaSmith_SuspendedHistory' AND ep.major_id = OBJECT_ID(@v_Schema + '.' + @v_Table)
+    SET @v_HistoryDrop = (SELECT 'ALTER TABLE ' + @v_History + ' DROP COLUMN ' + m.[ColumnName] + '; ' FROM #MadeComputed m
+                           WHERE m.[Schema] = @v_Schema AND m.[TableName] = @v_Table
+                             AND COLUMNPROPERTY(OBJECT_ID(@v_History), SchemaSmith.fn_StripBracketWrapping(m.[ColumnName]), 'ColumnId') IS NOT NULL
+                             FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    -- SQL Server alters no memory-optimized table inside a transaction, so a policy over one stays and refuses the change.
+    IF @v_InMemory = 0
+    BEGIN
+      DELETE #PolicyColumns
+      DELETE #MadeComputedPolicies
+      INSERT #PolicyColumns ([ObjectId], [ColumnName]) SELECT m.[ObjectId], m.[ColumnName] FROM #MadeComputed m WHERE m.[Schema] = @v_Schema AND m.[TableName] = @v_Table
+      INSERT #MadeComputedPolicies ([PolicyName], [CreateSql]) EXEC SchemaSmith.ScriptPoliciesOverColumns
+      SELECT @v_PolicyDrop = (SELECT 'DROP SECURITY POLICY ' + [PolicyName] + '; ' FROM #MadeComputedPolicies FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'),
+             @v_PolicyCreate = (SELECT [CreateSql] + CHAR(13) + CHAR(10) FROM #MadeComputedPolicies FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    END
     BEGIN TRY
       RAISERROR('  Replacing %s.%s columns (%s) with the computed columns declared', 10, 100, @v_Schema, @v_Table, @v_Names) WITH NOWAIT
       IF @v_InMemory = 0 BEGIN TRANSACTION
@@ -69,6 +91,7 @@ BEGIN
         EXEC(@v_TrialAdd)
         SET @v_Trial = 1
       END
+      IF @v_PolicyDrop <> '' EXEC(@v_PolicyDrop)
       EXEC(@v_Drop)
       IF @v_Trial = 1
       BEGIN
@@ -76,6 +99,8 @@ BEGIN
         EXEC(@v_TrialDrop)
       END
       EXEC(@v_Add)
+      IF @v_PolicyCreate <> '' EXEC(@v_PolicyCreate)
+      IF @v_HistoryDrop <> '' EXEC(@v_HistoryDrop)
       INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT @@SPID, 'constraint', m.[Schema] + '.' + m.[TableName] + '.' + m.[ColumnName] + ' (default)', 'dropped'
           FROM #MadeComputed m WHERE m.[Schema] = @v_Schema AND m.[TableName] = @v_Table AND m.[DefaultName] IS NOT NULL

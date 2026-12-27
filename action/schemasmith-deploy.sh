@@ -265,6 +265,8 @@ main() {
   chmod +x "$bin" 2>/dev/null || true
 
   logdir="$RUNNER_TEMP/schemasmith-logs"; mkdir -p "$logdir"
+  # An earlier step of this job leaves its summary here, and a run that writes none would report it as its own.
+  rm -f "$logdir/SchemaQuench - Summary.md" "$logdir/SchemaQuench - Summary.json"
   sw="$(mode_switch "$mode")" || exit 1
 
   # config via env (password never on argv); package path + mode + extra-args

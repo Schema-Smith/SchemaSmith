@@ -58,7 +58,9 @@ public class DataTypeSynonymChurnTests : BaseTableQuenchTests
     private static readonly (string Name, string Declared, string From)[] Aliases =
     [
         Alias("Short", "varchar(10)", suffix: "Char"), Alias("Code(eu)", "varchar(10)", bracketed: true), Alias("My Code", "varchar(10)", bracketed: true),
-        Alias("Varchar", "varchar(50)"), Alias("Char_", "char(1)"), Alias("Decimal", "decimal(10, 2)"), Alias("Binary", "binary(16)")
+        Alias("Varchar", "varchar(50)"), Alias("Char_", "char(1)"), Alias("Decimal", "decimal(10, 2)"), Alias("Binary", "binary(16)"),
+        // The synonym inside a type's name, and one a name starts with.
+        Alias("RowVersionKey", "int"), Alias("Characters", "varchar(10)")
     ];
 
     private static (string Name, string Declared, string From) Alias(string prefix, string from, string suffix = "", bool bracketed = false)

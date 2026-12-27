@@ -246,6 +246,17 @@ public static class SqlServerServerObjectCaster
                 $"{Int(sc["freq_relative_interval"])}, {Int(sc["freq_recurrence_factor"])}, {Int(sc["active_start_date"])}, {Int(sc["active_end_date"])}, " +
                 $"{Int(sc["active_start_time"])}, {Int(sc["active_end_time"])})")) + ";\r\n");
         sql.Append(Lines(
+            "-- msdb finds a category, an operator and a shared schedule in any case and attaches the one it has, so their names are",
+            "-- compared as this server spells them; a job that differed in one name's case was written again on every deploy.",
+            "SELECT @category = name FROM msdb.dbo.syscategories WHERE name = @category AND category_class = 1;",
+            "SELECT @email_operator = name FROM msdb.dbo.sysoperators WHERE name = @email_operator;",
+            "SELECT @page_operator = name FROM msdb.dbo.sysoperators WHERE name = @page_operator;",
+            "UPDATE s SET name = x.name FROM @schedules s CROSS APPLY (SELECT TOP 1 sc.name, sc.schedule_id FROM msdb.dbo.sysschedules sc",
+            "       WHERE sc.name COLLATE DATABASE_DEFAULT = s.name AND sc.enabled = s.enabled AND sc.freq_type = s.freq_type AND sc.freq_interval = s.freq_interval",
+            "         AND sc.freq_subday_type = s.freq_subday_type AND sc.freq_subday_interval = s.freq_subday_interval AND sc.freq_relative_interval = s.freq_relative_interval",
+            "         AND sc.freq_recurrence_factor = s.freq_recurrence_factor AND sc.active_start_date = s.active_start_date AND sc.active_end_date = s.active_end_date",
+            "         AND sc.active_start_time = s.active_start_time AND sc.active_end_time = s.active_end_time ORDER BY sc.schedule_id) x",
+            " WHERE EXISTS (SELECT 1 FROM msdb.dbo.sysjobschedules js JOIN msdb.dbo.sysjobs o ON o.job_id = js.job_id WHERE js.schedule_id = x.schedule_id AND o.name <> @name);",
             "DECLARE @expected NVARCHAR(MAX) = " + JobExpected.Trim() + ";",
             $"IF ISNULL(({JobSignature}), N'') COLLATE Latin1_General_BIN2 <> @expected COLLATE Latin1_General_BIN2",
             "BEGIN",

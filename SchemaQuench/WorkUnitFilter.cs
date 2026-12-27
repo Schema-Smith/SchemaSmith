@@ -31,16 +31,20 @@ internal sealed class WorkUnitFilter
     private readonly IReadOnlyList<string> _databases;
     private readonly IReadOnlyList<string> _schemas;
     private readonly StringComparer _databaseComparer;
+    private readonly bool _schemaNamesFold;
 
     /// <param name="databaseNamesFold">True when the server folds database names (MySQL/MariaDB with
     /// lower_case_table_names >= 1): it reports them in lowercase, so a configured <c>TestMain</c> must match a
-    /// discovered <c>testmain</c>.</param>
+    /// discovered <c>testmain</c>. True on SQL Server too where the server's collation ignores case.</param>
+    /// <param name="schemaNamesFold">True on SQL Server, where the database's collation decides: a name that matches no
+    /// discovered schema exactly matches one spelled in another case.</param>
     public WorkUnitFilter(IReadOnlyList<string> templates, IReadOnlyList<string> databases, IReadOnlyList<string> schemas,
-        bool databaseNamesFold = false)
+        bool databaseNamesFold = false, bool schemaNamesFold = false)
     {
         _templates = templates ?? [];
         _databases = databases ?? [];
         _schemas = schemas ?? [];
+        _schemaNamesFold = schemaNamesFold;
         _databaseComparer = databaseNamesFold ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
     }
 
@@ -58,13 +62,14 @@ internal sealed class WorkUnitFilter
         WarnIfSchemaFilterUnusable(discovered, warn);
 
         // Template-name matching is case-insensitive across the validator + filter trio.
-        // Database names follow the server: case-insensitive only when it folds them. Schema names
-        // stay case-sensitive -- engine-defined casing rules differ across SQL Server and PostgreSQL,
-        // and unifying them at this layer would mask real engine differences.
+        // Database names follow the server: case-insensitive only when it folds them. Schema names are matched
+        // exactly on PostgreSQL. On SQL Server an exact match in the same database comes first, since a case-sensitive database can hold
+        // two schemas apart only in case, and a name without one matches in any case.
+        var schemas = discovered.GroupBy(u => (u.TemplateName, u.DatabaseName)).ToDictionary(g => g.Key, g => ResolveSchemas(g.Select(u => u.SchemaName).ToList()));
         var filtered = discovered
             .Where(u => _templates.Count == 0 || _templates.Contains(u.TemplateName, StringComparer.OrdinalIgnoreCase))
             .Where(u => _databases.Count == 0 || _databases.Contains(u.DatabaseName, _databaseComparer))
-            .Where(u => _schemas.Count == 0 || string.IsNullOrEmpty(u.SchemaName) || _schemas.Contains(u.SchemaName))
+            .Where(u => _schemas.Count == 0 || string.IsNullOrEmpty(u.SchemaName) || schemas[(u.TemplateName, u.DatabaseName)].Contains(u.SchemaName))
             .ToList();
 
         if (filtered.Count == 0)
@@ -72,6 +77,12 @@ internal sealed class WorkUnitFilter
 
         return filtered;
     }
+
+    private HashSet<string> ResolveSchemas(List<string> discovered) =>
+        _schemas.SelectMany(wanted => !_schemaNamesFold || discovered.Contains(wanted)
+                ? [wanted]
+                : discovered.Where(d => string.Equals(d, wanted, StringComparison.OrdinalIgnoreCase)).DefaultIfEmpty(wanted))
+            .ToHashSet(StringComparer.Ordinal);
 
     private void ValidateFilterValues(IReadOnlyList<WorkUnit> discovered)
     {
@@ -87,7 +98,7 @@ internal sealed class WorkUnitFilter
 
         var details = new List<string>();
         // Templates use OrdinalIgnoreCase across the validator + filter trio; databases follow the server
-        // (see Apply); schemas keep ordinal comparison.
+        // and schemas the engine (see Apply).
         AppendUnknownDetail(details, "Target.Templates", _templates, discoveredTemplates,
             StringComparer.OrdinalIgnoreCase);
         AppendUnknownDetail(details, "Target.Databases", _databases, discoveredDatabases, _databaseComparer);
@@ -95,7 +106,8 @@ internal sealed class WorkUnitFilter
         // discovered. Otherwise Target.Schemas is a no-op (regular-template units bypass it)
         // and we surface that via the warning path in WarnIfSchemaFilterUnusable instead.
         if (discoveredSchemas.Count > 0)
-            AppendUnknownDetail(details, "Target.Schemas", _schemas, discoveredSchemas);
+            AppendUnknownDetail(details, "Target.Schemas", _schemas, discoveredSchemas,
+                _schemaNamesFold ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
         if (details.Count > 0)
             throw new RunFailedException(

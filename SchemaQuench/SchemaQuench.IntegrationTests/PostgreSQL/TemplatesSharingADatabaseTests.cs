@@ -38,6 +38,18 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
              WHERE "TableName" = 'p_b'
             """), Is.EqualTo("Tenant"), "the table's row and its index rows");
     }
+
+    // P_A in another template is another table, and was taken for the one that stays behind.
+    [Test]
+    public void ThePackagesLastTableRemoved_IsNamed_BesideATableApartOnlyInCase()
+    {
+        Deploy("v1", ("Main", ["p_a"]));
+
+        Deploy("v2", ("Main", []), ("Tenant", ["P_A"]));
+
+        Assert.That(WarningsNaming("declares no table"), Has.Count.EqualTo(1).And.All.Contain("public.p_a"));
+    }
+
     protected override string CreateDatabaseSql(string db) => $"CREATE DATABASE {db}";
     // WITH (FORCE) is PostgreSQL 13+; the floor is 12.
     protected override string DropDatabaseSql(string db) =>

@@ -26,7 +26,7 @@ public class TableQuench_RuleOnTypeChangeTests : BaseTableQuenchTests
         """;
 
     [Test]
-    public void AUserRuleReadingATypeChangingColumn_IsDropped_AndTheColumnChanges()
+    public void AUserRuleReadingATypeChangingColumn_IsThereAfterTheColumnChanges()
     {
         var table = $"rule_tc_{Guid.NewGuid().ToString("N")[..8]}";
         using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
@@ -45,7 +45,7 @@ public class TableQuench_RuleOnTypeChangeTests : BaseTableQuenchTests
             cmd.CommandText = $"SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'public.{table}'::regclass AND attname = 'code'";
             Assert.That(cmd.ExecuteScalar()?.ToString(), Is.EqualTo("character varying(20)"));
             cmd.CommandText = $"SELECT COUNT(*) FROM pg_rewrite WHERE ev_class = 'public.{table}'::regclass AND rulename = 'r_{table}'";
-            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(0), "the undeclared rule came off so the type could change");
+            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1), "the rule came off so the type could change, and is back");
         }
         finally
         {

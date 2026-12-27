@@ -35,10 +35,11 @@ public class MergeScriptTokenConfiguratorImpl : IMergeScriptTokenConfigurator
         var json = file.ReadAllText(templateJsonFile);
         var template = JsonText.ParseObject(json);
 
-        if (template["ScriptTokens"] is not JObject scriptTokens)
+        var tokensKey = JsonText.Key(template, "ScriptTokens");
+        if (template[tokensKey] is not JObject scriptTokens)
         {
             scriptTokens = new JObject();
-            template["ScriptTokens"] = scriptTokens;
+            template[tokensKey] = scriptTokens;
         }
 
         // Template tokens resolve relative to the template directory (not the package root), so the

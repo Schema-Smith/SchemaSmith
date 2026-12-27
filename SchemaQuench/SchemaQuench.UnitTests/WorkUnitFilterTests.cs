@@ -324,4 +324,27 @@ public class WorkUnitFilterTests
 
         Assert.That(result.Select(u => u.DatabaseName), Is.EqualTo(new[] { "testmain" }));
     }
+
+    [Test]
+    public void SchemaFilter_OnSqlServer_MatchesAnyCase_ButAnExactSpellingSelectsOnlyItself()
+    {
+        var discovered = new List<WorkUnit> { new("primary", "AppA", "Body", "Acme"), new("primary", "AppA", "Body", "acme"), new("primary", "AppA", "Body", "Globex") };
+        string[] Selected(string wanted) => new WorkUnitFilter([], [], [wanted], schemaNamesFold: true).Apply(discovered, warn: _ => { }).Select(u => u.SchemaName).ToArray();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Selected("GLOBEX"), Is.EqualTo(new[] { "Globex" }));
+            Assert.That(Selected("acme"), Is.EqualTo(new[] { "acme" }), "the exact spelling wins where two schemas differ only in case");
+            Assert.That(() => new WorkUnitFilter([], [], ["GLOBEX"]).Apply(discovered, warn: _ => { }), Throws.InstanceOf<RunFailedException>(), "PostgreSQL keeps them apart");
+        });
+    }
+
+    // The exact spelling in one database left out the other, which has the same tenant in another case.
+    [Test]
+    public void SchemaFilter_OnSqlServer_LooksForTheExactSpellingInEachDatabase()
+    {
+        var discovered = new List<WorkUnit> { new("primary", "AppA", "Body", "acme"), new("primary", "AppB", "Body", "Acme") };
+        var selected = new WorkUnitFilter([], [], ["acme"], schemaNamesFold: true).Apply(discovered, warn: _ => { });
+        Assert.That(selected.Select(u => $"{u.DatabaseName}.{u.SchemaName}"), Is.EqualTo(new[] { "AppA.acme", "AppB.Acme" }));
+    }
 }

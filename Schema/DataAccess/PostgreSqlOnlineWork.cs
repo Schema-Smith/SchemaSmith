@@ -5,6 +5,8 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using System.Text.RegularExpressions;
+using Npgsql;
 
 namespace Schema.DataAccess;
 
@@ -15,7 +17,9 @@ namespace Schema.DataAccess;
 /// its index behind, invalid, so that index is dropped and the build tried once more; a second failure is the deploy's,
 /// with the invalid index dropped first so the next deploy starts clean. A build that fails without leaving an invalid
 /// index (the name is taken by a valid index on another table) fails at once, and that index is left alone. A statement
-/// that fails for good runs its OnFailure first, which takes away the scratch check or key a refused validation leaves.
+/// that fails for good runs its OnFailure first, which takes away the scratch check or key a refused validation leaves, and
+/// a follow-up that fails takes away the index its statement built: a unique index left there refuses rows the key in force
+/// allows. The failure names the object the package declares, not the scratch one.
 /// </summary>
 /// <remarks>
 /// Public because whoever calls a table procedure with OnlineApply on must run the queue afterwards on the same session,
@@ -62,18 +66,45 @@ public static class PostgreSqlOnlineWork
         try
         {
             RunStatement(command, item, log);
+            RunFollowUp(command, item, log, logStatement);
         }
-        catch (DbException) when (!string.IsNullOrWhiteSpace(item.OnFailure))
+        catch (DbException e)
         {
-            TryUndo(command, item.OnFailure, log, logStatement);
+            if (!string.IsNullOrWhiteSpace(item.OnFailure)) TryUndo(command, item.OnFailure, log, logStatement);
+            if (e is PostgresException refused && NamedAsDeclared(refused, item.Description) is { } named) throw named;
             throw;
         }
+    }
 
-        if (!string.IsNullOrWhiteSpace(item.FollowUp))
+    private static void RunFollowUp(IDbCommand command, Item item, Action<string> log, Action<string> logStatement)
+    {
+        if (string.IsNullOrWhiteSpace(item.FollowUp)) return;
+        logStatement(item.FollowUp);
+        try
         {
-            logStatement(item.FollowUp);
             Execute(command, item.FollowUp);
         }
+        catch (DbException) when (item.CleanupIndex != null)
+        {
+            TryUndo(command, $"DROP INDEX CONCURRENTLY IF EXISTS {item.CleanupIndex}", log, logStatement);
+            throw;
+        }
+    }
+
+    private static readonly Regex ScratchName = new("ss_swap[cf]?_[0-9a-f]{16}", RegexOptions.CultureInvariant);
+    private static readonly Regex DescribedObject = new("^(?:Validating (?:constraint|foreign key)|Building (?:Index|Constraint)) (?<name>.+?)(?: concurrently)?$",
+                                                        RegexOptions.CultureInvariant | RegexOptions.Singleline);
+
+    // Null when the server's message names no scratch object.
+    internal static PostgresException NamedAsDeclared(PostgresException e, string description)
+    {
+        var described = DescribedObject.Match(description);
+        if (!described.Success || !ScratchName.IsMatch($"{e.MessageText} {e.Detail} {e.ConstraintName}")) return null;
+        var name = described.Groups["name"].Value;
+        return new PostgresException(Named(e.MessageText), e.Severity, e.InvariantSeverity, e.SqlState, Named(e.Detail), e.Hint, e.Position, e.InternalPosition,
+                                     e.InternalQuery, e.Where, e.SchemaName, e.TableName, e.ColumnName, e.DataTypeName, Named(e.ConstraintName), e.File, e.Line, e.Routine);
+
+        string Named(string text) => text == null ? null : ScratchName.Replace(text, _ => name);
     }
 
     private static void RunStatement(IDbCommand command, Item item, Action<string> log)

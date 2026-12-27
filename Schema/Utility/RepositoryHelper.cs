@@ -143,7 +143,7 @@ public static class RepositoryHelper
         var changed = false;
         if (existing.Platform == Platform.Unknown)
         {
-            json["Platform"] = platform.ToString();
+            json[JsonText.Key(json, "Platform")] = platform.ToString();
             changed = true;
         }
 
@@ -151,7 +151,8 @@ public static class RepositoryHelper
         if (order.All(t => !t.EqualsIgnoringCase(templateName)))
         {
             order.Add(templateName);
-            if (json["ScriptTokens"] is not JObject tokens) json["ScriptTokens"] = tokens = new JObject();
+            var tokensKey = JsonText.Key(json, "ScriptTokens");
+            if (json[tokensKey] is not JObject tokens) json[tokensKey] = tokens = new JObject();
             if (!tokens.Properties().Any(t => t.Name.EqualsIgnoringCase($"{templateName}Db")))
                 tokens[$"{templateName}Db"] = dbName;
             changed = true;
@@ -160,7 +161,7 @@ public static class RepositoryHelper
         var ordered = order.OrderBy(t => ClassifyTemplateEntry(productPath, t, templateName, isSchemaTemplate, file) ? 1 : 0).ToList();
         if (!ordered.SequenceEqual(existing.TemplateOrder))
         {
-            json["TemplateOrder"] = new JArray(ordered);
+            json[JsonText.Key(json, "TemplateOrder")] = new JArray(ordered);
             changed = true;
         }
 

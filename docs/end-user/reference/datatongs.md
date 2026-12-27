@@ -94,7 +94,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `Name` | string | _(required)_ | Table name in `schema.table` format. If no schema prefix is given, the platform default is assumed (`dbo` on SQL Server, `public` on PostgreSQL, the connection database on MySQL). On MySQL and MariaDB a prefix is ignored: every table is read from the connection's database. |
+| `Name` | string | _(required)_ | Table name in `schema.table` format. If no schema prefix is given, the platform default is assumed (`dbo` on SQL Server, `public` on PostgreSQL, the connection database on MySQL). On MySQL and MariaDB a prefix names a database, and must be `Source:Database`: a table of another one is refused, exit code `2`, before anything is written. |
 | `KeyColumns` | string | _(auto-detected)_ | Comma-separated column names for the row-matching key. When blank, auto-detected from the table's primary key or, on SQL Server and PostgreSQL, a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. Prefix a column with `*` for NULL-safe comparison on nullable keys. |
 | `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. |
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
@@ -688,7 +688,7 @@ Add `Schema` to the existing `Source` section in `DataTongs.settings.json`:
 }
 ```
 
-`Source:Schema` is a string naming the single source schema for this extraction run. All entries in the `Tables` array are resolved against this schema -- it is the only schema DataTongs touches in one schema-template run.
+`Source:Schema` is a string naming the single source schema for this extraction run, bare or in the engine's delimiters (`tenant_seed`, `[tenant_seed]`, `"tenant_seed"`). All entries in the `Tables` array are resolved against this schema -- it is the only schema DataTongs touches in one schema-template run.
 
 ### Mode constraints
 

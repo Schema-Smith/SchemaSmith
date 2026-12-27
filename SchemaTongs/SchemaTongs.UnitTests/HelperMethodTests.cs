@@ -570,6 +570,28 @@ public class HelperMethodTests
         Assert.That(table.CheckConstraints, Is.Empty, "the constraint moved onto the column, so it must not remain table-level");
     }
 
+    // PostgreSQL keeps names apart by case, and stores the first 63 bytes of a longer one.
+    [Test]
+    public void DemoteSingleColumnChecks_MatchesTheNameAsTheServerStoresIt()
+    {
+        var column = new string('c', 40);
+        var tableName = new string('t', 40);
+        var stored = $"CK_{tableName}_{column}"[..63];
+        var table = new PostgreSqlTable
+        {
+            Name = tableName,
+            Columns = [new PostgreSqlColumn { Name = column }],
+            CheckConstraints = [new CheckConstraint { Name = stored, Expression = "a > 0" }, new CheckConstraint { Name = $"ck_{tableName}_{column}"[..63], Expression = "a > 1" }]
+        };
+        SchemaTongs.DemoteSingleColumnChecksToColumnLevel(table, new Dictionary<string, string> { [stored] = column, [table.CheckConstraints[1].Name] = column });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(((PostgreSqlColumn)table.Columns[0]).CheckExpression, Is.EqualTo("a > 0"), "the check SchemaQuench names for the column goes back on the column");
+            Assert.That(table.CheckConstraints.ConvertAll(c => c.Expression), Is.EqualTo(new[] { "a > 1" }), "a check of the user's own name keeps its name");
+        });
+    }
+
     [Test]
     public void DemoteSingleColumnChecks_UserNamedConstraint_StaysTableLevel()
     {

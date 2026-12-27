@@ -105,6 +105,26 @@ public class ResolvedSqlArtifactWriterTests
         }
     }
 
+    // Before/01.sql and After/01.sql, or two tenants apart in case on Windows: the second failure took the first one's file.
+    [Test]
+    public void WriteFailureArtifact_TwoFailuresAskingForOneName_KeepAFileEach_AndTheSameFailureItsOwn()
+    {
+        var dir = Path.Join(Path.GetTempPath(), $"rsaw_{Guid.NewGuid():N}");
+        var owner = ResolvedSqlArtifactWriter.OwnerLine("P", "srv", "db", "");
+        string Write(string script, string sql) => Path.GetFileName(ResolvedSqlArtifactWriter.WriteFailureArtifact(dir, owner, $"Failed: srv.db [{script}]", new List<string> { sql }, 0, "Failed 01.sql"));
+        try
+        {
+            Assert.That(new[] { Write("Before/01.sql", "SELECT 1"), Write("After/01.sql", "SELECT 2"), Write("Before/01.sql", "SELECT 3") },
+                Is.EqualTo(new[] { "Failed 01.sql", "Failed 01~2.sql", "Failed 01.sql" }));
+            Assert.That(File.ReadAllText(Path.Join(dir, "Failed 01~2.sql")), Does.Contain("SELECT 2"));
+            Assert.That(File.ReadAllText(Path.Join(dir, "Failed 01.sql")), Does.Contain("SELECT 3"));
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
     [Test]
     public void WriteFailureArtifact_LabelSanitizingOverload_SanitizesLabelIntoFileName_AndWritesContent()
     {

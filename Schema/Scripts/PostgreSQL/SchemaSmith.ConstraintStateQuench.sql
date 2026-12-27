@@ -8,7 +8,8 @@
 -- CONSTRAINT), which fails when rows violate it -- the engine reporting the truth. Validated false over a validated
 -- constraint changes nothing: PostgreSQL cannot un-validate. An omitted attribute leaves the live state alone, so a
 -- package written before the attributes existed never validates a constraint created NOT VALID nor enforces one made
--- NOT ENFORCED by hand; a package converges what it declares. Below 18, NOT ENFORCED follows UnsupportedFeaturePolicy: 'fail' aborts naming
+-- NOT ENFORCED by hand; a package converges what it declares. The exception is a constraint a deploy added NOT VALID itself
+-- and did not get validated (NotePendingValidation): that deploy is not finished, so it is validated here. Below 18, NOT ENFORCED follows UnsupportedFeaturePolicy: 'fail' aborts naming
 -- the constraints, 'warn' records a downgraded manifest row per constraint and leaves it enforced.
 -- OnlineApply (OFF, PREFER, REQUIRE; a table's own value over it): on an existing table a validation runs after this
 -- procedure (DeferOnlineWork), alone, so it scans under VALIDATE's own weaker lock rather than inside this transaction.
@@ -21,20 +22,50 @@ DECLARE
   v_pg18 BOOLEAN := "SchemaSmith"."ServerVersionNum"() >= 18;
 BEGIN
   RAISE NOTICE 'Converge constraint enforcement and validation';
+  -- A note is kept only while the constraint it names is there and NOT VALID.
+  IF NOT p_WhatIf THEN
+    DELETE FROM "SchemaSmith"."ExpressionMap" m
+     WHERE m."ObjectKind" = 'CONSTRAINT' AND m."Slot" = 'validation'
+       AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint con
+                        WHERE con.conrelid = to_regclass("SchemaSmith"."QuoteName"(m."ObjectSchema") || '.' || "SchemaSmith"."QuoteName"(m."ObjectTable"))
+                          AND con.conname = m."ObjectName" AND NOT con.convalidated);
+  END IF;
   DROP TABLE IF EXISTS temp_constraint_states;
   CREATE TEMPORARY TABLE temp_constraint_states AS
     SELECT d."ObjectType", d."TableSchema", d."TableName", d."Name",
            COALESCE(d."EnforcedDeclared", "SchemaSmith"."ConstraintEnforced"(con.oid)) AS "Enforced",
-           COALESCE(d."ValidatedDeclared", con.convalidated) AS "Validated",
+           COALESCE(d."ValidatedDeclared",
+                    con.convalidated
+                    OR (EXISTS (SELECT 1 FROM "SchemaSmith"."ExpressionMap" m
+                                 WHERE m."ObjectSchema" = d."TableSchema" AND m."ObjectTable" = d."TableName" AND m."ObjectKind" = 'CONSTRAINT'
+                                   AND m."ObjectName" = d."Name" AND m."Slot" = 'validation')
+                        -- Added by this run, its validation queued already.
+                        AND NOT "SchemaSmith"."OnlineWorkQueued"('ALTER TABLE ' || "SchemaSmith"."QuoteName"(d."TableSchema") || '.' || "SchemaSmith"."QuoteName"(d."TableName") ||
+                                                                 ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(d."Name") || ';'))) AS "Validated",
            "SchemaSmith"."ConstraintEnforced"(con.oid) AS "LiveEnforced",
            con.convalidated AS "LiveValidated"
       FROM (SELECT 'constraint' AS "ObjectType", "TableSchema", "TableName", "Name", "EnforcedDeclared", "ValidatedDeclared" FROM temp_checks
+            UNION ALL
+            -- A check written on a column has no state attributes of its own.
+            SELECT 'constraint', c."TableSchema", c."TableName", ('CK_' || c."TableName" || '_' || c."Name")::NAME::TEXT, NULL::BOOLEAN, NULL::BOOLEAN
+              FROM temp_columns c
+             WHERE NULLIF(c."CheckExpression", '') IS NOT NULL
+               AND NOT EXISTS (SELECT 1 FROM temp_checks tc WHERE tc."TableSchema" = c."TableSchema" AND tc."TableName" = c."TableName" AND tc."Name" = ('CK_' || c."TableName" || '_' || c."Name")::NAME::TEXT)
             UNION ALL
             SELECT 'foreignKey', "TableSchema", "TableName", "Name", "EnforcedDeclared", "ValidatedDeclared" FROM temp_fks) d
       JOIN pg_catalog.pg_constraint con
         ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(d."TableSchema") || '.' || "SchemaSmith"."QuoteName"(d."TableName"))
        AND con.conname = d."Name"
        AND con.contype IN ('c', 'f');
+  -- Declared NOT VALID, it is as the package wants it.
+  IF NOT p_WhatIf THEN
+    DELETE FROM "SchemaSmith"."ExpressionMap" m
+     USING temp_constraint_states s
+     WHERE NOT s."Validated" AND NOT s."LiveValidated" AND m."ObjectKind" = 'CONSTRAINT' AND m."Slot" = 'validation'
+       AND m."ObjectSchema" = s."TableSchema" AND m."ObjectTable" = s."TableName" AND m."ObjectName" = s."Name"
+       AND NOT "SchemaSmith"."OnlineWorkQueued"('ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
+                                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(s."Name") || ';');
+  END IF;
 
   IF NOT v_pg18 AND EXISTS (SELECT 1 FROM temp_constraint_states WHERE NOT "Enforced") THEN
     IF "SchemaSmith"."UnsupportedFeaturePolicy"() = 'fail' THEN
@@ -79,7 +110,8 @@ BEGIN
                                'ALTER TABLE ' || "SchemaSmith"."QuoteName"(s."TableSchema") || '.' || "SchemaSmith"."QuoteName"(s."TableName") ||
                                ' VALIDATE CONSTRAINT ' || "SchemaSmith"."QuoteName"(s."Name") || ';' AS "Validate",
                                'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Mode") VALUES (pg_backend_pid(), ''' || REPLACE((s."ObjectType")::TEXT, '''', '''''') || ''', ''' ||
-                               REPLACE((s."TableSchema" || '.' || s."TableName" || '.' || s."Name")::TEXT, '''', '''''') || ''', ''modified'', ''online'');' AS "Audit") v
+                               REPLACE((s."TableSchema" || '.' || s."TableName" || '.' || s."Name")::TEXT, '''', '''''') || ''', ''modified'', ''online'');' ||
+                               CHR(10) || "SchemaSmith"."ForgetPendingValidation"(s."TableSchema", s."TableName", s."Name") AS "Audit") v
     WHERE (s."ObjectType" = 'foreignKey' AND NOT s."Enforced" AND s."LiveEnforced" AND v_pg18)
        OR (s."ObjectType" = 'foreignKey' AND s."Enforced" AND NOT s."LiveEnforced")
        OR (s."Enforced" AND s."Validated" AND s."LiveEnforced" AND NOT s."LiveValidated");

@@ -35,6 +35,14 @@ public static class JsonText
         return token;
     }
 
+    /// <summary>
+    /// The key as the file spells it, or <paramref name="name"/> where it has none. The package loader takes a key in any
+    /// case, so a reader of the raw JSON that looked for one spelling missed what the deploy uses, and a writer added the
+    /// key a second time.
+    /// </summary>
+    public static string Key(JObject json, string name) =>
+        json.Property(name, System.StringComparison.OrdinalIgnoreCase)?.Name ?? name;
+
     public static JObject ParseObject(string json) =>
         Parse(json) as JObject ?? throw new JsonReaderException("Error reading JObject: the JSON is not an object.");
 

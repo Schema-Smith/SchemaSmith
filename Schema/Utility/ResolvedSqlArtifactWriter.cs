@@ -104,8 +104,11 @@ public static class ResolvedSqlArtifactWriter
     /// <summary>Builds a failing script's artifact and writes it to disk.</summary>
     /// <returns>The full path written, for surfacing in the log.</returns>
     public static string WriteFailureArtifact(string directory, string owner, string header, IReadOnlyList<string> batches,
-        int failingBatchIndex, string fileName) =>
-        Write(directory, fileName, BuildArtifact(owner, header, batches, failingBatchIndex));
+        int failingBatchIndex, string fileName)
+    {
+        var content = BuildArtifact(owner, header, batches, failingBatchIndex);
+        lock (NameLock) return Write(directory, FreeName(directory, fileName, content), content);
+    }
 
     /// <summary>
     /// Label-sanitizing overload: callers pass a raw <paramref name="label"/> (e.g. a
@@ -123,4 +126,27 @@ public static class ResolvedSqlArtifactWriter
             Path.GetInvalidFileNameChars().Contains(c) ? '_' : c));
         return WriteFailureArtifact(directory, owner, header, batches, failingBatchIndex, fileNameFromSafeLabel(safeLabel));
     }
+
+    private static readonly System.Threading.Lock NameLock = new();
+
+    // Two failures of one run can ask for one file: scripts of the same name in two folders, or two tenants apart only in
+    // case where the file system ignores it. The second took the first's file, and both lines in the log named it. The
+    // same script failing again (its first four lines are the same) takes its own file.
+    private static string FreeName(string directory, string fileName, string content)
+    {
+        var file = FileWrapper.GetFromFactory();
+        var candidate = fileName;
+        for (var n = 2; n < 1000; n++)
+        {
+            var path = Path.Join(directory, candidate);
+            if (!file.Exists(path)) return candidate;
+            var existing = file.ReadAllText(path) ?? "";
+            if (ReadOwner(FirstLines(existing, 1))?.Run != RunId || FirstLines(existing, 4) == FirstLines(content, 4)) return candidate;
+            candidate = $"{Path.GetFileNameWithoutExtension(fileName)}~{n}{Path.GetExtension(fileName)}";
+        }
+        return fileName;
+    }
+
+    private static string FirstLines(string text, int count) =>
+        string.Join('\n', text.Split('\n', count + 1).Take(count).Select(l => l.TrimEnd('\r')));
 }

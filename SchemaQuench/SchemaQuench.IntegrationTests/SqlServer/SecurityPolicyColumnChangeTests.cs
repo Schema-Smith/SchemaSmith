@@ -39,6 +39,7 @@ public class SecurityPolicyColumnChangeTests : ObjectScriptDeployFixture
         Exec("IF OBJECT_ID(N'dbo.spc_own_rows') IS NOT NULL DROP SECURITY POLICY dbo.spc_own_rows");
         Exec("DROP FUNCTION IF EXISTS dbo.fn_spc_own");
         Exec("DROP TABLE IF EXISTS dbo.spc_secret, dbo.spc_held");
+        Exec("DROP FUNCTION IF EXISTS dbo.fn_spc_ten");
         Exec("DROP USER IF EXISTS spc_reader");
     }
 
@@ -87,6 +88,58 @@ public class SecurityPolicyColumnChangeTests : ObjectScriptDeployFixture
         Exec("CREATE USER spc_reader WITHOUT LOGIN; GRANT SELECT ON dbo.spc_secret TO spc_reader");
         Assert.That(PoliciesInForce(), Is.EqualTo(1), "setup: the filter is in force");
         WriteTables("BIGINT", rebuild);
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AFilteredColumnMadeComputed_KeepsTheFilterInForce(bool functionComesLater)
+    {
+        DeployedWithTheFilter(false, false);
+        if (functionComesLater)
+        {
+            WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+            WriteFile("Between", "ten.sql", "CREATE OR ALTER FUNCTION dbo.fn_spc_ten(@n INT) RETURNS BIGINT WITH SCHEMABINDING AS BEGIN RETURN @n * 10 END");
+        }
+        WriteFile("Tables", "spc_secret.json", $$"""
+            { "Schema": "[dbo]", "Name": "[spc_secret]",
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
+                           { "Name": "[amt]", "DataType": "BIGINT", "Nullable": true, "ComputedExpression": "{{(functionComesLater ? "[dbo].[fn_spc_ten]([id])" : "[id]*(10)")}}" } ],
+              "Indexes": [ { "Name": "[pk_spc_secret]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
+            """);
+
+        Deploy();
+
+        using var reader = OpenAnother();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count("SELECT COUNT(*) FROM sys.computed_columns WHERE [object_id] = OBJECT_ID('dbo.spc_secret')"), Is.EqualTo(1));
+            Assert.That(PoliciesInForce(), Is.EqualTo(1));
+            Assert.That(RowsTheReaderSees(reader), Is.EqualTo("1"), "the filter still hides the other row");
+        });
+    }
+
+    // The policy cannot be created again over a column that is gone.
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    public void AFilteredColumnRemovedFromThePackage_StopsTheDeployByName(bool whatIf, bool columnsStay)
+    {
+        DeployedWithTheFilter(false, false);
+        WriteFile("Tables", "spc_secret.json", """
+            { "Schema": "[dbo]", "Name": "[spc_secret]",
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "[pk_spc_secret]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
+            """);
+
+        var run = Deploy(whatIf: whatIf, keepColumns: columnsStay, expectSuccess: columnsStay);
+
+        Assert.Multiple(() =>
+        {
+            if (!columnsStay) Assert.That(run.Failure?.Error ?? "", Does.Contain("security policy [dbo].[spc_own_rows]").And.Contain("[dbo].[spc_secret].[amt]"));
+            Assert.That(run.Log, Has.None.Contains("Drop security policy"), "nothing was dropped");
+            Assert.That(AmountType(), Is.EqualTo("int"));
+            Assert.That(PoliciesInForce(), Is.EqualTo(1));
+        });
     }
 
     // The table is held while its filter is off, so its change is not an online one, and Require must not make it.

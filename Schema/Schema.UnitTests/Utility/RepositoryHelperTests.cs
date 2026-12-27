@@ -769,6 +769,23 @@ public class RepositoryHelperTests
         _file.DidNotReceive().WriteAllText(FakeProductFile, Arg.Any<string>());
     }
 
+    // The loader reads these keys in any case and adds a second list to the first, so a second spelling doubled the order.
+    [Test]
+    public void UpdateOrInitRepository_KeysInAnotherCase_AreUpdatedInPlace()
+    {
+        _file.Exists(FakeProductFile).Returns(true);
+        _file.ReadAllText(FakeProductFile).Returns("""{ "name": "P", "platform": "SqlServer", "templateOrder": [ "Main" ], "scriptTokens": { "Env": "dev" } }""");
+        var written = "";
+        _file.When(f => f.WriteAllText(FakeProductFile, Arg.Any<string>())).Do(ci => written = ci.ArgAt<string>(1));
+
+        RepositoryHelper.UpdateOrInitRepository(FakeProductPath, productName: "P", templateName: "Audit", dbName: "audit_db",
+            platform: Platform.SqlServer);
+
+        var json = Newtonsoft.Json.Linq.JObject.Parse(written);
+        Assert.That(json.Properties().Select(p => p.Name), Is.EqualTo(new[] { "name", "platform", "templateOrder", "scriptTokens" }));
+        Assert.That(json["templateOrder"]!.ToObject<string[]>(), Is.EqualTo(new[] { "Main", "Audit" }));
+    }
+
     [Test]
     public void UpdateOrInitRepository_ANewTemplate_AddsOnlyItsOrderAndToken_AndKeepsEveryOtherKey()
     {

@@ -103,6 +103,7 @@ public static class ConfigHelper
     // A run that took a suffix leaves its logs behind once archived; one whose process has ended no longer holds them.
     private static void RemoveLogsOfEndedRuns(List<string> logFiles)
     {
+        RemoveOldSummaries(logFiles.Select(Path.GetDirectoryName).Distinct());
         foreach (var logFile in logFiles)
         {
             var directory = Path.GetDirectoryName(logFile);
@@ -122,6 +123,27 @@ public static class ConfigHelper
                 {
                     // Left as it is.
                 }
+            }
+        }
+    }
+
+    // Such a run's deployment summary is read after the run has ended, so it stays a day.
+    private static void RemoveOldSummaries(IEnumerable<string> directories)
+    {
+        foreach (var path in directories.Where(Directory.Exists).SelectMany(d => Directory.GetFiles(d, "SchemaQuench - Summary.*", SearchOption.TopDirectoryOnly)))
+        {
+            if (!Regex.IsMatch(Path.GetFileName(path), @"\.\d+\.(json|md)$") || File.GetLastWriteTimeUtc(path) > DateTime.UtcNow.AddDays(-1)) continue;
+            try
+            {
+                File.Delete(path);
+            }
+            catch (IOException)
+            {
+                // Left as it is.
+            }
+            catch (UnauthorizedAccessException)
+            {
+                // Left as it is.
             }
         }
     }

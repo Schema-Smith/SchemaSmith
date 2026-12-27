@@ -106,6 +106,15 @@ public class SecurityPolicyExtractionTests
             Run(cmd, "ALTER SECURITY POLICY sec.[Sales Filter] WITH (STATE = OFF)");
             Run(cmd, script);
             Assert.That(Signature(cmd), Is.EqualTo(Signature(_db)), "one that differs is replaced with the declared one");
+
+            // Case is data inside a predicate's string: a policy differing only in it kept filtering by the old value.
+            foreach (var value in new[] { "east", "EAST" })
+            {
+                OnDb(_db, source => Run(source, $"ALTER SECURITY POLICY sec.[Sales Filter] ALTER FILTER PREDICATE sec.fn_rep(N'{value}') ON dbo.Sales"));
+                Extract();
+                Run(cmd, File.ReadAllText(scriptFile));
+                Assert.That(Signature(cmd), Does.Contain(value), "a value that differs only in case is replaced too");
+            }
         });
     }
 

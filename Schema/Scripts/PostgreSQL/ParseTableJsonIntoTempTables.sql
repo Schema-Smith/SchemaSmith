@@ -32,7 +32,7 @@
                 ELSE COALESCE(elem ->> 'OldName', '') END AS "OldName",
            COALESCE((elem ->> 'RowLevelSecurity')::BOOLEAN, false) AS "RowLevelSecurity",
            COALESCE((elem ->> 'ForceRowLevelSecurity')::BOOLEAN, false) AS "ForceRowLevelSecurity",
-           COALESCE(elem ->> 'AccessMethod', '') AS "AccessMethod",
+           LOWER(COALESCE(elem ->> 'AccessMethod', '') COLLATE "C") AS "AccessMethod",
            -- Empty means "placement not managed here", NOT "the database default" -- the FileGroup
            -- contract. Treating unset as the default fails every object a DBA placed elsewhere on its
            -- SECOND deploy, in packages that never mentioned placement.
@@ -266,11 +266,12 @@
                              WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SMALLINT' THEN 'INT2'
                              WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SMALLSERIAL' THEN 'SERIAL2'
                              WHEN TRIM(UPPER("DataType" COLLATE "C")) = 'SERIAL' THEN 'SERIAL4'
-                             WHEN "DataType" COLLATE "C" ILIKE 'bit varying%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bit varying', 'VARBIT', 'i')
-                             WHEN "DataType" COLLATE "C" ILIKE 'character varying%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character varying', 'VARCHAR', 'i')
-                             WHEN "DataType" COLLATE "C" ILIKE 'character%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character', 'CHAR', 'i')
-                             WHEN "DataType" COLLATE "C" ILIKE 'decimal%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'decimal', 'NUMERIC', 'i')
-                             WHEN "DataType" COLLATE "C" ILIKE 'bpchar%' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bpchar', 'CHAR', 'i')
+                             -- Whole words only, and not the schema of a type of the user's: characters.kind, character.kind.
+                             WHEN "DataType" COLLATE "C" ~* '^bit varying\M(?!\.)' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bit varying', 'VARBIT', 'i')
+                             WHEN "DataType" COLLATE "C" ~* '^character varying\M(?!\.)' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character varying', 'VARCHAR', 'i')
+                             WHEN "DataType" COLLATE "C" ~* '^character\M(?!\.)' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'character', 'CHAR', 'i')
+                             WHEN "DataType" COLLATE "C" ~* '^decimal\M(?!\.)' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'decimal', 'NUMERIC', 'i')
+                             WHEN "DataType" COLLATE "C" ~* '^bpchar\M(?!\.)' THEN REGEXP_REPLACE("DataType" COLLATE "C", 'bpchar', 'CHAR', 'i')
                              -- The four SQL-standard datetime spellings. The catalog reports udt_name --
                              -- timestamptz, timetz, timestamp, time -- and these were the gap this list's
                              -- own note predicted: it "was written against reported cases, not derived from
@@ -355,7 +356,7 @@
            COALESCE(celem ->> 'IncludeColumns', '') AS "IncludeColumns",
            -- A temporal key's backing index is GiST, implied by the flag rather than declared.
            CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 AND COALESCE((celem ->> 'WithoutOverlaps')::BOOLEAN, false) THEN 'gist'
-                ELSE COALESCE(celem ->> 'AccessMethod', 'btree') END AS "AccessMethod",
+                ELSE LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C") END AS "AccessMethod",
            COALESCE(celem ->> 'Tablespace', '') AS "Tablespace",
            COALESCE(celem ->> 'FilterExpression', '') AS "FilterExpression",
            celem ->> 'Description' AS "Description",
@@ -379,7 +380,7 @@
            -- when nobody set one; only a declared value is written into the CREATE (IndexWithClause).
            COALESCE(NULLIF((celem ->> 'FillFactor')::INT2, 0),
                     "SchemaSmith"."IndexFillFactorDefault"(CASE WHEN "SchemaSmith"."ServerVersionNum"() >= 18 AND COALESCE((celem ->> 'WithoutOverlaps')::BOOLEAN, false) THEN 'gist'
-                                                                ELSE COALESCE(celem ->> 'AccessMethod', 'btree') END)) AS "FillFactor",
+                                                                ELSE LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C") END)) AS "FillFactor",
            NULLIF((celem ->> 'FillFactor')::INT2, 0) IS NOT NULL AS "FillFactorDeclared",
            -- Index storage parameters (the WITH clause), canonicalised as key=value pairs sorted by key so
            -- reloptions' own ordering does not matter, with fillfactor excluded (FillFactor owns it). This is
@@ -514,7 +515,7 @@
            elem ->> 'Name' AS "TableName",
            celem ->> 'Name' AS "Name",
            (celem ->> 'ExcludeColumns')::JSON AS "ExcludeColumns",
-           COALESCE(celem ->> 'AccessMethod', '') AS "AccessMethod",
+           LOWER(COALESCE(celem ->> 'AccessMethod', '') COLLATE "C") AS "AccessMethod",
            COALESCE(celem ->> 'FilterExpression', '') AS "FilterExpression",
            COALESCE((celem ->> 'Deferrable')::BOOLEAN, false) AS "Deferrable",
            COALESCE((celem ->> 'InitiallyDeferred')::BOOLEAN, false) AS "InitiallyDeferred",

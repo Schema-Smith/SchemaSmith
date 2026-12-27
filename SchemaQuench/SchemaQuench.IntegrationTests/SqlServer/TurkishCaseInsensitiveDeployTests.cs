@@ -107,6 +107,7 @@ public class TurkishCaseInsensitiveDeployTests(IngestEncoding encoding) : Object
         Deploy(settings: new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = "fail", ["Target:AcceptDestructive"] = "dbo.TK_ACCEPT.B" });
 
         Assert.That(Scalar("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.tk_accept') AND name = 'b'"), Is.EqualTo(0));
+        Exec("DROP TABLE [dbo].[tk_accept]");
     }
 
     // The key column exists as KİMLİK and the package says kimlik: one column in this database, so the key and its index

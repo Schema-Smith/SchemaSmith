@@ -290,8 +290,8 @@ BEGIN
 
         IF @existingObjectId IS NOT NULL
         BEGIN
-            -- Compare definitions (normalize whitespace, case-insensitive)
-            DECLARE @normNew NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@defn)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            -- Compare definitions (blanks and case count only inside a string, and case in names where the database tells it apart)
+            DECLARE @normNew NVARCHAR(MAX) = SchemaSmith.fn_FoldOutsideStrings(@defn);
             -- Extract SELECT from existing full definition
             DECLARE @existingSelect NVARCHAR(MAX);
             DECLARE @bindPos INT = CHARINDEX('SCHEMABINDING', UPPER(@existingDef COLLATE Latin1_General_BIN2));
@@ -307,9 +307,9 @@ BEGIN
             ELSE
                 SET @existingSelect = @existingDef;
 
-            DECLARE @normExisting NVARCHAR(MAX) = REPLACE(REPLACE(REPLACE(LOWER(LTRIM(RTRIM(@existingSelect)) COLLATE Latin1_General_BIN2), CHAR(13), ''), CHAR(10), ' '), '  ', ' ');
+            DECLARE @normExisting NVARCHAR(MAX) = SchemaSmith.fn_FoldOutsideStrings(@existingSelect);
 
-            IF @normNew != @normExisting
+            IF @normNew COLLATE Latin1_General_BIN2 != @normExisting COLLATE Latin1_General_BIN2
             BEGIN
                 SET @needsRecreate = 1;
                 -- Drop existing: nonclustered → clustered → view

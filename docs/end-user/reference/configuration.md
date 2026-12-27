@@ -192,7 +192,7 @@ A `--Key=value` override sits at the top of the [configuration hierarchy](#confi
 
 Three things to keep in mind:
 
-- A key with no `:` in it takes `=` or `:` before its value: `--MaxThreads=4` and `--MaxThreads:4` are the same, and so are `--Target__Server=prod-db` and `--Target__Server:prod-db`. A key nested with `:` needs `=`: `--Target:Server=prod-db` sets `Target:Server`. Without an `=`, the first `:` ends the key, so `--Target:Server:prod-db` sets nothing: everything after the first `:` becomes the value of a top-level `Target` key, which no tool reads and none warns about. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
+- A key with no `:` in it takes `=` or `:` before its value: `--MaxThreads=4` and `--MaxThreads:4` are the same, and so are `--Target__Server=prod-db` and `--Target__Server:prod-db`. A key nested with `:` needs `=`: `--Target:Server=prod-db` sets `Target:Server`. Without an `=`, the first `:` ends the key, so `--Target:Server:prod-db` would give a value to the whole `Target` section. No tool reads that, so the run stops with exit code `2` before anything happens, and the message shows the form that works. `--Target=x` stops it too. The named switches (`--LogPath`, `--ConfigFile`, `--ConnectionString`) accept either separator.
 - `--ConnectionString` still bypasses the individual connection settings. If you pass both `--ConnectionString` and a `--Source__Server=` / `--Target__Server=` override, the full connection string wins for connecting.
 - Few overrides are range-checked for you. `MaxThreads`, for one, accepts `1` to `20`: a value outside that range, or one that is not a whole number, falls back to the default of `10`, with a warning in the progress log naming the value.
 
@@ -234,7 +234,7 @@ Each tool therefore checks the settings it was given against the settings it act
 WARN  Configuration key 'Target:Sever' is not read by SchemaQuench and will have no effect. Check for a typo.
 ```
 
-It covers every configuration source -- settings file, `SmithySettings_` environment variables, and `--Key=value` overrides on the command line all land in the same configuration and are all checked. A bare switch the tool does not recognize, such as `--NoSuchSwitch`, is stricter: it stops the run before anything happens (`Not recognized: … Nothing was run.`, exit code `2`).
+It covers every configuration source -- settings file, `SmithySettings_` environment variables, and `--Key=value` overrides on the command line all land in the same configuration and are all checked. A bare switch the tool does not recognize, such as `--NoSuchSwitch`, is stricter: it stops the run before anything happens (`Not recognized: … Nothing was run.`, exit code `2`). One with a value, such as `--NoSuchSwitch=1`, gets the warning above.
 
 Four things are **not** reported:
 
@@ -440,8 +440,10 @@ Both log files are overwritten at the start of each run. Previous runs are prese
 
 Two runs can share a log directory: two deployments started at once from one install, or two jobs on one CI agent. When
 another run still has the usual files open, the second run writes its own instead, with its process id before `.log`
-(`SchemaQuench - Progress.12345.log`), and its first progress line says so. Its archive below holds only its own logs,
-under the usual names. A later run removes such files once no run has them open.
+(`SchemaQuench - Progress.12345.log`), and its first progress line says so. Its deployment summary takes the same number
+(`SchemaQuench - Summary.12345.json` and `.md`), and the `Deployment summary written:` line names it, so read the path from
+there or set your own with `--report`. Its archive below holds only its own files, under the usual names. A later run removes
+such logs once no run has them open, and such a summary after a day.
 
 ### Console output
 
@@ -517,7 +519,7 @@ When a tool finishes (whether successfully or after an error), it backs up its l
 
 1. Determines the log directory (`--LogPath` value, or the executable directory if not specified).
 2. Creates a numbered subdirectory: `<ToolName>.0001`. If that directory already exists, it increments: `.0002`, `.0003`, and so on.
-3. Copies this run's log files (`<ToolName> - *.log`) into the new subdirectory, never those of another run writing to the same directory at the same time. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them when it is in the log directory, which is where it is written unless `--report` sends it elsewhere.
+3. Copies this run's log files (`<ToolName> - *.log`) into the new subdirectory, never those of another run writing to the same directory at the same time. SchemaQuench's deployment summary (`SchemaQuench - Summary.json` and `SchemaQuench - Summary.md`) is copied with them, unless `--report` sent it elsewhere. A run that writes no summary, such as `--TestConnection`, archives none.
 
 The base log files in the log directory are **not deleted** after backup. Each run overwrites the base files and writes a copy into a new numbered subdirectory. This preserves the history of every run while keeping the base files current with the latest.
 
@@ -551,6 +553,8 @@ SchemaQuench - Quench Modified Tables prod-db.NorthwindClone.sql
 SchemaQuench - Quench Indexes prod-db.NorthwindClone.sql
 SchemaQuench - Parse Table Json prod-db.NorthwindClone.sql
 ```
+
+When two failures of one run would share a name, such as `Before/01.sql` and `After/01.sql`, the second file gets `~2` before its extension.
 
 **The files hold the real values.** Every token is expanded, so you can open the file, connect to the target and reproduce the failure. They are for local debugging only: do not attach one to a support ticket or a CI artifact. Every file opens with two comment lines, one naming the product, server, database, schema and the run that wrote it, and one saying it holds real values.
 
@@ -745,6 +749,9 @@ exit code `2`, because a typo must not quietly disarm the setting.
   are replaced by the expression's, and a generated column turned plain comes back empty where the engine cannot keep
   its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed or
   `IDENTITY`.
+
+**Accepting a column's drop accepts the column only.** On PostgreSQL, a view or other object that reads the column and is not
+in the package [stops the deploy](schemaquench.md#a-column-you-remove-on-postgresql) under any value of this setting.
 
 A drop the deploy does not make is not destructive: with `DropTablesRemovedFromProduct` or
 `DropColumnsRemovedFromProduct` off, or under `PreventDrop`, nothing is dropped and nothing is refused. A change the
@@ -984,7 +991,8 @@ guessing:
   On MySQL and MariaDB a key is put back without checking rows (`foreign_key_checks = 0`), so a child row written
   between the swap and that step with no matching parent row is kept, where on SQL Server and PostgreSQL a key that
   checked its rows stops the deploy on it.
-  If a deploy stops before that step, the next one puts them back, on SQL Server enabled and trusted and on
+  A deploy that fails before that step puts them back before it ends, or warns that one is off when the rebuilt table
+  has no key for it yet. If the deploy is killed instead, the next one puts them back, on SQL Server enabled and trusted and on
   PostgreSQL validated and enforced, whatever state they had. For each key that comes back stronger than it was it
   prints a warning naming the state the key had and the state it has now, and its summary row carries the reason
   `restoredStrongerThanRecorded`. If existing rows violate such a key, that deploy stops and names the key, with the
@@ -1218,20 +1226,33 @@ leave the old one in force.
 A changed index that is not unique is dropped inside its step and built again after it, so the table is without that index
 between the two. A unique one stays until its replacement, built as `ss_swap_` followed by sixteen hexadecimal digits,
 takes its place; when the rows refuse the new one, the deploy fails, the temporary index is removed and the old one stays.
- A concurrent build that fails (a unique index over duplicate rows, a lock that timed out) leaves an invalid
+A concurrent build that fails (a unique index over duplicate rows, a lock that timed out) leaves an invalid
 index behind: SchemaQuench drops it and builds once more, and a second failure fails the deploy with the invalid index
 removed. The drop waits for the same sessions the build did, so when another session still holds the table it cannot
 run either: the deploy says so and leaves the index invalid -- queries do not use it -- and the next deploy finds it
 invalid and builds it. With `OnlineApply` set, set [`Target:LockTimeoutSeconds`](#timeouts-and-contention) too, so a
-build blocked behind a long transaction gives up instead of holding up the deploy. A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`: new rows are checked,
-the ones already there are not. That deploy is the only one that reports it. A later one validates the constraint only
-where the package declares `Validated` true for it; otherwise it succeeds and leaves it as it is, even while the rows that
-break it are still there. Correct the rows and run `ALTER TABLE … VALIDATE CONSTRAINT …`. A changed check constraint or
+build blocked behind a long transaction gives up instead of holding up the deploy.
+
+A validation the rows fail fails the deploy as a plain add would, and leaves the constraint `NOT VALID`: new rows are
+checked, the ones already there are not. Every later deploy validates it again, with `OnlineApply` on or off, and fails
+until the rows are right; `--Drift` reports it until then. To keep it `NOT VALID`, declare `"Validated": false`. A
+constraint someone else left `NOT VALID` is not touched, unless the package declares `Validated` true for it. 2026.12.0 kept
+no record of the ones it left, so those are not touched either, and nor is one whose table was renamed before its rows were
+corrected. This lists every one there is; validate each with `ALTER TABLE … VALIDATE CONSTRAINT …`:
+
+```sql
+SELECT conrelid::regclass AS table_name, conname FROM pg_constraint
+ WHERE contype IN ('c', 'f') AND NOT convalidated;
+```
+
+A changed check constraint or
 foreign key is added `NOT VALID` under a temporary name beside the old one, validated, and only then put in the old one's
 place; when the rows refuse it, the deploy fails, the temporary one is removed and the old one stays as it was. The
-temporary name is `ss_swapc_` (a check) or `ss_swapf_` (a foreign key) followed by sixteen hexadecimal digits; a later
-deploy removes a `NOT VALID` constraint of that exact form that a stopped run left on a table in the package, and no
-other. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
+temporary name is `ss_swapc_` (a check) or `ss_swapf_` (a foreign key) followed by sixteen hexadecimal digits.
+
+A run that is stopped part-way can leave a temporary index, check or foreign key on the table, where it refuses rows the
+one in force allows. `--Drift` reports it and the next deploy removes it. The digits are made from the name of the object
+it was to replace, and only a name that matches one on that table is removed. A `Require` refusal rolls back the step it stops. `OnlineApplyMaxDuration` does not
 apply to PostgreSQL.
 
 ### MySQL and MariaDB

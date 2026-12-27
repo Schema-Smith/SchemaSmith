@@ -3,6 +3,7 @@
 using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
+using Npgsql;
 using NSubstitute;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -23,7 +24,7 @@ public class PostgreSqlOnlineWorkTests
 
     // A command whose queue holds one build, and which fails that build the given number of times.
     private static (IDbCommand Command, List<string> Executed) Queue(int failures, string cleanup = Cleanup, bool leavesInvalidIndex = true,
-                                                                    string onFailure = null, bool undoFails = false)
+                                                                    string onFailure = null, bool undoFails = false, bool followUpFails = false)
     {
         var command = Substitute.For<IDbCommand>();
         command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
@@ -47,6 +48,7 @@ public class PostgreSqlOnlineWorkTests
             executed.Add(command.CommandText);
             if (command.CommandText == Build && left-- > 0) throw new BuildFailedException();
             if (undoFails && command.CommandText == onFailure) throw new UndoFailedException();
+            if (followUpFails && command.CommandText == FollowUp) throw new BuildFailedException();
         });
         return (command, executed);
     }
@@ -124,6 +126,46 @@ public class PostgreSqlOnlineWorkTests
         Assert.Throws<BuildFailedException>(() => PostgreSqlOnlineWork.Run(command, log.Add, _ => { }));
         Assert.That(log, Has.Some.Contains("Could not take away what the failed step added (lock timeout)"));
     }
+
+    [Test]
+    public void AFollowUpThatFails_TakesAwayTheIndexItsBuildMade_ThenFailsTheDeploy()
+    {
+        var (command, executed) = Queue(failures: 0, followUpFails: true);
+
+        Assert.Throws<BuildFailedException>(() => PostgreSqlOnlineWork.Run(command, _ => { }, _ => { }));
+        Assert.That(executed, Is.EqualTo(new[] { Build, FollowUp, DropInvalid }), "a unique index left there refuses rows the key in force allows");
+    }
+
+    [Test]
+    public void AFollowUpThatFails_TakesAwayTheCheckItsStatementValidated_ThenFailsTheDeploy()
+    {
+        var (command, executed) = Queue(failures: 0, cleanup: null, onFailure: Undo, followUpFails: true);
+
+        Assert.Throws<BuildFailedException>(() => PostgreSqlOnlineWork.Run(command, _ => { }, _ => { }));
+        Assert.That(executed, Is.EqualTo(new[] { Build, FollowUp, Undo }));
+    }
+
+    [TestCase("Validating constraint public.t.ck_v", "check constraint \"ss_swapc_0123456789abcdef\" of relation \"t\" is violated by some row", "check constraint \"public.t.ck_v\" of relation \"t\" is violated by some row")]
+    [TestCase("Validating foreign key public.t.fk_v", "insert or update on table \"t\" violates foreign key constraint \"ss_swapf_0123456789abcdef\"", "insert or update on table \"t\" violates foreign key constraint \"public.t.fk_v\"")]
+    [TestCase("Building Index public.t.ux $1 concurrently", "could not create unique index \"ss_swap_0123456789abcdef\"", "could not create unique index \"public.t.ux $1\"")]
+    public void AFailureThatNamesATemporaryObject_NamesTheDeclaredOne(string description, string said, string expected)
+    {
+        var failure = new PostgresException(said, "ERROR", "ERROR", "23514", "Key (w)=(1) is duplicated.", constraintName: "ss_swapc_0123456789abcdef");
+
+        var named = PostgreSqlOnlineWork.NamedAsDeclared(failure, description);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(named.MessageText, Is.EqualTo(expected));
+            Assert.That(named.SqlState, Is.EqualTo("23514"));
+            Assert.That(named.Detail, Is.EqualTo("Key (w)=(1) is duplicated."));
+            Assert.That(named.ConstraintName, Does.StartWith("public.t."));
+        });
+    }
+
+    [Test]
+    public void AFailureThatNamesNoTemporaryObject_IsPassedOnAsItIs() =>
+        Assert.That(PostgreSqlOnlineWork.NamedAsDeclared(new PostgresException("canceling statement due to lock timeout", "ERROR", "ERROR", "55P03"), "Validating constraint public.t.ck_v"), Is.Null);
 
     [Test]
     public void AStatementThatSucceeds_DoesNotRunItsUndo()

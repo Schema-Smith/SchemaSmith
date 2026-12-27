@@ -377,6 +377,22 @@ public class TokenCheckTests
 
     // ---- Extra coverage beyond the brief's mandatory list ----
 
+    // The deploy reads keys in any case, so a token declared under scripttokens is defined.
+    [Test]
+    public void TokensDeclaredUnderAKeyInAnotherCase_AreDefined()
+    {
+        var product = Path.Join(PackagePath, "Product.json");
+        var tableFile = Path.Join(PackagePath, "Templates", "Main", "Tables", "Customer.json");
+        var scriptFile = Path.Join(PackagePath, "Templates", "Main", "Before Scripts", "Init.sql");
+        JsonFiles(product, tableFile);
+        SqlFiles(scriptFile);
+        FileContent(product, @"{ ""Name"": ""Acme"", ""scripttokens"": { ""Env"": ""dev"" } }");
+        FileContent(tableFile, @"{ ""Name"": ""Customer"", ""Columns"": [], ""extensions"": { ""Classification"": ""PII"" } }");
+        FileContent(scriptFile, "SELECT '{{Env}}', '{{Table.Classification}}'");
+
+        Assert.That(new TokenCheck().Run(Context()).Select(f => $"{f.Code} {f.Message}"), Is.Empty);
+    }
+
     [Test]
     public void ExtensionsDerivedToken_ReferencedBareOrPrefixed_NotFlagged()
     {

@@ -518,6 +518,18 @@ public class DuplicationCheckTests
         Assert.That(findings[0].Message, Does.Contain($"'{one}'").And.Contain($"'{two}'").And.Contain("refused"));
     }
 
+    // The deploy strips the brackets, so these are one column, and the server refuses the second.
+    [Test]
+    public void AColumnNamedWithAndWithoutBrackets_IsDeclaredTwice()
+    {
+        var table = new SqlServerTable { Name = "Sales", Columns = { new SqlServerColumn { Name = "[Total]", DataType = "int" }, new SqlServerColumn { Name = "Total", DataType = "int" } } };
+
+        var findings = new DuplicationCheck().Run(Context(Product(), TemplateWithTable("Main", table))).ToList();
+
+        Assert.That(findings.Select(f => $"{f.Code} {f.Severity}"), Is.EqualTo(new[] { "SS-DUP-001 Error" }));
+        Assert.That(findings[0].Message, Does.Contain("'Total'").And.Contain("2 entries"));
+    }
+
     // ---- SS-DUP-005: two script files for one object ----
 
     private static string[] ScriptFindings(Platform platform, params (string Folder, string File, string Sql, string Gate)[] scripts)
@@ -560,6 +572,16 @@ public class DuplicationCheckTests
     [TestCase(Platform.SqlServer, "CREATE OR ALTER VIEW dbo.v AS SELECT 1 AS a", "IF 1 = 0 THROW 50000, 'SCHEMASMITH: SHOULD NOT APPLY', 1;\nCREATE OR ALTER VIEW dbo.v AS SELECT 2 AS a", null, TestName = "{m}(a script that can call itself off)")]
     public void TwoScriptsThatMayBeTwoObjectsOrTwoAlternatives_AreNotReported(Platform platform, string first, string second, string gate) =>
         Assert.That(ScriptFindings(platform, ("A", "v.sql", first, null), ("B", "v~2.sql", second, gate)), Is.Empty);
+
+    [TestCase("CREATE OR ALTER PROCEDURE dbo.GetX AS SELECT 1", "CREATE OR ALTER PROCEDURE dbo.getx AS SELECT 2")]
+    [TestCase("CREATE OR ALTER VIEW Sales.v AS SELECT 1 AS a", "CREATE OR ALTER VIEW sales.v AS SELECT 2 AS a")]
+    public void OnSqlServer_ScriptsWhoseObjectsDifferOnlyInCase_AreAWarningThatOneReplacesTheOther(string first, string second)
+    {
+        var findings = ScriptFindings(Platform.SqlServer, ("P", "one.sql", first, null), ("P", "two.sql", second, null));
+
+        Assert.That(findings, Has.Length.EqualTo(1));
+        Assert.That(findings[0], Does.StartWith("SS-DUP-004 Warning").And.Contain("(P/one.sql)").And.Contain("(P/two.sql)").And.Contain("differ only in case").And.Contain("replaces"));
+    }
 
     [Test]
     public void OnMariaDb_TriggersThatDifferOnlyInCase_AreAWarningThatOneIsLost()

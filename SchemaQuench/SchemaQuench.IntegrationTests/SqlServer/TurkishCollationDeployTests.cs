@@ -70,9 +70,12 @@ public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScript
         WritePackage("");
         WriteFile("Tables", "upper.json", Table("tk_Twin"));
         WriteFile("Tables", "lower.json", Table("tk_twin"));
+        WriteFile("Tables", "stays.json", Table("tk_stays"));
         Deploy();
         Exec("INSERT dbo.tk_twin (id) VALUES (1)");
+        // One table stays declared: a template that declares none runs no table step, so nothing would be removed.
         WritePackage("");
+        WriteFile("Tables", "stays.json", Table("tk_stays"));
         try
         {
             var refused = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Accept("dbo.tk_Twin"));
@@ -88,7 +91,7 @@ public class TurkishCollationDeployTests(IngestEncoding encoding) : ObjectScript
         }
         finally
         {
-            Exec("DROP TABLE IF EXISTS dbo.tk_Twin; DROP TABLE IF EXISTS dbo.tk_twin");
+            Exec("DROP TABLE IF EXISTS dbo.tk_Twin; DROP TABLE IF EXISTS dbo.tk_twin; DROP TABLE IF EXISTS dbo.tk_stays");
         }
     }
 

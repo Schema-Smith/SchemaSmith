@@ -2,6 +2,7 @@
 
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using NSubstitute;
 using Schema.Delivery;
 using Schema.Isolators;
@@ -192,6 +193,27 @@ public class DataDeliveryConfiguratorImplTests
     }
 
     [Test]
+    public void Configure_ContentFileInAnotherCase_IsRecorded_AndAMergeTypeInAnotherCaseIsNotAChange()
+    {
+        _file.ReadAllText(TableJsonPath).Returns("""
+            {
+              "Schema": "dbo",
+              "Name": "TestTable",
+              "Columns": [],
+              "DataDelivery": {
+                "ContentFile": "content/dbo.testtable.tabledata",
+                "MergeType": "insert/update"
+              }
+            }
+            """);
+
+        DataDeliveryConfiguratorImpl.GetFromFactory().Configure(MakeContext());
+
+        _file.Received(1).WriteAllText(TableJsonPath, Arg.Is<string>(s =>
+            s.Contains("\"ContentFile\": \"Content/dbo.TestTable.tabledata\"") && s.Contains("\"MergeType\": \"insert/update\"")));
+    }
+
+    [Test]
     public void Configure_WhenDataDeliveryIsArray_LeavesArrayIntactAndWarns()
     {
         var tableJson = """
@@ -370,6 +392,22 @@ public class DataDeliveryConfiguratorImplTests
         var result = DataDeliveryConfiguratorImpl.GetFromFactory().Configure(MakeContext());
 
         Assert.That(result, Is.True);
+    }
+
+    // The loader takes a key in any case: a second DataDelivery beside the file's own would be read as another delivery.
+    [Test]
+    public void Configure_KeysInAnotherCase_AreTheKeysItUpdates()
+    {
+        _file.ReadAllText(TableJsonPath).Returns("""{ "schema": "dbo", "name": "TestTable", "dataDelivery": { "contentFile": "old.tabledata", "mergeType": "Insert", "mergeDisableTriggers": true } }""");
+        var written = "";
+        _file.When(f => f.WriteAllText(TableJsonPath, Arg.Any<string>())).Do(ci => written = ci.ArgAt<string>(1));
+
+        DataDeliveryConfiguratorImpl.GetFromFactory().Configure(MakeContext());
+
+        var json = Newtonsoft.Json.Linq.JObject.Parse(written);
+        Assert.That(json.Properties().Select(p => p.Name), Is.EqualTo(new[] { "schema", "name", "dataDelivery" }));
+        Assert.That(((Newtonsoft.Json.Linq.JObject)json["dataDelivery"])!.Properties().Select(p => $"{p.Name}={p.Value}"),
+            Is.EqualTo(new[] { "contentFile=Content/dbo.TestTable.tabledata", "mergeType=Insert/Update" }));
     }
 
     [Test]

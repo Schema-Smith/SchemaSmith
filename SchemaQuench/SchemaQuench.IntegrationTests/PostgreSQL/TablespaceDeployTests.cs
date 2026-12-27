@@ -26,8 +26,10 @@ public class TablespaceDeployTests : ObjectScriptDeployFixture
     private void CleanUp() =>
         Exec("DROP TABLE IF EXISTS public.ts_deploy_a, public.ts_deploy_b, public.ts_deploy_p; DELETE FROM \"SchemaSmith\".\"ProductOwnership\" WHERE \"ProductName\" = 'TablespaceDeployProduct'");
 
-    [Test]
-    public void AMissingTablespace_IsRefusedBeforeAnyTableIsCreated()
+    // The second is the built-in one in another case, which PostgreSQL does not know.
+    [TestCase("ss_no_such_ts")]
+    [TestCase("PG_DEFAULT")]
+    public void AMissingTablespace_IsRefusedBeforeAnyTableIsCreated(string tablespace)
     {
         CleanUp();
         try
@@ -36,13 +38,13 @@ public class TablespaceDeployTests : ObjectScriptDeployFixture
             WriteFile("Tables", "public.ts_deploy_a.json",
                 """{ "Schema": "public", "Name": "ts_deploy_a", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false } ] }""");
             WriteFile("Tables", "public.ts_deploy_b.json",
-                """{ "Schema": "public", "Name": "ts_deploy_b", "Tablespace": "ss_no_such_ts", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false } ] }""");
+                $$"""{ "Schema": "public", "Name": "ts_deploy_b", "Tablespace": "{{tablespace}}", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false } ] }""");
 
             var errors = Deploy(expectSuccess: false).Log.Where(l => l != null && l.StartsWith("ERROR")).ToList();
 
             Assert.Multiple(() =>
             {
-                Assert.That(errors, Has.Some.Contains("Tablespace not found").And.Contains("ss_no_such_ts"), string.Join("\n", errors));
+                Assert.That(errors, Has.Some.Contains("Tablespace not found").And.Contains(tablespace), string.Join("\n", errors));
                 Assert.That(Count("SELECT COUNT(*) FROM pg_tables WHERE schemaname = 'public' AND tablename IN ('ts_deploy_a', 'ts_deploy_b')"),
                     Is.Zero, "nothing is created before the refusal");
             });

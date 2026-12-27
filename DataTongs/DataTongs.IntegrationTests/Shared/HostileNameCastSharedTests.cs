@@ -140,7 +140,7 @@ public abstract class HostileNameCastSharedTests
 
     private string Qualified(string table) => string.IsNullOrEmpty(Schema) ? Quote(table) : $"{Quote(Schema)}.{Quote(table)}";
 
-    private (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables)
+    protected (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables)
     {
         var errors = new List<string>();
         var progress = new List<string>();

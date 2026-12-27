@@ -56,7 +56,7 @@ BEGIN
     -- INTEGER followed by anything (INTEGER IDENTITY(1, 1)) as well as alone: only the bare word was folded, so the
     -- column read as changed on every deploy, and with it the primary key and every foreign key that references it.
     WHEN @upper = 'INTEGER' OR @upper LIKE 'INTEGER[ (]%' THEN 'INT' + SUBSTRING(@trimmed, LEN('INTEGER') + 1, LEN(@trimmed))
-    WHEN @upper = 'ROWVERSION' THEN 'TIMESTAMP'
+    WHEN @upper = 'ROWVERSION' OR @upper LIKE 'ROWVERSION[ (]%' THEN 'TIMESTAMP' + SUBSTRING(@trimmed, LEN('ROWVERSION') + 1, LEN(@trimmed))
     WHEN @upper = 'DOUBLE PRECISION' THEN 'FLOAT'
     WHEN @upper LIKE 'NATIONAL CHARACTER VARYING%'
          THEN 'NVARCHAR' + SUBSTRING(@trimmed, LEN('NATIONAL CHARACTER VARYING') + 1, LEN(@trimmed))
@@ -73,15 +73,14 @@ BEGIN
          THEN 'VARCHAR' + SUBSTRING(@trimmed, LEN('CHAR VARYING') + 1, LEN(@trimmed))
     WHEN @upper LIKE 'CHARACTER VARYING%'
          THEN 'VARCHAR' + SUBSTRING(@trimmed, LEN('CHARACTER VARYING') + 1, LEN(@trimmed))
-    WHEN @upper LIKE 'CHARACTER%'
+    WHEN @upper = 'CHARACTER' OR @upper LIKE 'CHARACTER[ (]%'
          THEN 'CHAR' + SUBSTRING(@trimmed, LEN('CHARACTER') + 1, LEN(@trimmed))
     WHEN @upper LIKE 'BINARY VARYING%'
          THEN 'VARBINARY' + SUBSTRING(@trimmed, LEN('BINARY VARYING') + 1, LEN(@trimmed))
     WHEN @upper LIKE 'DEC(%' OR @upper = 'DEC'
          THEN 'DECIMAL' + SUBSTRING(@trimmed, LEN('DEC') + 1, LEN(@trimmed))
-    -- ROWVERSION inside a longer string kept its historical REPLACE semantics rather than an exact
-    -- match, so that behaviour is preserved for anything not matched above.
-    ELSE REPLACE(@p_DataType, 'ROWVERSION', 'TIMESTAMP')
+    -- Anything else keeps its spelling: a synonym inside a longer name (dbo.RowVersionKey) is part of an alias type's name.
+    ELSE @p_DataType
   END
 
   -- A length, precision or scale left to its default is reported spelled out, so it is spelled out here: the bare

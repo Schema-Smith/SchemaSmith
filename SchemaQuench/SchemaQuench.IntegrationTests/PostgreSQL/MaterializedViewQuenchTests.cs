@@ -1068,4 +1068,37 @@ ALTER MATERIALIZED VIEW public.mv_test OWNER TO ""{role}"";";
         Assert.That(IndexComment(cmd), Is.Null, "an empty string is the request to remove it");
         EnsureViewDropped(cmd);
     }
+
+    // Case and blanks are data inside a string: a change of 'a' to 'A' was read as no change, and the old view stayed.
+    [TestCase("'a b'", "'A b'", true)]
+    [TestCase("'a b'", "'a  b'", true)]
+    [TestCase("\"Col\"", "\"COL\"", true)]
+    [TestCase("SELECT", "select ", false)]
+    public void AViewWhoseTextDiffersInCaseOrBlanks_IsRebuiltOnlyWhereThatChangesIt(string from, string to, bool rebuilt)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_adminConnectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mvTestDb);
+        using var cmd = conn.CreateCommand();
+        static string View(string text) => $$"""[{"Name":"mv_test","Schema":"public","Definition":{{Newtonsoft.Json.JsonConvert.ToString(text)}},"WithData":true}]""";
+        object Read(string sql)
+        {
+            cmd.CommandText = sql;
+            return cmd.ExecuteScalar();
+        }
+        object Oid() => Read("SELECT 'public.mv_test'::regclass::oid::bigint");
+
+        RunMaterializedViewQuench(cmd, View("SELECT id AS \"Col\", 'a b'::text AS s FROM public.mvq_test_source"));
+        // The server's own text is what an extracted package declares.
+        var stored = Read("SELECT definition FROM pg_matviews WHERE schemaname = 'public' AND matviewname = 'mv_test'")!.ToString()!;
+        var before = Oid();
+        RunMaterializedViewQuench(cmd, View(stored));
+        Assert.That(Oid(), Is.EqualTo(before), "the view's own text changes nothing");
+        var changed = stored.Replace(from, to);
+        Assert.That(changed, Is.Not.EqualTo(stored), "Setup: the text to change is in " + stored);
+
+        RunMaterializedViewQuench(cmd, View(changed));
+
+        Assert.That(Oid(), rebuilt ? Is.Not.EqualTo(before) : Is.EqualTo(before), changed);
+    }
 }

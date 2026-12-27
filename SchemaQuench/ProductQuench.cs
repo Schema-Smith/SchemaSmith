@@ -849,12 +849,13 @@ public class ProductQuench
     private bool? _serverFoldsNames;
 
     // MySQL and MariaDB with lower_case_table_names >= 1 store database and table names in lowercase: Target.Databases
-    // has to match case-insensitively there, and two tables differing only in case are one table. Read once, from the
+    // has to match case-insensitively there, and two tables differing only in case are one table. On SQL Server the server's
+    // collation says whether two database names differing only in case are one. Read once, from the
     // primary server, which is the only one these engines deploy to.
     private bool ServerFoldsNames()
     {
         if (_serverFoldsNames.HasValue) return _serverFoldsNames.Value;
-        if (_product.Platform.GetBasePlatform() != Platform.MySQL)
+        if (_product.Platform.GetBasePlatform() == Platform.PostgreSQL)
         {
             _serverFoldsNames = false;
             return false;
@@ -863,7 +864,9 @@ public class ProductQuench
         using var command = GetCommand(_primaryServer);
         try
         {
-            command.CommandText = "SELECT @@lower_case_table_names";
+            command.CommandText = _product.Platform.GetBasePlatform() == Platform.MySQL
+                ? "SELECT @@lower_case_table_names"
+                : "SELECT CAST(COLLATIONPROPERTY(CAST(SERVERPROPERTY('Collation') AS NVARCHAR(128)), 'ComparisonStyle') AS INT) & 1";
             var value = command.ExecuteScalar();
             _serverFoldsNames = value is not null and not DBNull && Convert.ToInt32(value, CultureInfo.InvariantCulture) != 0;
             return _serverFoldsNames.Value;
@@ -888,7 +891,7 @@ public class ProductQuench
         if (units.Count == 0 || (_targetDatabases.Count == 0 && _targetSchemas.Count == 0))
             return units;
 
-        var perTemplateFilter = new WorkUnitFilter([], _targetDatabases, _targetSchemas, ServerFoldsNames());
+        var perTemplateFilter = new WorkUnitFilter([], _targetDatabases, _targetSchemas, ServerFoldsNames(), _product.Platform == Platform.SqlServer);
         var filtered = perTemplateFilter.Apply(units, _progressLog.Warn);
         _progressLog.Info($"[Target] Resolved {filtered.Count} work unit(s) after filtering {units.Count} discovered unit(s) for template '{template.Name}'.");
         return filtered;
@@ -1018,8 +1021,8 @@ public class ProductQuench
             // Loading and checking the templates touches no database, so a package or target error stops the run
             // here, before the Before scripts change anything.
             var templates = LoadTemplates();
-            _packageTableNames = templates.SelectMany(t => t.Tables).Select(t => TableVisibilityCheck.Unquote(t.Name)?.Trim('`'))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            _packageTables = templates.SelectMany(t => t.Tables).OfType<Schema.Delivery.IDeliverableTable>()
+                .Select(t => (TableVisibilityCheck.Unquote(t.Schema), TableVisibilityCheck.Unquote(t.Name)?.Trim('`'))).ToHashSet();
             var suppressKindling = suppressKindlingForTesting || _skipKindling;
 
             // TemplateTargets pre-flight: validate Target.TemplateTargets against the loaded
@@ -1148,11 +1151,13 @@ public class ProductQuench
                 protectedModeEnabled: _protectedMode, lockWaits: _contention.Snapshot(), settings: _timeouts,
                 destructivePolicy: _destructive.Policy, drift: DriftReport, driftTier: _drift ? _driftTier : null,
                 identity: BuildRunIdentity(), tableScope: TableScopeMatched);
-            var (jsonPath, mdPath) = ResolveReportPaths(CommandLineParser.ValueOfSwitch("report", null), ConfigHelper.ResolveLogPath(), "SchemaQuench");
+            var reportSwitch = CommandLineParser.ValueOfSwitch("report", null);
+            var (jsonPath, mdPath) = ResolveReportPaths(reportSwitch, ConfigHelper.ResolveLogPath(), "SchemaQuench", ConfigHelper.LogSuffix);
             EnsureReportDirectory(jsonPath);
             var file = FileWrapper.GetFromFactory();
             file.WriteAllText(jsonPath, DeploymentSummaryJson.Serialize(summary));
             file.WriteAllText(mdPath, DeploymentSummaryText.RenderFile(summary));
+            if (string.IsNullOrWhiteSpace(reportSwitch)) LogBackup.SummaryFiles = [jsonPath, mdPath];
             _progressLog.Info($"Deployment summary written: {ReportDisplayPath(jsonPath, AppContext.BaseDirectory, Directory.GetCurrentDirectory())}");
         }
         catch (Exception ex)
@@ -1165,7 +1170,8 @@ public class ProductQuench
     /// <summary>
     /// Unit-testable path resolution: <c>--report &lt;path&gt;</c> redirects both report files to
     /// <c>&lt;path&gt;.json</c> / <c>&lt;path&gt;.md</c>; otherwise both default alongside the logs
-    /// in <paramref name="logDir"/> as <c>{appName} - Summary.json</c> / <c>.md</c>.
+    /// in <paramref name="logDir"/> as <c>{appName} - Summary.json</c> / <c>.md</c>, with the run's log suffix before the
+    /// extension when another run holds the usual log names.
     /// </summary>
     /// Creates the parent directory of a resolved report path if it doesn't exist, so a
     /// <c>--report &lt;path&gt;</c> pointing at a not-yet-created directory writes the summary
@@ -1195,9 +1201,9 @@ public class ProductQuench
 
     private static string TrimSeparators(string dir) => dir.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
 
-    internal static (string JsonPath, string MdPath) ResolveReportPaths(string reportSwitch, string logDir, string appName) =>
+    internal static (string JsonPath, string MdPath) ResolveReportPaths(string reportSwitch, string logDir, string appName, string runSuffix = "") =>
         string.IsNullOrWhiteSpace(reportSwitch)
-            ? (Path.Join(logDir, $"{appName} - Summary.json"), Path.Join(logDir, $"{appName} - Summary.md"))
+            ? (Path.Join(logDir, $"{appName} - Summary{runSuffix}.json"), Path.Join(logDir, $"{appName} - Summary{runSuffix}.md"))
             : (reportSwitch + ".json", reportSwitch + ".md");
 
     // Relativizes a product-folder script's on-disk path against the product root for the
@@ -1360,14 +1366,33 @@ public class ProductQuench
         }
     }
 
+    // A file the user wrote that is not applied is a warning; one that is read under another spelling is only told.
+    internal static void LogSpellings(ILog log, IEnumerable<LoadNotice> notices)
+    {
+        foreach (var notice in notices)
+            if (notice.NotApplied) log.Warn(notice.Message);
+            else log.Info(notice.Message);
+    }
+
+    internal static void RefuseARepeatedTemplate(Product product)
+    {
+        var repeated = product.TemplateOrder.Where(t => !string.IsNullOrWhiteSpace(t)).GroupBy(t => t.Trim(), StringComparer.OrdinalIgnoreCase)
+            .Where(g => g.Count() > 1).Select(g => string.Join(", ", g.Select(t => $"'{t}'"))).ToList();
+        if (repeated.Count > 0)
+            throw new RunFailedException($"TemplateOrder of product '{product.Name}' lists a template more than once: {string.Join("; ", repeated)}. List each template once.");
+    }
+
     private List<Template> LoadTemplates()
     {
         var templates = new List<Template>();
         var specialTokens = new Dictionary<string, string>();
+        LogSpellings(_progressLog, _product.SpellingNotices);
+        RefuseARepeatedTemplate(_product);
         foreach (var templateName in _product.TemplateOrder.Where(templateName => !string.IsNullOrWhiteSpace(templateName)))
         {
             _progressLog.Info($"Load Template Schema: {templateName}");
             var template = LoadPackage(() => Template.Load(templateName, _product));
+            LogSpellings(_progressLog, template.SpellingNotices);
             foreach (var kvp in BuildSpecialTokens(template))
                 specialTokens.Add(kvp.Key, kvp.Value);
             templates.Add(template);
@@ -1844,7 +1869,7 @@ public class ProductQuench
     // Product scripts (which may create a database) and before any template deploys.
     private readonly Dictionary<string, List<(string Template, string Schema)>> _templatesByDatabase = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, Template> _templatesByName = new(StringComparer.Ordinal);
-    private IReadOnlyCollection<string> _packageTableNames = [];
+    private IReadOnlyCollection<(string Schema, string Name)> _packageTables = [];
     internal ICheckpointing Checkpointing => _checkpointing;
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
@@ -2570,7 +2595,7 @@ public class ProductQuench
             RunScriptsTwice = _runScriptsTwice,
             UpdateTables = _updateTables && template.Tables.Count > 0,
             WarnTablesKeptWithoutTableStep = _updateTables && template.Tables.Count == 0 && dropRemovedTables && !_drift && !_tableScope.IsScoped,
-            PackageTableNames = _packageTableNames,
+            PackageTables = _packageTables,
             DataFix = suppressKindling && !_updateTables,
             DeliverData = _deliverData,
             TrackRunOnceMigrations = _trackRunOnceMigrations,

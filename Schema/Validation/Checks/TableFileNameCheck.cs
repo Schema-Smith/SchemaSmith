@@ -31,7 +31,8 @@ public sealed class TableFileNameCheck : ISchemaCheck
 
     public IEnumerable<Finding> Run(ValidationContext ctx)
     {
-        var findings = new List<Finding>();
+        var findings = ctx.Product.SpellingNotices.Concat(ctx.Templates.SelectMany(t => t.SpellingNotices))
+            .Select(n => new Finding(Severity.Warning, n.Code, Category, n.Location, n.Message)).ToList();
         var dir = ProductDirectoryWrapper.GetFromFactory();
         if (!dir.Exists(ctx.PackagePath)) return findings;
         var schemaTemplateByFolder = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
@@ -135,5 +136,5 @@ public sealed class TableFileNameCheck : ISchemaCheck
         || (platform == Platform.MariaDb && IsUnderFolder(path, "Sequences"));
 
     private static bool IsUnderFolder(string path, string folder) =>
-        path.Split('\\', '/').Any(segment => segment.Equals(folder, StringComparison.Ordinal));
+        path.Split('\\', '/').Any(segment => segment.Equals(folder, StringComparison.OrdinalIgnoreCase));
 }

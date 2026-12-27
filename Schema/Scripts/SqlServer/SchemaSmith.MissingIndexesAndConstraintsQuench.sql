@@ -76,6 +76,9 @@ BEGIN TRY
         -- A table a preview would create is listed as the table.
         AND OBJECT_ID(c.[Schema] + '.' + c.[TableName]) IS NOT NULL
 
+  -- The computed columns added above are not in the history table yet.
+  EXEC SchemaSmith.MirrorSuspendedHistory @WhatIf
+
   -- Before the indexes, so an index may name a period column: the pair and PERIOD FOR SYSTEM_TIME exist from here on.
   IF EXISTS (SELECT 1 FROM #Tables WITH (NOLOCK) WHERE [IsTemporal] = 1) EXEC SchemaSmith.PeriodColumnQuench @WhatIf
   ELSE RAISERROR('Skipping period columns: no table is declared temporal', 10, 100) WITH NOWAIT

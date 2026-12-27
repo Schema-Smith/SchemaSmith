@@ -3165,4 +3165,18 @@ public class ProductQuenchTests
             ("DropIndexesRemovedFromProduct", " "))), Throws.Nothing);
     }
     #endregion
+
+    // A template listed twice failed on its tokens , an unexpected failure that did not name it.
+    [Test]
+    public void ATemplateListedTwice_IsRefusedByName()
+    {
+        var product = new Product { Name = "Shop", TemplateOrder = ["Main", "Reports", "main"] };
+
+        var refusal = Assert.Throws<RunFailedException>(() => ProductQuench.RefuseARepeatedTemplate(product));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refusal!.Message, Does.Contain("'Main', 'main'").And.Contain("Shop").And.Not.Contain("Reports"));
+            Assert.That(() => ProductQuench.RefuseARepeatedTemplate(new Product { Name = "Shop", TemplateOrder = ["Main", "Reports"] }), Throws.Nothing);
+        });
+    }
 }

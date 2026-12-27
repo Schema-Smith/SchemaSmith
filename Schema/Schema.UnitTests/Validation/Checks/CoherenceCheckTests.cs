@@ -236,6 +236,36 @@ public class CoherenceCheckTests(string culture)
         Assert.That(findings.Select(f => f.Severity), Is.EquivalentTo(new[] { Severity.Error, Severity.Warning }));
     }
 
+    // The deploy puts the expression into PARTITION BY as written, where PostgreSQL lowers an unquoted name.
+    [TestCase("Region", "region", "\"Region\"")]
+    [TestCase("REGION", "region", null)]
+    [TestCase("\"Region\"", null, null)]
+    public void PgPartitioning_AnUnquotedKeyColumn_IsTheLowerCaseName(string expression, string missing, string offered)
+    {
+        var table = PgPartitioned("LIST", expression, ("p", "FOR VALUES IN (1)"));
+        table.Columns.Add(new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = offered == null && missing != null ? "other" : "Region", DataType = "integer" });
+        var findings = RunOnPgTable(table).Where(f => f.Code == "SS-PART-021").ToArray();
+        Assert.That(findings, Has.Length.EqualTo(missing == null ? 0 : 1));
+        if (missing != null) Assert.That(findings[0].Message, Does.Contain($"no column '{missing}'").And.Contain(offered == null ? "" : $"write {offered}"));
+    }
+
+    [Test]
+    public void PgPartitioning_AnUnquotedKeyInAnotherCaseThanItsLowerCaseColumn_IsThatColumn()
+    {
+        var table = PgPartitioned("LIST", "REGION", ("p", "FOR VALUES IN (1)"));
+        table.Columns.Add(new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = "region", DataType = "integer" });
+        table.Indexes.Add(new Schema.Domain.PostgreSQL.PostgreSqlIndex { Name = "pk", PrimaryKey = true, Unique = true, IndexColumns = "region" });
+        Assert.That(RunOnPgTable(table).Select(f => f.Code), Has.None.EqualTo("SS-PART-021").And.None.EqualTo("SS-PART-005"));
+    }
+
+    [Test]
+    public void TwoPrimaryKeysThatDifferOnlyInCase_IsSS_IDX_007_OnPostgreSql()
+    {
+        var pg = new Schema.Domain.PostgreSQL.PostgreSqlTable { Name = "widget", Schema = "public", Columns = { new Schema.Domain.PostgreSQL.PostgreSqlColumn { Name = "id", DataType = "integer" } } };
+        foreach (var name in new[] { "PK_a", "pk_a" }) pg.Indexes.Add(new Schema.Domain.PostgreSQL.PostgreSqlIndex { Name = name, PrimaryKey = true, Unique = true, IndexColumns = "id" });
+        Assert.That(RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007").Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error }));
+    }
+
     // No engine takes two primary keys on a table; the deploy failed partway. Keys behind a ShouldApplyExpression may be
     // alternatives, so only unconditional ones count.
     [Test]

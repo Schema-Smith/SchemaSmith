@@ -84,6 +84,9 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
     [TestCase("SchemaSmith_PendingIndexSwaps", "SELECT")]
     [TestCase("SchemaSmith_PendingIndexSwaps", "INSERT")]
     [TestCase("SchemaSmith_PendingIndexSwaps", "DELETE")]
+    [TestCase("SchemaSmith_RebuildSetAsideForeignKeys", "SELECT")]
+    [TestCase("SchemaSmith_RebuildSetAsideForeignKeys", "INSERT")]
+    [TestCase("SchemaSmith_RebuildSetAsideForeignKeys", "DELETE")]
     [TestCase("SchemaSmith_StatusMessages", "INSERT")]
     public void AnAccountThatMayNotWriteASchemaSmithTable_IsRefusedBeforeAnyChange_NamingTheGrant(string table, string right)
     {
@@ -94,7 +97,7 @@ public abstract class WorkingTablesRightSharedTests : ObjectScriptDeployFixture
         var error = result.Failure?.Error ?? "(the deploy did not stop)";
         Assert.Multiple(() =>
         {
-            Assert.That(error, Does.Contain($"Grant this account {table switch { "SchemaSmith_ProductOwnership" => "SELECT, INSERT, UPDATE and DELETE", "SchemaSmith_ChangeAudit" or "SchemaSmith_PendingIndexSwaps" => "SELECT, INSERT and DELETE", _ => "INSERT" }} on {MainDb}.{table}"),
+            Assert.That(error, Does.Contain($"Grant this account {table switch { "SchemaSmith_ProductOwnership" => "SELECT, INSERT, UPDATE and DELETE", "SchemaSmith_ChangeAudit" or "SchemaSmith_PendingIndexSwaps" or "SchemaSmith_RebuildSetAsideForeignKeys" => "SELECT, INSERT and DELETE", _ => "INSERT" }} on {MainDb}.{table}"),
                 "the stop does not name the grant");
             Assert.That(error, Does.Contain("denied"), "the engine's own words are not kept");
             Assert.That(NoteAdded, Is.False, "the column was added before the refusal");

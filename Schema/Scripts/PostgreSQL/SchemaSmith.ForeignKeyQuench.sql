@@ -66,18 +66,7 @@ BEGIN
                             AND a."ObjectName" = r."TableSchema" || '.' || r."TableName" || '.' || r."Name");
   END IF;
 
-  -- A scratch key a stopped online replace left behind, that no replace below reuses.
-  -- Only a name this tool makes (the prefix and sixteen hex digits) and only while NOT VALID: a scratch that validates is
-  -- renamed in the same batch.
-  SELECT STRING_AGG('ALTER TABLE ' || "SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name") ||
-                    ' DROP CONSTRAINT ' || "SchemaSmith"."QuoteName"(con.conname) || ';', CHR(10))
-    INTO sql_script
-    FROM temp_tables tt
-    JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(tt."Schema") || '.' || "SchemaSmith"."QuoteName"(tt."Name"))
-                                     AND con.contype = 'f' AND con.conname ~ '^ss_swapf_[0-9a-f]{16}$' AND NOT con.convalidated AND con.conparentid = 0
-   WHERE NOT EXISTS (SELECT 1 FROM temp_fk_to_replace r
-                      WHERE r."Online" AND r."TableSchema" = tt."Schema" AND r."TableName" = tt."Name" AND r."Scratch" = con.conname);
-  CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
+  CALL "SchemaSmith"."ClearStoppedSwaps"('foreignKey', p_WhatIf, p_OnlineApply);
   -- OnlineApply: the declared key is added NOT VALID under a scratch name beside the old one, validated after this pass, and
   -- swapped in by a follow-up that drops the old one and renames it, in one batch. Rows the declared key refuses stop the
   -- validation, and the old key stays in force. The old key's comment is carried to the new one.
@@ -185,7 +174,8 @@ BEGIN
                          WHEN v."Online" THEN ' NOT VALID' ELSE '' END || ';' || CHR(10) ||
                     CASE WHEN fk."StrongerWarning" IS NOT NULL AND NOT p_WhatIf THEN 'RAISE NOTICE ''%'', ' || quote_literal(fk."StrongerWarning") || ';' || CHR(10) ELSE '' END ||
                     CASE WHEN v."Online" AND p_WhatIf THEN v."Validate" || CHR(10)
-                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferOnlineWork"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', NULL, NULL);' || CHR(10)
+                         WHEN v."Online" THEN 'CALL "SchemaSmith"."DeferValidation"(' || quote_literal('Validating foreign key ' || fk."TableSchema" || '.' || fk."TableName" || '.' || fk."Name") || ', ' || quote_literal(v."Validate") || ', ' ||
+                              quote_literal(fk."TableSchema") || ', ' || quote_literal(fk."TableName") || ', ' || quote_literal(fk."Name") || ');' || CHR(10)
                          ELSE '' END ||
                     -- Detail comes before ActionType so the row ends in a quoted value: a preview's printed script leaves out
                     -- the change rows by matching that ending (ExecuteOrDebug), and a trailing NULL would print the row.

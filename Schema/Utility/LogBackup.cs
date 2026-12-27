@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -12,6 +13,9 @@ namespace Schema.Utility;
 
 public static class LogBackup
 {
+    // The deployment summary this run wrote among its logs. An earlier or concurrent run's may lie there too.
+    public static IReadOnlyList<string> SummaryFiles { get; set; } = [];
+
     // unloggedWarnings: warnings the run reports without logging them at Warn -- --Validate's board prints its findings
     // as plain lines, so its Warning findings would otherwise never count.
     public static void BackupLogsAndExit(string appName, int exitCode = 0, int unloggedWarnings = 0)
@@ -60,11 +64,8 @@ public static class LogBackup
                                  .Where(f => IsThisRunsLog(Path.GetFileName(f))))
                         file.Copy(logFile, Path.Join(backupDir, ArchivedName(Path.GetFileName(logFile))));
 
-                    // Deployment summary report (#243, E4e): archive the always-on Summary.json/.md
-                    // alongside the run's logs. Harmless on tools that never write them (SchemaTongs,
-                    // DataTongs) -- GetFiles simply matches nothing.
-                    foreach (var summaryFile in directory.GetFiles(cwd, $"{appName} - Summary.*", SearchOption.TopDirectoryOnly))
-                        file.Copy(summaryFile, Path.Join(backupDir, Path.GetFileName(summaryFile)));
+                    foreach (var summaryFile in SummaryFiles)
+                        file.Copy(summaryFile, Path.Join(backupDir, $"{appName} - Summary{Path.GetExtension(summaryFile)}"));
 
                     copied = true;
                 }

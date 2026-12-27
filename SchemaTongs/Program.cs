@@ -32,6 +32,7 @@ public static class Program
         try
         {
             CommandLineParser.RefuseUnrecognizedArguments(KnownArguments);
+            SettingsContract.RefuseSectionSwitches(SettingsTool.SchemaTongs);
             ConfigHelper.CheckStartupSettings(config, LogFactory.GetLogger("ProgressLog").Warn);
         }
         catch (RunFailedException e)
@@ -40,6 +41,7 @@ public static class Program
             return;
         }
         SettingsContract.WarnOnUnrecognizedKeys(config, SettingsTool.SchemaTongs, LogFactory.GetLogger("ProgressLog").Warn);
+        SettingsContract.WarnOnUnreadSwitches(SettingsTool.SchemaTongs, KnownArguments, LogFactory.GetLogger("ProgressLog").Warn);
 
         if (CommandLineParser.ContainsSwitch("WriteSchemasOnly"))
         {

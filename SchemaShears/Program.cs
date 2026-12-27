@@ -30,6 +30,7 @@ public static class Program
         try
         {
             CommandLineParser.RefuseUnrecognizedArguments(KnownArguments);
+            SettingsContract.RefuseSectionSwitches(SettingsTool.SchemaShears);
             ConfigHelper.CheckStartupSettings(FactoryContainer.Resolve<IConfigurationRoot>(), LogFactory.GetLogger("ProgressLog").Warn);
         }
         catch (RunFailedException e)
@@ -40,6 +41,7 @@ public static class Program
 
         var config = FactoryContainer.ResolveOrCreate<IConfigurationRoot>();
         SettingsContract.WarnOnUnrecognizedKeys(config, SettingsTool.SchemaShears, LogFactory.GetLogger("ProgressLog").Warn);
+        SettingsContract.WarnOnUnreadSwitches(SettingsTool.SchemaShears, KnownArguments, LogFactory.GetLogger("ProgressLog").Warn);
         var allowDropsRaw = CommandLineParser.ValueOfSwitch("AllowDrops", config[SettingsKeys.AllowDrops]);
         var allowDrops = (allowDropsRaw ?? string.Empty)
             .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);

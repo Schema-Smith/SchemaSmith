@@ -122,6 +122,16 @@ public class RunTimingTests
     }
 
     [Test]
+    public void SlotsForScope_TwoTemplatesOnOneDatabase_EachHaveTheirOwnTimes()
+    {
+        var timing = new RunTiming();
+        timing.Record("[srv].[dbA]", "dbA", "ModifiedTables", 100, 0, "Main");
+        timing.Record("[srv].[dbA]", "dbA", "ModifiedTables", 40, 0, "Audit");
+
+        Assert.That(timing.SlotsForScope("[srv].[dbA]", "Audit").Select(s => s.DurationMs), Is.EqualTo(new[] { 40 }));
+    }
+
+    [Test]
     public void SlotsForScope_UnknownScope_ReturnsEmptyList()
     {
         var timing = new RunTiming();

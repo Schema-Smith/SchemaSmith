@@ -36,6 +36,11 @@ public static class SchemaSmithTableRights
                 "SELECT 1 FROM SchemaSmith_PendingIndexSwaps WHERE 1 = 0; "
                 + "INSERT INTO SchemaSmith_PendingIndexSwaps (TableName, IndexName) SELECT '', '' FROM DUAL WHERE 1 = 0; "
                 + "DELETE FROM SchemaSmith_PendingIndexSwaps WHERE 1 = 0"),
+            ("SchemaSmith_RebuildSetAsideForeignKeys", "records each foreign key it takes off in", "SELECT, INSERT and DELETE",
+                "SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE 1 = 0; "
+                + "INSERT INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule) "
+                + "SELECT '', '', '', '', '', '', '', '', '' FROM DUAL WHERE 1 = 0; "
+                + "DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE 1 = 0"),
             ("SchemaSmith_StatusMessages", "reports its progress through", "INSERT",
                 "INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) SELECT 0, '' FROM DUAL WHERE 1 = 0")
         ];

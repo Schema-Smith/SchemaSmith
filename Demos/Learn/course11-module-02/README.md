@@ -250,12 +250,12 @@ schemaquench --ConfigFile:quench.settings.widen.json   # exit 0
 ```
 
 ```text
-      Dropping Policy p_actor_present on public.audit_trail
-      Dropping Trigger public.audit_trail.trg_actor_changed - it reads a type-changing column; put back after the column pass
+      Dropping Policy public.audit_trail.p_actor_present - it reads a changing column; put back after the column pass
+      Dropping Trigger public.audit_trail.trg_actor_changed - it reads a changing column; put back after the column pass
       Dropping View public.vw_audit_actors
+      Creating Policy public.audit_trail.p_actor_present again
       Creating Trigger public.audit_trail.trg_actor_changed again
   Quenched .\widen\Templates\Main\Views\public.vw_audit_actors.sql
-    Add Missing Row Level Security Policies
 ```
 
 ```bash
@@ -267,8 +267,8 @@ schemaquench --ConfigFile:quench.settings.widen.json   # exit 0
 ```
 
 Three dependents, two sources. The view came back from its script and the policy from the table JSON —
-**the package** (the policy has no line of its own; it is recreated in the `Add Missing Row Level Security
-Policies` phase). The trigger is in no package: PostgreSQL describes a trigger in full, so SchemaSmith
+**the package**. The policy goes back in the same transaction as the column change, so no reader sees the
+table without it, even when a later step stops the deploy. The trigger is in no package: PostgreSQL describes a trigger in full, so SchemaSmith
 scripted it **from the catalog**, took it down before the change and put it back after, still enabled
 (`O`). A publication with a row filter over the column (PostgreSQL 15 and later) is handled the same
 way.
@@ -429,9 +429,9 @@ schemaquench --ConfigFile:quench.settings.widen.json   # exit 2
 ```
 
 ```text
-A column type change in this package has to drop and re-create what reads that column, and the
-package does not declare: view public.vw_dba_report. Declare it in the package so it can be put back,
-or drop it in a Before script. Nothing was changed.
+A column change in this package has to drop and re-create what reads the column, and the package does
+not declare: view public.vw_dba_report. Column(s): public.audit_trail.actor. Declare it in the package
+so it can be put back, or drop it in a Before script. Nothing was dropped.
 ```
 
 ```bash
@@ -562,7 +562,7 @@ schemaquench --ConfigFile:quench.settings.fk-collate.json   # exit 0
 ```
 
 ```text
-  Drop FK for column collation change: ALTER TABLE `vault_m2`.`Payment` DROP FOREIGN KEY `fk_dba_payment_account`
+  Drop FK for column type or collation change: ALTER TABLE `vault_m2`.`Payment` DROP FOREIGN KEY `fk_dba_payment_account`
   Modify column: ALTER TABLE `vault_m2`.`Account` MODIFY COLUMN `Code` VARCHAR(10) COLLATE utf8mb4_bin NOT NULL
   Modify column: ALTER TABLE `vault_m2`.`Payment` MODIFY COLUMN `AccountCode` VARCHAR(10) COLLATE utf8mb4_bin NULL
   Create FK: Payment.fk_dba_payment_account

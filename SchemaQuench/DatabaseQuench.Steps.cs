@@ -398,7 +398,7 @@ public partial class DatabaseQuench
     private IEnumerable<(string Schema, string Name)> TablesThisTargetTakes(IDbCommand command) =>
         _template.Tables.OfType<IDeliverableTable>()
             .Where(t => t is not Table { ShouldApplyExpression: { Length: > 0 } gate } || GateAllows(command, gate))
-            .Select(t => (TableVisibilityCheck.Unquote((t.Schema ?? "").Replace("{{SchemaName}}", _schemaName ?? "")), TableVisibilityCheck.Unquote(t.Name)))
+            .Select(t => (TableVisibilityCheck.Unquote((t.Schema ?? "").Replace("{{SchemaName}}", _schemaName ?? "", StringComparison.OrdinalIgnoreCase)), TableVisibilityCheck.Unquote(t.Name)))
             .ToList();
 
     private bool GateAllows(IDbCommand command, string gate)
@@ -434,7 +434,7 @@ public partial class DatabaseQuench
         }
     }
 
-    // From the step that takes changed foreign keys off until the step that adds them has finished.
+    // From the first step that takes foreign keys off (a column change, a table rebuild) until the step that adds them has finished.
     private bool _foreignKeysMayBeOff;
 
     // From the step that drops a changed computed column until the step that adds it has finished (SQL Server).
@@ -447,7 +447,7 @@ public partial class DatabaseQuench
             if (!step.Applies() || (IsDrift && DriftExcludedSteps.Contains(step.Name)) || (_tableScoped && !TableScopeSteps.Contains(step.Name))) continue;
             ConfirmDeployLock();
             _currentStep = step.Name;
-            if (step.Name is SetAsideForeignKeysStep or CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = true;
+            if (step.Name is CheckpointNames.ModifiedTables or SetAsideForeignKeysStep or CheckpointNames.ForeignKeys) _foreignKeysMayBeOff = true;
             if (step.Name == CheckpointNames.ModifiedTables) _computedColumnsMayBeOff = _product.Platform.GetBasePlatform() == Platform.SqlServer;
             var sw = Stopwatch.StartNew();
             if (IsWhatIf)
@@ -467,7 +467,7 @@ public partial class DatabaseQuench
             if (step.Name == CheckpointNames.IndexesAndConstraints) _computedColumnsMayBeOff = false;
             // A checkpointed step's time is recorded whenever it ran -- in a preview, only when the preview made the same call.
             if (step.CheckpointName != null && (!IsWhatIf || step.Preview == StepPreview.SameCall))
-                RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0);
+                RunTiming?.Record(LogPrefix, _databaseName, step.Name, sw.ElapsedMilliseconds, 0, _template.Name);
         }
         ConfirmDeployLock();
     }
@@ -504,17 +504,19 @@ public partial class DatabaseQuench
         _debugFileLocation = "";
     }
 
-    // A deploy that fails between taking a changed key off and adding it as declared puts the old one back. One whose session is
+    // A deploy that fails between taking a key off and adding it as declared puts the old one back. One whose session is
     // gone cannot: the key stays recorded, and the next deploy adds the declared one or, failing that too, puts the old one back.
     private void PutBackForeignKeysAfterAFailure(IDbCommand tableCommand)
     {
-        if (_whatIfOnly || tableCommand is not { Connection.State: ConnectionState.Open } ||
-            _product.Platform.GetBasePlatform() is not (Platform.SqlServer or Platform.PostgreSQL)) return;
+        if (_whatIfOnly || tableCommand is not { Connection.State: ConnectionState.Open }) return;
         try
         {
-            tableCommand.CommandText = _product.Platform.GetBasePlatform() == Platform.SqlServer
-                ? $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.RestoreSetAsideForeignKeys @WhatIf = 0, @ForDelivery = 1"
-                : "CALL \"SchemaSmith\".\"RestoreSetAsideForeignKeys\"(FALSE, TRUE);";
+            tableCommand.CommandText = _product.Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"EXEC [{Identifier.EscapeDelimited(_databaseName, _product.Platform)}].SchemaSmith.RestoreSetAsideForeignKeys @WhatIf = 0, @AfterFailure = 1",
+                Platform.PostgreSQL => "CALL \"SchemaSmith\".\"RestoreSetAsideForeignKeys\"(FALSE, TRUE);",
+                _ => $"CALL SchemaSmith_RestoreSetAsideForeignKeys('{EscapeMySqlLiteral(_product.Name)}', '{EscapeMySqlLiteral(_databaseName)}', 0, 0, 1)"
+            };
             ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
         }
         catch (DbException e) { ReportKeysNotPutBack(e); }
@@ -549,7 +551,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
         SafeProgressLogError($"    A computed column dropped to change its expression could not be put back; the next deploy that succeeds adds it as declared: {e.Message}");
 
     private void ReportKeysNotPutBack(Exception e) =>
-        SafeProgressLogError($"    A foreign key taken off for the table data could not be put back, and stays recorded in SchemaSmith's RebuildSetAsideForeignKeys table for the next deploy: {e.Message}");
+        SafeProgressLogError($"    A foreign key taken off for a change could not be put back, and stays recorded in SchemaSmith's RebuildSetAsideForeignKeys table for the next deploy: {e.Message}");
 
     private void QuenchDatabaseSettings(IDbCommand command)
     {

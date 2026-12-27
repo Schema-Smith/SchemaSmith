@@ -14,7 +14,9 @@ public static class ObjectScriptClassifier
 {
     public static string Classify(string logPath)
     {
-        foreach (var s in (logPath ?? "").Split('/', '\\').Select(seg => seg.Trim().ToLowerInvariant()))
+        var folders = (logPath ?? "").Split('/', '\\').Select(seg => seg.Trim().ToLowerInvariant()).ToList();
+        // Only the folders inside the template: one above the package, or the template's own name, says nothing of the script.
+        foreach (var s in folders.Skip(folders.LastIndexOf("templates") is var at and >= 0 ? at + 2 : 0))
         {
             if (s is "procedures" or "storedprocedures" or "procs") return "procedure";
             if (s is "views") return "view";

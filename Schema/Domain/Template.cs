@@ -275,6 +275,10 @@ namespace Schema.Domain
         [JsonIgnore]
         public List<LoadNotice> LoadNotices { get; } = [];
 
+        /// <summary>What was found under another spelling than the package's own (<see cref="PackageSpelling"/>).</summary>
+        [JsonIgnore]
+        public List<LoadNotice> SpellingNotices { get; private set; } = [];
+
         [JsonIgnore]
         public string TableSchema { get; set; } = "";
 
@@ -625,8 +629,21 @@ namespace Schema.Domain
             // These have no effect outside the schema-template fan-out path; surface the likely-mistake
             // through the progress log instead of failing the load (the user may be experimenting).
             template.WarnIfSchemaOnlyFieldsSetOnRegularTemplate();
+            template.SpellingNotices = template.FindOtherSpellings();
 
             return template;
+        }
+
+        private List<LoadNotice> FindOtherSpellings()
+        {
+            var folder = $"Templates/{Path.GetFileName(Path.GetDirectoryName(FilePath))}";
+            var contents = Tables.SelectMany(t => t.DataDeliveries)
+                .Where(d => !string.IsNullOrWhiteSpace(d.MergeType) && !d.MergeType.Equals("None", StringComparison.OrdinalIgnoreCase))
+                .Select(d => d.ContentFile).Where(f => f?.Contains("{{") == false);
+            return new PackageSpelling(Path.GetDirectoryName(Product.FilePath) ?? "").Notices(
+                PackageSpelling.ObjectFolders(Product.Platform).Concat(ScriptFolders.Select(f => f.FolderPath)).Select(f => $"{folder}/{f}"),
+                new[] { "Template.json", SettingsFile.DatabaseFileName }.Concat(TokenHelper.FilesNamedBy(LoggableTokens.Values)).Concat(contents)
+                    .Where(f => !Path.IsPathRooted(f ?? "")).Select(f => $"{folder}/{f}"));
         }
 
         /// <summary>

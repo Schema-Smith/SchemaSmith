@@ -899,7 +899,7 @@ BEGIN
                                             WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
                                               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                               AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
-                                              AND po.ObjectName COLLATE utf8mb4_unicode_ci = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_unicode_ci) INTO @ss_kept_owned;
+                                              AND SchemaSmith_NameKeyCI(po.ObjectName) = SchemaSmith_NameKeyCI(@ss_auditname)) INTO @ss_kept_owned;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname, ': a foreign key needs it'));
                     DELETE FROM _SchemaSmith_IndexesToDrop

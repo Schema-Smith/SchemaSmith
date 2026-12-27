@@ -48,6 +48,16 @@ public class DefaultObjectOrderTests
         conn.ChangeDatabase(_db);
         cmd.CommandText = "CREATE TABLE dbo.Ordered (Zeta INT NOT NULL PRIMARY KEY, Alpha NVARCHAR(10) NULL, Middle NVARCHAR(10) NULL)";
         cmd.ExecuteNonQuery();
+        foreach (var sql in new[]
+                 {
+                     "CREATE SCHEMA db_archive", "CREATE TABLE db_archive.Kept (Id INT NOT NULL PRIMARY KEY)", "CREATE TABLE db_archive.sysdiagrams (Id INT NOT NULL PRIMARY KEY)",
+                     "CREATE TABLE dbo.MSPeer_Reviews (Id INT NOT NULL PRIMARY KEY)", "CREATE TABLE dbo.MSPub_Quiz (Id INT NOT NULL PRIMARY KEY)",
+                     "CREATE TABLE dbo.sysdiagrams (Id INT NOT NULL PRIMARY KEY)"
+                 })
+        {
+            cmd.CommandText = sql;
+            cmd.ExecuteNonQuery();
+        }
     }
 
     [OneTimeTearDown]
@@ -90,6 +100,14 @@ public class DefaultObjectOrderTests
                 var table = JsonHelper.TableLoad(file, Platform.SqlServer);
                 Assert.That(table.Columns.Select(c => c.Name.Trim('[', ']')), Is.EqualTo(new[] { "Zeta", "Alpha", "Middle" }),
                     "with no ObjectOrder the columns must keep the table's physical order");
+
+                // A user's own schema or table whose name starts like one the server makes was left out without a word.
+                IEnumerable<string> Written(string folder) => Directory.GetFiles(Path.Join(_tempProductPath, "Templates", TemplateName, folder)).Select(Path.GetFileNameWithoutExtension);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Written("Tables"), Is.EquivalentTo(new[] { "dbo.Ordered", "db_archive.Kept", "db_archive.sysdiagrams", "dbo.MSPeer_Reviews", "dbo.MSPub_Quiz" }), "the diagrams' own table stays out");
+                    Assert.That(Written("Schemas"), Is.EqualTo(new[] { "db_archive" }));
+                });
             }
             finally
             {

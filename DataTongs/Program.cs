@@ -31,6 +31,7 @@ public static class Program
         try
         {
             CommandLineParser.RefuseUnrecognizedArguments(KnownArguments);
+            SettingsContract.RefuseSectionSwitches(SettingsTool.DataTongs);
             ConfigHelper.CheckStartupSettings(config, LogFactory.GetLogger("ProgressLog").Warn);
         }
         catch (RunFailedException e)
@@ -39,6 +40,7 @@ public static class Program
             return;
         }
         SettingsContract.WarnOnUnrecognizedKeys(config, SettingsTool.DataTongs, LogFactory.GetLogger("ProgressLog").Warn);
+        SettingsContract.WarnOnUnreadSwitches(SettingsTool.DataTongs, KnownArguments, LogFactory.GetLogger("ProgressLog").Warn);
 
         try
         {

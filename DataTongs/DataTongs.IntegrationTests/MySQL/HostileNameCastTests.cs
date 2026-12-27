@@ -25,4 +25,20 @@ public class HostileNameCastTests : HostileNameCastSharedTests
     protected override string Quote(string name) => "`" + name.Replace("`", "``") + "`";
     protected override IEnumerable<string> Batches(string script) =>
         script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b));
+
+    [Test]
+    public void ATableOfAnotherDatabase_IsRefused_AndTheSourceDatabasesOwnNameIsNot()
+    {
+        Exec("CREATE TABLE `qualified` (id INT NOT NULL PRIMARY KEY)");
+        try
+        {
+            var refusal = Assert.Throws<global::Schema.Utility.RunFailedException>(() => Cast("Json", "archive_elsewhere.qualified"));
+            Assert.That(refusal!.Message, Does.Contain("archive_elsewhere.qualified").And.Contain(Database));
+            Assert.That(Cast("Json", $"{Database}.qualified").Errors, Is.Empty);
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS `qualified`");
+        }
+    }
 }

@@ -7,6 +7,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using Schema.Domain.Settings;
 using Schema.Settings;
+using Schema.Utility;
 
 namespace SchemaTongs;
 
@@ -112,13 +113,13 @@ public sealed class SettingsAllowlist
 
     public static SettingsAllowlist Load(string path)
     {
-        if (!File.Exists(path)) throw new Schema.Utility.RunFailedException($"ShouldCast:SettingsAllowlist names '{path}', which does not exist.");
+        if (!File.Exists(path)) throw new RunFailedException($"ShouldCast:SettingsAllowlist names '{path}', which does not exist.");
         var root = JObject.Parse(File.ReadAllText(path));
         var allowlist = new SettingsAllowlist();
         foreach (var scope in Enum.GetValues<SettingScope>())
         {
-            if (root[scope.ToString()] is not JArray entries) continue;
-            allowlist._byScope[scope] = entries.Select(e => ((string)e["Kind"], (string)e["Name"]))
+            if (root[JsonText.Key(root, scope.ToString())] is not JArray entries) continue;
+            allowlist._byScope[scope] = entries.OfType<JObject>().Select(e => ((string)e[JsonText.Key(e, "Kind")], (string)e[JsonText.Key(e, "Name")]))
                 .Where(e => !string.IsNullOrWhiteSpace(e.Item1) && !string.IsNullOrWhiteSpace(e.Item2)).ToList();
         }
         return allowlist;

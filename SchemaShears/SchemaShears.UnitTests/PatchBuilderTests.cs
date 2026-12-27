@@ -74,18 +74,19 @@ public class PatchBuilderTests
     }
 
     // A patch carries only the templates its manifest touches; an order entry with no folder stopped --Validate and the deploy.
-    [Test]
-    public void Build_OrdersOnlyTheTemplatesThePatchCarries()
+    [TestCase("TemplateOrder")]
+    [TestCase("templateOrder")]
+    public void Build_OrdersOnlyTheTemplatesThePatchCarries(string key)
     {
         Directory.CreateDirectory(Path.Join(_source, "Templates", "Initialize"));
         File.WriteAllText(Path.Join(_source, "Templates", "Initialize", "Template.json"), "{}");
-        File.WriteAllText(Path.Join(_source, "Product.json"), "{ \"Name\": \"Acme\", \"TemplateOrder\": [ \"Initialize\", \"Main\" ] }");
+        File.WriteAllText(Path.Join(_source, "Product.json"), $"{{ \"Name\": \"Acme\", \"{key}\": [ \"Initialize\", \"Main\" ] }}");
         var manifest = Path.Join(_root, "m.txt");
         File.WriteAllText(manifest, "Templates/Main/Tables/dbo.Orders.json\n");
 
         new PatchBuilder().Build(new PatchBuildRequest { SourcePath = _source, ManifestPath = manifest, OutputPath = _output });
 
-        var order = JObject.Parse(File.ReadAllText(Path.Join(_output, "Product.json")))["TemplateOrder"]!.Values<string>();
+        var order = JObject.Parse(File.ReadAllText(Path.Join(_output, "Product.json")))[key]!.Values<string>();
         Assert.That(order, Is.EqualTo(new[] { "Main" }));
     }
 

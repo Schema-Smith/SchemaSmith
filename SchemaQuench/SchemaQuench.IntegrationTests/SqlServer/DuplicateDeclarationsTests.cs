@@ -62,6 +62,7 @@ public class DuplicateDeclarationsTests : DuplicateDeclarationsSharedTests
             AssertPairs(k => (Plain(k), Plain(k).Replace("Nme", "nme")), OneNameWhateverTheCase);
             AssertPairs(k => (Plain(k), Plain(k).Replace("Nme", "Nmé")), OneNameWhateverTheAccent);
             Assert.That(Count("SELECT COUNT(*) FROM sys.schemas WHERE name = 'SchemaSmith'"), Is.Zero, "nor may it install the helpers");
+            Assert.That(Deploy(expectSuccess: false).Log, Has.None.Contains("ChangeAudit"), "the refusal is the only error: a table not installed yet is not looked for");
         }
         finally
         {

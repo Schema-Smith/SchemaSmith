@@ -24,6 +24,7 @@ namespace SchemaTongs.IntegrationTests.PostgreSQL;
 [Category("PostgreSQL")]
 [TestFixture]
 [Category("Integration")]
+[NonParallelizable]
 public class ExtractionScopeTests
 {
     private string _connectionString = "";
@@ -65,6 +66,35 @@ public class ExtractionScopeTests
 
     private IEnumerable<string> Written(string folder) =>
         _files.Keys.Where(k => k.StartsWith(folder + "/", StringComparison.OrdinalIgnoreCase)).Select(k => k[(folder.Length + 1)..]).OrderBy(k => k).ToList();
+
+    // The lookup of the type by its bare name found two and stopped the whole extraction.
+    [Test]
+    public void ATypeNamedTriggerInAnotherSchema_LeavesTriggerFunctionsWhereTheyBelong()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Written("Trigger Functions"), Is.EqualTo(new[] { "public.row_fn.sql" }));
+            Assert.That(Written("Composite Types"), Does.Contain("x.trigger.sql"));
+        });
+    }
+
+    [TestCase("public.f_over(integer), plain_tr", new[] { "Functions/public.f_over(integer).sql", "Triggers/public.plain.plain_tr.sql" })]
+    [TestCase("public.user_fn()", new[] { "Functions/public.user_fn.sql" })]
+    [TestCase("f_over(text)", new[] { "Functions/public.f_over(text).sql" })]
+    public void AnObjectListNamesARoutineByItsArguments_AndATriggerByItsName(string list, string[] expected)
+    {
+        _files.Clear();
+        try
+        {
+            Extract(list);
+            Assert.That(_files.Keys.Where(k => k.EndsWith(".sql", StringComparison.Ordinal)), Is.EquivalentTo(expected));
+        }
+        finally
+        {
+            _files.Clear();
+            Extract();
+        }
+    }
 
     [Test]
     public void AnUnloggedTable_IsExtracted_AsUnlogged()
@@ -176,7 +206,7 @@ public class ExtractionScopeTests
         });
     }
 
-    private void Extract()
+    private void Extract(string objectList = "")
     {
         var file = Substitute.For<IFile>();
         // The package was extracted before f_over was overloaded, so its single-signature file is on disk.
@@ -204,6 +234,7 @@ public class ExtractionScopeTests
             config["Source:User"] = config["PostgreSQL:User"];
             config["Source:Password"] = config["PostgreSQL:Password"];
             config["Source:database"] = _sourceDb;
+            config["ShouldCast:ObjectList"] = objectList;
             foreach (var prop in ConnectionString.ReadProperties(config, "PostgreSQL:ConnectionProperties"))
                 config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
             foreach (var kind in new[] { "Tables", "Functions", "TableTriggers", "Sequences", "CompositeTypes", "MaterializedViews", "Views", "Procedures", "Aggregates" })
@@ -259,6 +290,7 @@ public class ExtractionScopeTests
               OPERATOR 1 <, OPERATOR 2 <=, OPERATOR 3 =, OPERATOR 4 >=, OPERATOR 5 >, FUNCTION 1 btint4cmp(int4, int4);
             CREATE TEXT SEARCH PARSER x.prs (START = prsd_start, GETTOKEN = prsd_nexttoken, END = prsd_end, LEXTYPES = prsd_lextype);
             CREATE TEXT SEARCH TEMPLATE x.tmpl (INIT = dsimple_init, LEXIZE = dsimple_lexize);
+            CREATE TYPE x.trigger AS (a INT);
             """;
         cmd.ExecuteNonQuery();
     }

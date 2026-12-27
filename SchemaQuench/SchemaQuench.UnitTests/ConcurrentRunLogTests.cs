@@ -36,6 +36,7 @@ public class ConcurrentRunLogTests
     {
         LogManager.GetRepository(Assembly.GetEntryAssembly() ?? Assembly.GetCallingAssembly()).ResetConfiguration();
         ConfigHelper.LogSuffix = "";
+        LogBackup.SummaryFiles = [];
         FactoryContainer.Clear();
         LogFactory.Clear();
         WarningCounter.Reset();
@@ -80,6 +81,42 @@ public class ConcurrentRunLogTests
             "a run still going keeps its logs out of this run's archive");
         Assert.That(File.Exists(runningOnesLog), Is.True, "a run still going keeps its log");
         Assert.That(File.Exists(endedOnesLog), Is.False, "a log no run holds any more is removed");
+    }
+
+    // A run that writes none (a connection test) archived the summary an earlier run had left in the folder.
+    [Test]
+    public void TheArchiveTakesThisRunsSummary_AndNoOtherRuns()
+    {
+        var earlier = Path.Join(_logDir, "SchemaQuench - Summary.json");
+        File.WriteAllText(earlier, "an earlier run's");
+
+        RunAndArchive("a run without a summary");
+        Assert.That(Directory.GetFiles(Path.Join(_logDir, "SchemaQuench.0001"), "*Summary*"), Is.Empty);
+
+        var own = ProductQuench.ResolveReportPaths(null, _logDir, "SchemaQuench", ".4242").JsonPath;
+        File.WriteAllText(own, "this run's");
+        LogBackup.SummaryFiles = [own];
+        RunAndArchive("a run beside another");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Path.GetFileName(own), Is.EqualTo("SchemaQuench - Summary.4242.json"));
+            Assert.That(File.ReadAllText(Path.Join(_logDir, "SchemaQuench.0002", "SchemaQuench - Summary.json")), Is.EqualTo("this run's"));
+            Assert.That(File.ReadAllText(earlier), Is.EqualTo("an earlier run's"), "the other run's summary is left to it");
+        });
+    }
+
+    [Test]
+    public void ASummaryNamedForAnEndedRun_IsRemovedAfterADay()
+    {
+        var (recent, old) = (Path.Join(_logDir, "SchemaQuench - Summary.11.json"), Path.Join(_logDir, "SchemaQuench - Summary.12.md"));
+        File.WriteAllText(recent, "");
+        File.WriteAllText(old, "");
+        File.SetLastWriteTimeUtc(old, DateTime.UtcNow.AddDays(-2));
+
+        RunAndArchive("a later run");
+
+        Assert.That((File.Exists(recent), File.Exists(old)), Is.EqualTo((true, false)));
     }
 
     private void RunAndArchive(string line)

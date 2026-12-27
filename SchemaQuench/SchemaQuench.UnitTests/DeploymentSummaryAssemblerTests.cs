@@ -25,9 +25,9 @@ public class DeploymentSummaryAssemblerTests
     private static RunTiming BuildTiming()
     {
         var timing = new RunTiming();
-        timing.Record("[srv].[dbA]", "dbA", "ModifiedTables", 8021, 3);
-        timing.Record("[srv].[dbA]", "dbA", "ForeignKeys", 10, 0);
-        timing.Record("[srv].[dbB]", "dbB", "ModifiedTables", 100, 1);
+        timing.Record("[srv].[dbA]", "dbA", "ModifiedTables", 8021, 3, "TenantSchema");
+        timing.Record("[srv].[dbA]", "dbA", "ForeignKeys", 10, 0, "TenantSchema");
+        timing.Record("[srv].[dbB]", "dbB", "ModifiedTables", 100, 1, "TenantDatabase");
         return timing;
     }
 

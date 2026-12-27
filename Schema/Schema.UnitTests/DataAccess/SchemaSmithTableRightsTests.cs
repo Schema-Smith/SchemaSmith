@@ -22,7 +22,7 @@ public class SchemaSmithTableRightsTests
 
         SchemaSmithTableRights.Check(command, "shop");
 
-        foreach (var table in new[] { "SchemaSmith_ProductOwnership", "SchemaSmith_ChangeAudit", "SchemaSmith_PendingIndexSwaps", "SchemaSmith_StatusMessages" })
+        foreach (var table in new[] { "SchemaSmith_ProductOwnership", "SchemaSmith_ChangeAudit", "SchemaSmith_PendingIndexSwaps", "SchemaSmith_RebuildSetAsideForeignKeys", "SchemaSmith_StatusMessages" })
             Assert.That(sent, Has.Some.Contains($"INSERT INTO {table} "), table);
         Assert.That(sent.SelectMany(s => s.Split(';')).Where(s => !s.Contains("WHERE 1 = 0")), Is.Empty, "a statement that could touch a row");
     }

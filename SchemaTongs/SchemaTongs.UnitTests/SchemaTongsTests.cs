@@ -2254,6 +2254,7 @@ public class SchemaTongsTests
     [TestCase("table1,table2;table3", new[] { "table1", "table2", "table3" })]
     [TestCase(" dbo.Orders , Customers ;  Sales.Region ", new[] { "dbo.orders", "customers", "sales.region" })]
     [TestCase("a,, ;b", new[] { "a", "b" })]
+    [TestCase("public.F(integer, text), public.g(); h", new[] { "public.f(integer, text)", "public.g()", "h" })]
     [TestCase(null, new string[0])]
     public void ParseObjectList_TrimsEachNameAndIgnoresCase(string raw, string[] expected)
     {

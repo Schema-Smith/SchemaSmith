@@ -3,9 +3,9 @@
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
 -- Puts back the foreign keys recorded in "SchemaSmith"."RebuildSetAsideForeignKeys". ForeignKeyQuench calls it for all of
--- them; SchemaQuench calls it with p_ForDelivery when a deploy fails after taking keys off for the table data. p_Decided and
+-- them; SchemaQuench calls it with p_AfterFailure when a deploy fails after taking keys off. p_Decided and
 -- p_OthersLive carry in whether the caller has already decided that another deploy which set keys aside is running.
-CREATE OR REPLACE PROCEDURE "SchemaSmith"."RestoreSetAsideForeignKeys"(p_WhatIf BOOLEAN, p_ForDelivery BOOLEAN, p_Decided BOOLEAN = FALSE, p_OthersLive BOOLEAN = FALSE)
+CREATE OR REPLACE PROCEDURE "SchemaSmith"."RestoreSetAsideForeignKeys"(p_WhatIf BOOLEAN, p_AfterFailure BOOLEAN, p_Decided BOOLEAN = FALSE, p_OthersLive BOOLEAN = FALSE)
     LANGUAGE plpgsql
   SET jit = 'off'
 AS $$
@@ -34,8 +34,8 @@ BEGIN
     "ChildSchema" TEXT NOT NULL, "ChildTable" TEXT NOT NULL, "KeyName" TEXT NOT NULL,
     "ParentSchema" TEXT NOT NULL, "ParentTable" TEXT NOT NULL, "Definition" TEXT NOT NULL, "WasTrusted" BOOLEAN NOT NULL,
     PRIMARY KEY ("ChildSchema", "ChildTable", "KeyName"));
-  IF EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys" WHERE NOT p_ForDelivery OR "ForDelivery") THEN
-    RAISE NOTICE '%', CASE WHEN p_ForDelivery THEN 'Put Back Foreign Keys Taken Off For The Table Data' ELSE 'Restore Foreign Keys Set Aside By A Table Rebuild' END;
+  IF EXISTS (SELECT 1 FROM "SchemaSmith"."RebuildSetAsideForeignKeys") THEN
+    RAISE NOTICE '%', CASE WHEN p_AfterFailure THEN 'Put Back Foreign Keys Taken Off Before The Deploy Failed' ELSE 'Restore Foreign Keys Set Aside By A Table Rebuild' END;
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside
     -- holds a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them
     -- back itself. Its records cannot be told from a stopped run's, so while any such deploy holds that lock, records this
@@ -44,7 +44,7 @@ BEGIN
     -- trying the lock when the record is in hand is what tells a running deploy's records from a stopped run's. Taken
     -- exclusively and without waiting, so once held no deploy can take the shared lock and record more; either answer
     -- holds for the rest of the loop. A preview only reads pg_locks, and takes nothing.
-    FOR v_Key IN SELECT * FROM "SchemaSmith"."RebuildSetAsideForeignKeys" WHERE NOT p_ForDelivery OR "ForDelivery" ORDER BY "ChildSchema", "ChildTable", "KeyName" LOOP
+    FOR v_Key IN SELECT * FROM "SchemaSmith"."RebuildSetAsideForeignKeys" ORDER BY "ChildSchema", "ChildTable", "KeyName" LOOP
       v_Foreign := NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
                                 WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName");
       IF v_Foreign AND NOT v_Decided THEN
@@ -186,7 +186,11 @@ BEGIN
           -- The rebuilt table does not have the key this one references yet: the run that set it aside stopped before
           -- its index pass, and this may be another product's deploy. Its record waits for the run that puts that key back.
           WHEN invalid_foreign_key THEN
-            RAISE NOTICE '  Foreign key %.%.% waits: %.% has no key for it to reference yet', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
+            IF p_AfterFailure THEN
+              RAISE NOTICE 'WARNING: Foreign key %.%.% is off until the next deploy that succeeds, which adds it: the deploy failed while %.% has no key for it to reference', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
+            ELSE
+              RAISE NOTICE 'WARNING: Foreign key %.%.% is off, because %.% has no key for it to reference. The next deploy after it has one adds it; to give it up, delete its row from "SchemaSmith"."RebuildSetAsideForeignKeys"', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
+            END IF;
           WHEN OTHERS THEN
             -- Another deploy in this database can restore the same key, or drop its table, between the look above and
             -- the ADD. Either way there is nothing left to restore, and this deploy does not fail for it.
@@ -205,9 +209,9 @@ BEGIN
                 PERFORM pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0);
               END LOOP;
               RAISE;
-            -- Rows delivered before the deploy failed break it: it comes back NOT VALID, as it still guards every row written
+            -- Rows written before the deploy failed break it: it comes back NOT VALID, as it still guards every row written
             -- from now on, and the run says so.
-            ELSIF SQLSTATE = '23503' AND v_Key."ForDelivery" THEN
+            ELSIF SQLSTATE = '23503' AND (v_Key."ForDelivery" OR p_AfterFailure) THEN
               DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys"
                WHERE "ChildSchema" = v_Key."ChildSchema" AND "ChildTable" = v_Key."ChildTable" AND "KeyName" = v_Key."KeyName";
               EXECUTE rtrim(v_Sql, ';') || ' NOT VALID;';

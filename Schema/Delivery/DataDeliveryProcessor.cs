@@ -930,7 +930,7 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
         var raw = table.Schema ?? DataDeliveryHelper.GetDefaultSchema(platform);
         return string.IsNullOrEmpty(iterationSchemaName)
             ? raw
-            : raw.Replace("{{SchemaName}}", iterationSchemaName);
+            : raw.Replace("{{SchemaName}}", iterationSchemaName, StringComparison.OrdinalIgnoreCase);
     }
 
     // A failed attempt leaves its artifact pending until a later one succeeds, so a pending one marks a retry: the table is
@@ -986,7 +986,7 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
     {
         if (string.IsNullOrEmpty(mergeFilter) || string.IsNullOrEmpty(iterationSchemaName))
             return mergeFilter;
-        return mergeFilter.Replace("{{SchemaName}}", iterationSchemaName);
+        return mergeFilter.Replace("{{SchemaName}}", iterationSchemaName, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>

@@ -1359,4 +1359,32 @@ EXEC sp_addextendedproperty 'MS_Description', 'kept column', 'SCHEMA', '{_schema
         Assert.That(IndexDescription(cmd), Is.Null, "an empty string is the request to remove it");
         EnsureViewDropped(cmd);
     }
+
+    // Case is data inside a string: a change of 'a' to 'A' was read as no change, and the old view stayed.
+    // This database keeps names apart by case, so there a keyword in another case is a change too, as it cannot be told from a
+    // name; AccentedNameDeployTests has the database that does not.
+    [TestCase("SELECT", "'OPEN'", true)]
+    [TestCase("select", "'Open'", true)]
+    [TestCase(" SELECT ", "'Open'", false)]
+    public void AViewWhoseTextDiffersInCase_IsRebuiltOnlyWhereThatChangesIt(string select, string literal, bool rebuilt)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        static string View(string text) => $$"""[{"Schema":"[IvSchema]","Name":"[vTestSummary]","Definition":"{{text}}","Indexes":[{"Name":"[IX_vTestSummary_Id]","Unique":true,"Clustered":true,"IndexColumns":"[Id]"}]}]""";
+        object Id()
+        {
+            cmd.CommandText = $"SELECT OBJECT_ID('[{_schema}].[vTestSummary]')";
+            return cmd.ExecuteScalar();
+        }
+
+        RunIndexedViewQuench(cmd, View("SELECT Id, Name, 'Open' AS St, COUNT_BIG(*) AS Cnt FROM [IvSchema].SourceTable GROUP BY Id, Name"));
+        var before = Id();
+        RunIndexedViewQuench(cmd, View($"{select} Id, Name, {literal} AS St, COUNT_BIG(*) AS Cnt FROM [IvSchema].SourceTable GROUP BY Id, Name"));
+        var after = Id();
+        RunIndexedViewQuench(cmd, "[]");
+
+        Assert.That(after, rebuilt ? Is.Not.EqualTo(before) : Is.EqualTo(before));
+    }
 }

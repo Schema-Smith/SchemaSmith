@@ -26,6 +26,8 @@
 
 	<ItemGroup>
 		<Using Include="NUnit.Framework" />
+		<Compile Include="..\..\SchemaShears\SchemaShears.UnitTests\SwitchThatIsNotReadRunTests.cs" Link="SwitchThatIsNotReadRunTests.cs" />
+		<Compile Include="..\..\Schema\Schema.UnitTests\Isolators\CaseSensitiveDisk.cs" Link="CaseSensitiveDisk.cs" />
 	</ItemGroup>
 
 </Project>

@@ -919,6 +919,7 @@ public static class ForgeKindler
                 new("Kindling_ExpressionMap_Table.sql", ReplaceTableDef: true),
                 new("SchemaSmith.fn_StripParenWrapping.sql"),
                 new("SchemaSmith.fn_NormalizeCheckExpression.sql"),
+                new("SchemaSmith.fn_FoldOutsideStrings.sql"),
                 // #242: the authored-vs-canonical decision and the pass that records it.
                 new("SchemaSmith.fn_ExpressionMapUnchanged.sql"),
                 new("SchemaSmith.fn_ExpressionMapEffective.sql"),
@@ -999,6 +1000,9 @@ public static class ForgeKindler
                 new("SchemaSmith.fn_ColumnChangeLoss.sql"),
                 new("SchemaSmith.fn_DeclaredColumnOptions.sql"),
                 new("SchemaSmith.DestructiveChangeGate.sql"),
+                new("SchemaSmith.RecordForeignKeysComingOff.sql"),
+                new("SchemaSmith.MirrorSuspendedHistory.sql"),
+                new("SchemaSmith.ScriptPoliciesOverColumns.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 // A temporal table's period columns; MissingIndexesAndConstraintsQuench CALLs it before its index pass.
                 new("SchemaSmith.PeriodColumnQuench.sql"),
@@ -1123,6 +1127,7 @@ public static class ForgeKindler
                 new("SchemaSmith.DestructiveChangeGate.sql"),
                 // Called by the two procedures below.
                 new("SchemaSmith.DeclaredStatements.sql"),
+                new("SchemaSmith.ColumnReaders.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 new("SchemaSmith.MissingIndexesAndConstraintsQuench.sql"),
                 // Declared descriptions (COMMENT ON), converged once every table, column and index exists.
@@ -1356,11 +1361,13 @@ public static class ForgeKindler
                 new("SchemaSmith_DropModifiedFullTextIndexes.sql"),
                 new("SchemaSmith_CreateMissingFullTextIndexes.sql"),
                 new("SchemaSmith_ColumnChangeLoss.sql"),
+                new("SchemaSmith_SetAsideForeignKey.sql"),
                 new("SchemaSmith_DestructiveChangeGate.sql"),
                 new("SchemaSmith_ModifiedTableQuench.sql"),
                 // An existing table's declared primary key, added or replaced; both index paths call it.
                 new("SchemaSmith_ConvergePrimaryKeys.sql"),
                 new("SchemaSmith_MissingIndexesAndConstraintsQuench.sql"),
+                new("SchemaSmith_RestoreSetAsideForeignKeys.sql"),
                 new("SchemaSmith_ForeignKeyQuench.sql"),
                 new("SchemaSmith_IndexOnlyQuench.sql"),
                 new("SchemaSmith_TableQuench.sql"),

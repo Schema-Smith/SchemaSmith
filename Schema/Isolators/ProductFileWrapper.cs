@@ -6,6 +6,6 @@ public class ProductFileWrapper
 {
     public static IFile GetFromFactory()
     {
-        return FactoryContainer.Resolve<ZipFileWrapper>() ?? FactoryContainer.ResolveOrCreate<IFile, FileWrapper>();
+        return FactoryContainer.Resolve<ZipFileWrapper>() ?? (IFile)new PackageFile(DirectoryWrapper.GetFromFactory(), FileWrapper.GetFromFactory());
     }
 }

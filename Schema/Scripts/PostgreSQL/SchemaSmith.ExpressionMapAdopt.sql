@@ -65,7 +65,7 @@ BEGIN
         FROM temp_columns col
         JOIN pg_catalog.pg_constraint con
           ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(col."TableSchema") || '.' || "SchemaSmith"."QuoteName"(col."TableName"))
-         AND con.conname = 'CK_' || col."TableName" || '_' || col."Name" AND con.contype = 'c'
+         AND con.conname = ('CK_' || col."TableName" || '_' || col."Name")::NAME::TEXT AND con.contype = 'c'
        WHERE COALESCE(col."CheckExpression", '') != ''
          AND col."CheckExpression" != "SchemaSmith"."CheckPredicate"(con.oid)
          AND NOT "SchemaSmith"."ExpressionMapUnchanged"(col."TableSchema", col."TableName", 'CHECK', con.conname, 'expression', col."CheckExpression", "SchemaSmith"."CheckPredicate"(con.oid))

@@ -157,6 +157,10 @@ namespace Schema.Domain
         [JsonIgnore]
         public List<FileTokenError> FileTokenErrors { get; } = [];
 
+        /// <summary>What was found under another spelling than the package's own (<see cref="PackageSpelling"/>).</summary>
+        [JsonIgnore]
+        public List<LoadNotice> SpellingNotices { get; private set; } = [];
+
         /// <summary>The script token overrides whose name matches no token in Product.json; none of them is used.</summary>
         [JsonIgnore]
         public List<string> UnusedTokenOverrides { get; } = [];
@@ -208,6 +212,7 @@ namespace Schema.Domain
             var product = JsonHelper.ProductLoad(productFilePath, missingMemberHandling);
             product.FilePath = productFilePath;
             OverrideProductScriptTokens(config, product);
+            var tokenFiles = TokenHelper.FilesNamedBy(product.ScriptTokens.Values).ToList();
             var tokenErrors = TokenHelper.ResolveFileTokens(product.ScriptTokens, schemaPackagePath, product.Platform, tolerateFileTokenErrors);
             foreach (var tokenError in tokenErrors)
                 product.FileTokenErrors.Add(new FileTokenError(product.FilePath, tokenError));
@@ -222,6 +227,8 @@ namespace Schema.Domain
             product.ServerSettings = SettingsFile.LoadIfPresent(Path.Join(schemaPackagePath, SettingsFile.ServerFileName), product.Platform,
                 SettingScope.Server, missingMemberHandling, tolerateDeclarationErrors: tolerateFileTokenErrors);
             product.ServerSettings?.ResolveTokens(product.ScriptTokens.ToList(), product.Platform);
+            product.SpellingNotices = new PackageSpelling(schemaPackagePath).Notices(product.ScriptFolders.Select(f => f.FolderPath),
+                ["Product.json", SettingsFile.ServerFileName, .. tokenFiles]);
 
             return product;
         }

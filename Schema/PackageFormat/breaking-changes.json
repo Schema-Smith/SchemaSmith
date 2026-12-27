@@ -3,6 +3,110 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL: a column is not removed while something the package does not declare reads it",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: a preview refuses to remove a column that a security policy reads",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: a column is not made generated, or dropped and added again, while a view, function or policy the package does not declare reads it",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL and SQL Server: the next deploy rebuilds a view whose stored text differs from the package only in letter case",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: a declared `TimeZone`, `DateStyle` or `IntervalStyle` is applied",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: DataTongs refuses a table of another database",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: SchemaTongs extracts schemas and tables whose names only look like the server's own",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: SchemaTongs handles the file of a dropped `public` table as an orphan when another schema has a table of that name",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL with `OnlineApply`: every deploy fails while stored rows break a check or foreign key it added",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A switch that gives a value to a whole settings section is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "`--Validate` reports four more name clashes that a deploy refuses or gets wrong",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "On Linux, a package folder or file spelled in another case is read",
+      "packageFormat": true,
+      "platforms": [
+        "SqlServer",
+        "PostgreSQL",
+        "MySQL",
+        "MariaDb"
+      ],
+      "where": "folder and file names",
+      "properties": [
+        "FolderPath"
+      ],
+      "fingerprint": "A folder or file whose name differs only in case from the one looked for: tables/ for Tables/, databasesettings.json for DatabaseSettings.json, migs/ for a ScriptFolders entry with FolderPath Migs. Through 2026.12.0 a deploy from Linux skipped it.",
+      "rewrite": "Rename it to the spelling looked for, and delete what should not be deployed."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "On Linux, SchemaTongs refuses a package whose folders are spelled in another case than it writes",
+      "packageFormat": false,
+      "platforms": [
+        "SqlServer",
+        "PostgreSQL",
+        "MySQL",
+        "MariaDb"
+      ],
+      "where": "folder and file names",
+      "properties": [
+        "FolderPath"
+      ],
+      "fingerprint": "A folder or file whose name differs only in case from the one looked for: tables/ for Tables/, databasesettings.json for DatabaseSettings.json, migs/ for a ScriptFolders entry with FolderPath Migs. Through 2026.12.0 a deploy from Linux skipped it.",
+      "rewrite": "Rename it to the spelling looked for, and delete what should not be deployed."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "`--Validate` warns about a folder or file spelled in another case than it is looked for",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "Two new warnings count under `--ExitNonZeroOnWarning`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a check constraint created with part of a string missing is corrected",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB: `SslMode` `VerifyCA` or `VerifyFull` needs a certificate the machine trusts",
       "packageFormat": false
     },
@@ -33,7 +137,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MySQL and MariaDB: an account that deploys with `KindleTheForge` off needs rights on `SchemaSmith_PendingIndexSwaps`",
+      "entry": "MySQL and MariaDB: an account that deploys with `KindleTheForge` off needs rights on two more tables",
       "packageFormat": false
     },
     {

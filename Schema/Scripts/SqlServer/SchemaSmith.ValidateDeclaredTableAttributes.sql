@@ -345,9 +345,9 @@ BEGIN
            is_unique = CONVERT(BIT, i.[Unique]),
            is_hash = CONVERT(BIT, CASE WHEN i.[BucketCount] IS NOT NULL THEN 1 ELSE 0 END),
            decl_buckets = CONVERT(BIGINT, ISNULL(i.[BucketCount], 0)),
-           colset = STUFF((SELECT ',' + LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(REPLACE(sl.[value], ' DESC', ''))))
+           colset = STUFF((SELECT ',' + LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END)))
                              FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') sl
-                             ORDER BY LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(REPLACE(sl.[value], ' DESC', ''))))
+                             ORDER BY LOWER(SchemaSmith.fn_StripBracketWrapping(RTRIM(CASE WHEN RTRIM(sl.[value]) LIKE '% DESC' THEN LEFT(RTRIM(sl.[value]), LEN(RTRIM(sl.[value])) - 5) ELSE sl.[value] END)))
                              FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
       INTO #MODeclIx
       FROM #Indexes i WITH (NOLOCK)

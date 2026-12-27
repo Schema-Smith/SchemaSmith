@@ -1205,32 +1205,39 @@ BEGIN TRY
   -- described in full by the catalog, so it is scripted out here, and dropped and created again around the column pass,
   -- whether or not the package carries it. No error handler runs when the session is killed or the client goes away, so
   -- the drop, the changes and the create are one transaction: whatever ends the deploy, the policy is in force, and its
-  -- table stays locked while it is off. 2016 catalogs, so dynamic SQL.
+  -- table stays locked while it is off.
   IF OBJECT_ID('tempdb..#SbPolicies') IS NOT NULL DROP TABLE #SbPolicies
   CREATE TABLE #SbPolicies ([PolicyName] NVARCHAR(300) COLLATE DATABASE_DEFAULT NOT NULL PRIMARY KEY, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NOT NULL)
   IF SchemaSmith.fn_ServerMajorVersion() >= 13 AND EXISTS (SELECT 1 FROM #ColumnChanges WITH (NOLOCK))
   BEGIN
-    EXEC sp_executesql N'
-      INSERT #SbPolicies ([PolicyName], [CreateSql])
-      SELECT QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]),
-             ''CREATE SECURITY POLICY '' + QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]) + '' ''
-             -- predicate_definition carries outer parentheses that ADD ... PREDICATE does not accept.
-             + STUFF((SELECT '', ADD '' + p.predicate_type_desc COLLATE DATABASE_DEFAULT + '' PREDICATE ''
-                           + SUBSTRING(p.predicate_definition, 2, LEN(p.predicate_definition) - 2) COLLATE DATABASE_DEFAULT + '' ON ''
-                           + QUOTENAME(OBJECT_SCHEMA_NAME(p.target_object_id)) + ''.'' + QUOTENAME(OBJECT_NAME(p.target_object_id))
-                           + ISNULL('' '' + p.operation_desc COLLATE DATABASE_DEFAULT, '''')
-                        FROM sys.security_predicates p WHERE p.[object_id] = sp.[object_id]
-                       ORDER BY p.security_predicate_id FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')
-             + '' WITH (STATE = '' + CASE WHEN sp.is_enabled = 1 THEN ''ON'' ELSE ''OFF'' END + '', SCHEMABINDING = ON)''
-             + CASE WHEN sp.is_not_for_replication = 1 THEN '' NOT FOR REPLICATION'' ELSE '''' END
-        FROM sys.security_policies sp
-       WHERE sp.is_schema_bound = 1
-         AND EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
-                       JOIN sys.sql_expression_dependencies d
-                         ON d.referencing_id = sp.[object_id]
-                        AND d.referenced_id = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName])
-                        AND d.referenced_minor_id = COLUMNPROPERTY(d.referenced_id, SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]), ''ColumnId'')
-                      WHERE cc.[DefinitionChanged] = 1 OR cc.[SpecialColumnScript] LIKE ''%MASKED%'')'
+    IF OBJECT_ID('tempdb..#PolicyColumns') IS NOT NULL DROP TABLE #PolicyColumns
+    SELECT [ObjectId] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]), cc.[ColumnName]
+      INTO #PolicyColumns
+      FROM #ColumnChanges cc WITH (NOLOCK)
+     WHERE cc.[DropOnly] = 1 AND @DropColumnsRemovedFromProduct = 1
+       AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = cc.[Schema] AND t.[Name] = cc.[TableName] AND t.NewTable = 0 AND ISNULL(t.[DropColumnsRemovedFromProduct], 1) = 1)
+    -- A policy over a column the package removed could not be created again, so the deploy stops here.
+    IF EXISTS (SELECT 1 FROM #PolicyColumns)
+    BEGIN
+      INSERT #SbPolicies ([PolicyName], [CreateSql]) EXEC SchemaSmith.ScriptPoliciesOverColumns
+      IF EXISTS (SELECT 1 FROM #SbPolicies)
+      BEGIN
+        DECLARE @v_PolicyOver NVARCHAR(1000) = LEFT(STUFF((SELECT ', security policy ' + [PolicyName] FROM #SbPolicies ORDER BY [PolicyName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), 1000),
+                @v_PolicyGone NVARCHAR(700) = LEFT(STUFF((SELECT ', ' + QUOTENAME(OBJECT_SCHEMA_NAME([ObjectId])) + '.' + QUOTENAME(OBJECT_NAME([ObjectId])) + '.' + [ColumnName]
+                                                       FROM #PolicyColumns pc
+                                                      WHERE EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d JOIN sys.objects o ON o.[object_id] = d.referencing_id AND o.[type] = 'SP'
+                                                                     WHERE d.referenced_id = pc.[ObjectId] AND d.referenced_minor_id = COLUMNPROPERTY(d.referenced_id, SchemaSmith.fn_StripBracketWrapping(pc.[ColumnName]), 'ColumnId'))
+                                                      ORDER BY 1 FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), 700)
+        RAISERROR('The package no longer has %s, which this policy reads: %s. SQL Server does not drop such a column, and the policy could not be created again without it. Change or drop the policy in a Before script. Nothing was dropped.', 16, 1, @v_PolicyGone, @v_PolicyOver)
+        RETURN
+      END
+    END
+    TRUNCATE TABLE #PolicyColumns
+    INSERT #PolicyColumns ([ObjectId], [ColumnName])
+      SELECT OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]), cc.[ColumnName]
+        FROM #ColumnChanges cc WITH (NOLOCK)
+       WHERE cc.[DropOnly] = 0 AND (cc.[DefinitionChanged] = 1 OR cc.[SpecialColumnScript] LIKE '%MASKED%')
+    INSERT #SbPolicies ([PolicyName], [CreateSql]) EXEC SchemaSmith.ScriptPoliciesOverColumns
   END
 
   -- OnlineApply: how each column definition change runs, and a REQUIRE that cannot be met is refused here, before
@@ -2763,6 +2770,18 @@ BEGIN TRY
   END
 
   RAISERROR('Drop Referencing Foreign Keys When Dropping Unique Indexes', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#SchemaSmithKeysComingOff') IS NOT NULL DROP TABLE #SchemaSmithKeysComingOff
+  CREATE TABLE #SchemaSmithKeysComingOff ([KeyId] INT NOT NULL PRIMARY KEY)
+  IF @WhatIf = 0
+  BEGIN
+    INSERT #SchemaSmithKeysComingOff ([KeyId])
+    SELECT DISTINCT fk.[object_id]
+      FROM #IndexesToDrop di WITH (NOLOCK)
+      JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
+      JOIN sys.foreign_keys fk ON fk.referenced_object_id = si.[object_id] AND fk.key_index_id = si.index_id
+      WHERE di.[IsConstraint] = 1 OR di.[IsUnique] = 1
+    EXEC SchemaSmith.RecordForeignKeysComingOff
+  END
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping foreign Key ' + REPLACE(REPLACE(OBJECT_SCHEMA_NAME(fk.parent_object_id), '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(OBJECT_NAME(fk.parent_object_id), '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(fk.[name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'IF OBJECT_ID(N''' + REPLACE((QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + ' DROP CONSTRAINT ' + QUOTENAME(fk.[name]) + ';' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
@@ -2908,64 +2927,17 @@ BEGIN TRY
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
                         = REPLACE(REPLACE(df.[Schema] + '.' + df.[TableName] + '.' + df.[FKName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
 
-  -- A key the package does not declare that the column change takes off would otherwise not come back. It is recorded
-  -- with the keys a table rebuild sets aside, under the same lock, and ForeignKeyQuench puts it back as it was. Those the
-  -- run does not keep (on a table it dropped, or one that drops such keys) were dropped in the steps above.
+  -- They come back in ForeignKeyQuench, or when the deploy fails before it. A key the package does not declare comes back as it
+  -- was; those the run does not keep (on a table it dropped, or one that drops such keys) were dropped in the steps above.
   IF @WhatIf = 0
   BEGIN
-    IF OBJECT_ID('tempdb..#ChangeSetAsideKeys') IS NOT NULL DROP TABLE #ChangeSetAsideKeys
-    SELECT DISTINCT [ChildSchema] = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT, [ChildTable] = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
-           [KeyName] = fk.[name] COLLATE DATABASE_DEFAULT,
-           [ParentSchema] = OBJECT_SCHEMA_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT, [ParentTable] = OBJECT_NAME(fk.referenced_object_id) COLLATE DATABASE_DEFAULT,
-           [ChildColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.parent_object_id, fkc.parent_column_id) AS [text()]
-                                        FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
-                                       ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
-           [ReferencedColumnNames] = CAST((SELECT fkc.constraint_column_id AS [@i], COL_NAME(fkc.referenced_object_id, fkc.referenced_column_id) AS [text()]
-                                             FROM sys.foreign_key_columns fkc WHERE fkc.constraint_object_id = fk.[object_id]
-                                            ORDER BY fkc.constraint_column_id FOR XML PATH('c')) AS NVARCHAR(MAX)),
-           [DeleteAction] = CAST(REPLACE(fk.delete_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
-           [UpdateAction] = CAST(REPLACE(fk.update_referential_action_desc, '_', ' ') AS NVARCHAR(60)) COLLATE DATABASE_DEFAULT,
-           [NotForReplication] = CAST(fk.is_not_for_replication AS BIT),
-           [WasTrusted] = CAST(CASE WHEN fk.is_not_trusted = 1 THEN 0 ELSE 1 END AS BIT),
-           [WasEnabled] = CAST(CASE WHEN fk.is_disabled = 1 THEN 0 ELSE 1 END AS BIT)
-      INTO #ChangeSetAsideKeys
+    DELETE #SchemaSmithKeysComingOff
+    INSERT #SchemaSmithKeysComingOff ([KeyId])
+    SELECT DISTINCT fk.[object_id]
       FROM #FKsToDropForChanges df WITH (NOLOCK)
       JOIN sys.foreign_keys fk ON fk.[name] = df.[FKName] COLLATE DATABASE_DEFAULT
                               AND (fk.parent_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]) OR fk.referenced_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]))
-     WHERE NOT EXISTS (SELECT 1 FROM #ForeignKeys f WITH (NOLOCK)
-                        WHERE SchemaSmith.fn_StripBracketWrapping(f.[Schema]) = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
-                          AND SchemaSmith.fn_StripBracketWrapping(f.[TableName]) = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT
-                          AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = fk.[name] COLLATE DATABASE_DEFAULT)
-    IF EXISTS (SELECT 1 FROM #ChangeSetAsideKeys)
-    BEGIN
-      IF APPLOCK_MODE('public', N'SchemaSmith_RebuildSetAside', 'Session') = 'NoLock'
-      BEGIN
-        DECLARE @v_ChangeSetAsideLock INT
-        EXEC @v_ChangeSetAsideLock = sp_getapplock @Resource = N'SchemaSmith_RebuildSetAside', @LockMode = 'Shared', @LockOwner = 'Session'
-        IF @v_ChangeSetAsideLock < 0
-        BEGIN
-          RAISERROR('The column changes stopped before their keys came off: they waited for another deploy in this database that was putting back foreign keys a table rebuild had set aside, until the lock timeout ran out. Run again once that deploy finishes.', 16, 1)
-          RETURN
-        END
-      END
-      DELETE s FROM SchemaSmith.RebuildSetAsideForeignKeys s
-       WHERE EXISTS (SELECT 1 FROM #ChangeSetAsideKeys k WHERE k.[ChildSchema] = s.[ChildSchema] AND k.[ChildTable] = s.[ChildTable] AND k.[KeyName] = s.[KeyName])
-      INSERT INTO SchemaSmith.RebuildSetAsideForeignKeys ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
-                                                          [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], [Declared])
-        SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
-               [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], 0
-          FROM #ChangeSetAsideKeys
-      IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
-      BEGIN
-        DELETE m FROM #SchemaSmithSetAsideThisRun m
-         WHERE EXISTS (SELECT 1 FROM #ChangeSetAsideKeys k WHERE k.[ChildSchema] = m.[ChildSchema] AND k.[ChildTable] = m.[ChildTable] AND k.[KeyName] = m.[KeyName])
-        INSERT INTO #SchemaSmithSetAsideThisRun ([ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
-                                                 [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled])
-          SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
-                 [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled]
-            FROM #ChangeSetAsideKeys
-      END
-    END
+    EXEC SchemaSmith.RecordForeignKeysComingOff
   END
 
   RAISERROR('Drop Foreign Keys Referencing Modified Columns', 10, 100) WITH NOWAIT
@@ -3652,60 +3624,7 @@ BEGIN TRY
   -- Now that the columns a new expression may read are as declared, and before the scripts and objects that read the new one.
   IF @WhatIf = 0 AND @v_PolicyUnit = 0 EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 0
 
-  -- With versioning suspended, a column change reaches the current table only, and versioning cannot come back on until
-  -- the history table matches it by name, type, collation and nullability (probed: nullability is checked too). Make it
-  -- match: drop what the current table no longer has, add what it gained, and restate what differs.
-  IF OBJECT_ID('tempdb..#SuspendedTemporal') IS NOT NULL DROP TABLE #SuspendedTemporal
-  SELECT [CurrentId] = ep.major_id, [HistoryName] = CAST(ep.[value] AS NVARCHAR(600)),
-         [HistoryId] = OBJECT_ID(CAST(ep.[value] AS NVARCHAR(600)))
-    INTO #SuspendedTemporal
-    FROM sys.extended_properties ep
-    JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + '.' + t.[Name]) = ep.major_id
-    WHERE ep.class = 1 AND ep.minor_id = 0 AND ep.[name] = N'SchemaSmith_SuspendedHistory'
-  IF EXISTS (SELECT 1 FROM #SuspendedTemporal WITH (NOLOCK))
-  BEGIN
-  RAISERROR('Mirror column changes onto the history tables of suspended temporal tables', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST(x.Stmt AS NVARCHAR(MAX))
-                           FROM (SELECT 1 AS Ord, 'ALTER TABLE ' + s.HistoryName + ' DROP COLUMN ' + QUOTENAME(hc.[name]) + ';' AS Stmt
-                                   FROM #SuspendedTemporal s WITH (NOLOCK)
-                                   JOIN sys.columns hc ON hc.[object_id] = s.HistoryId
-                                   WHERE NOT EXISTS (SELECT * FROM sys.columns c2 WHERE c2.[object_id] = s.CurrentId AND c2.[name] = hc.[name])
-                                 UNION ALL
-                                 SELECT 2, 'ALTER TABLE ' + s.HistoryName + ' ADD ' + QUOTENAME(cc.[name]) + ' ' + CASE WHEN t.is_user_defined = 1 THEN QUOTENAME(SCHEMA_NAME(t.[schema_id])) + '.' ELSE '' END + QUOTENAME(t.[name]) +
-         CASE WHEN t.is_user_defined = 1 THEN ''
-              WHEN t.[name] IN ('varchar', 'char', 'varbinary', 'binary') THEN '(' + CASE WHEN cc.max_length = -1 THEN 'MAX' ELSE CAST(cc.max_length AS VARCHAR(10)) END + ')'
-              WHEN t.[name] IN ('nvarchar', 'nchar') THEN '(' + CASE WHEN cc.max_length = -1 THEN 'MAX' ELSE CAST(cc.max_length / 2 AS VARCHAR(10)) END + ')'
-              WHEN t.[name] IN ('decimal', 'numeric') THEN '(' + CAST(cc.[precision] AS VARCHAR(10)) + ',' + CAST(cc.scale AS VARCHAR(10)) + ')'
-              WHEN t.[name] IN ('datetime2', 'time', 'datetimeoffset') THEN '(' + CAST(cc.scale AS VARCHAR(10)) + ')'
-              ELSE '' END +
-         CASE WHEN cc.collation_name IS NOT NULL THEN ' COLLATE ' + cc.collation_name ELSE '' END + ' NULL;'
-                                   FROM #SuspendedTemporal s WITH (NOLOCK)
-                                   JOIN sys.columns cc ON cc.[object_id] = s.CurrentId
-                                   JOIN sys.types t ON t.user_type_id = cc.user_type_id
-                                   WHERE NOT EXISTS (SELECT * FROM sys.columns h2 WHERE h2.[object_id] = s.HistoryId AND h2.[name] = cc.[name])
-                                 UNION ALL
-                                 SELECT 3, 'ALTER TABLE ' + s.HistoryName + ' ALTER COLUMN ' + QUOTENAME(cc.[name]) + ' ' + CASE WHEN t.is_user_defined = 1 THEN QUOTENAME(SCHEMA_NAME(t.[schema_id])) + '.' ELSE '' END + QUOTENAME(t.[name]) +
-         CASE WHEN t.is_user_defined = 1 THEN ''
-              WHEN t.[name] IN ('varchar', 'char', 'varbinary', 'binary') THEN '(' + CASE WHEN cc.max_length = -1 THEN 'MAX' ELSE CAST(cc.max_length AS VARCHAR(10)) END + ')'
-              WHEN t.[name] IN ('nvarchar', 'nchar') THEN '(' + CASE WHEN cc.max_length = -1 THEN 'MAX' ELSE CAST(cc.max_length / 2 AS VARCHAR(10)) END + ')'
-              WHEN t.[name] IN ('decimal', 'numeric') THEN '(' + CAST(cc.[precision] AS VARCHAR(10)) + ',' + CAST(cc.scale AS VARCHAR(10)) + ')'
-              WHEN t.[name] IN ('datetime2', 'time', 'datetimeoffset') THEN '(' + CAST(cc.scale AS VARCHAR(10)) + ')'
-              ELSE '' END +
-         CASE WHEN cc.collation_name IS NOT NULL THEN ' COLLATE ' + cc.collation_name ELSE '' END +
-                                        CASE WHEN cc.is_nullable = 1 THEN ' NULL' ELSE ' NOT NULL' END + ';'
-                                   FROM #SuspendedTemporal s WITH (NOLOCK)
-                                   JOIN sys.columns cc ON cc.[object_id] = s.CurrentId
-                                   JOIN sys.types t ON t.user_type_id = cc.user_type_id
-                                   JOIN sys.columns hc ON hc.[object_id] = s.HistoryId AND hc.[name] = cc.[name]
-                                   WHERE cc.user_type_id <> hc.user_type_id OR cc.max_length <> hc.max_length
-                                      OR cc.[precision] <> hc.[precision] OR cc.scale <> hc.scale
-                                      OR ISNULL(cc.collation_name, '') <> ISNULL(hc.collation_name, '')
-                                      OR cc.is_nullable <> hc.is_nullable) x
-                           ORDER BY x.Ord
-                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
-  END
-  ELSE RAISERROR('Skipping history tables: no temporal table has versioning suspended', 10, 100) WITH NOWAIT
+  EXEC SchemaSmith.MirrorSuspendedHistory @WhatIf
 
   IF EXISTS (SELECT 1 FROM #SbPolicies) AND @WhatIf = 0
   BEGIN
@@ -3780,9 +3699,9 @@ BEGIN TRY
                                  WHERE i.[Schema] = k.[ParentSchemaBr] AND i.[TableName] = k.[ParentTableBr]
                                    AND (ISNULL(i.[PrimaryKey], 0) = 1 OR ISNULL(i.[UniqueConstraint], 0) = 1 OR ISNULL(i.[Unique], 0) = 1)
                                    AND RTRIM(ISNULL(i.[FilterExpression], '')) = ''
-                                   AND (SELECT ',' + SchemaSmith.fn_StripBracketWrapping(LTRIM(RTRIM(REPLACE(REPLACE(l.[value], ' DESC', ''), ' ASC', ''))))
+                                   AND (SELECT ',' + SchemaSmith.fn_StripBracketWrapping(LTRIM(RTRIM(CASE WHEN RTRIM(l.[value]) LIKE '% DESC' THEN LEFT(RTRIM(l.[value]), LEN(RTRIM(l.[value])) - 5) WHEN RTRIM(l.[value]) LIKE '% ASC' THEN LEFT(RTRIM(l.[value]), LEN(RTRIM(l.[value])) - 4) ELSE l.[value] END)))
                                           FROM SchemaSmith.fn_SplitList(i.[IndexColumns], ',') l
-                                         ORDER BY SchemaSmith.fn_StripBracketWrapping(LTRIM(RTRIM(REPLACE(REPLACE(l.[value], ' DESC', ''), ' ASC', ''))))
+                                         ORDER BY SchemaSmith.fn_StripBracketWrapping(LTRIM(RTRIM(CASE WHEN RTRIM(l.[value]) LIKE '% DESC' THEN LEFT(RTRIM(l.[value]), LEN(RTRIM(l.[value])) - 5) WHEN RTRIM(l.[value]) LIKE '% ASC' THEN LEFT(RTRIM(l.[value]), LEN(RTRIM(l.[value])) - 4) ELSE l.[value] END)))
                                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)') = k.[ReferencedSet])
               ORDER BY k.[ChildSchema], k.[ChildTable], k.[KeyName]
               FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')

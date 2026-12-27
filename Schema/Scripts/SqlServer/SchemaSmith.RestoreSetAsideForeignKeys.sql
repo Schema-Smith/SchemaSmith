@@ -5,20 +5,20 @@
 IF OBJECT_ID('SchemaSmith.RestoreSetAsideForeignKeys', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.RestoreSetAsideForeignKeys
 GO
 -- Puts back the foreign keys recorded in SchemaSmith.RebuildSetAsideForeignKeys. ForeignKeyQuench calls it for all of them;
--- SchemaQuench calls it with @ForDelivery = 1 when a deploy fails after taking keys off for the table data. @v_RsDecided and
+-- SchemaQuench calls it with @AfterFailure = 1 when a deploy fails after taking keys off. @v_RsDecided and
 -- @v_RsOthersLive carry in whether the caller has already decided that another deploy which set keys aside is running.
 CREATE PROCEDURE SchemaSmith.RestoreSetAsideForeignKeys
     @WhatIf BIT = 0,
-    @ForDelivery BIT = 0,
+    @AfterFailure BIT = 0,
     @v_RsDecided BIT = 0,
     @v_RsOthersLive BIT = 0
 AS
 BEGIN
   SET NOCOUNT ON
-  IF EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE @ForDelivery = 0 OR [ForDelivery] = 1)
+  IF EXISTS (SELECT 1 FROM SchemaSmith.RebuildSetAsideForeignKeys)
   BEGIN
-    IF @ForDelivery = 1
-      RAISERROR('Put Back Foreign Keys Taken Off For The Table Data', 10, 100) WITH NOWAIT
+    IF @AfterFailure = 1
+      RAISERROR('Put Back Foreign Keys Taken Off Before The Deploy Failed', 10, 100) WITH NOWAIT
     ELSE
       RAISERROR('Restore Foreign Keys Set Aside By A Table Rebuild', 10, 100) WITH NOWAIT
     DECLARE @v_RsSchema NVARCHAR(128), @v_RsTable NVARCHAR(128), @v_RsKey NVARCHAR(128), @v_RsParentSchema NVARCHAR(128), @v_RsParentTable NVARCHAR(128),
@@ -39,7 +39,6 @@ BEGIN
       SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames], [ReferencedColumnNames],
              [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], [ForDelivery]
         FROM SchemaSmith.RebuildSetAsideForeignKeys
-       WHERE @ForDelivery = 0 OR [ForDelivery] = 1
        ORDER BY [ChildSchema], [ChildTable], [KeyName]
     OPEN restore_cursor
     FETCH NEXT FROM restore_cursor INTO @v_RsSchema, @v_RsTable, @v_RsKey, @v_RsParentSchema, @v_RsParentTable, @v_RsChildNames, @v_RsRefNames,
@@ -136,7 +135,13 @@ BEGIN
                                       CASE WHEN @v_RsRecordedDisabled = 1
                                            THEN 'To disable it again: ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';'
                                            ELSE 'To make it not trusted again: ALTER TABLE ' + @v_RsChild + ' NOCHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + '; ALTER TABLE ' + @v_RsChild + ' CHECK CONSTRAINT ' + QUOTENAME(@v_RsKey) + ';' END END
-        IF @v_RsProblem IS NOT NULL
+        -- This deploy took the key off for a change and removed a column it uses: it is gone with the column.
+        IF @v_RsThisRun = 1 AND @AfterFailure = 0 AND @WhatIf = 0 AND @v_RsProblem LIKE '%columns are not columns of %'
+        BEGIN
+          RAISERROR('  Foreign key %s is gone with a column of it that this deploy removed', 10, 100, @v_RsLabel) WITH NOWAIT
+          DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
+        END
+        ELSE IF @v_RsProblem IS NOT NULL
           RAISERROR('WARNING: Not restoring foreign key %s recorded in SchemaSmith.RebuildSetAsideForeignKeys: %s. Its row is left in place; delete it once reviewed.',
                     10, 100, @v_RsLabel, @v_RsProblem) WITH NOWAIT
         ELSE IF @WhatIf = 1
@@ -176,15 +181,20 @@ BEGIN
             -- it aside stopped before its index pass, and this may be another product's deploy. The record waits for the
             -- run that puts that key back.
             IF ERROR_NUMBER() IN (1776, 1750) AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
-              RAISERROR('  Foreign key %s.%s waits: the table it references has no key for it yet', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+            BEGIN
+              IF @AfterFailure = 1
+                RAISERROR('WARNING: Foreign key %s.%s is off until the next deploy that succeeds, which adds it: the deploy failed while the table it references has no key for it', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+              ELSE
+                RAISERROR('WARNING: Foreign key %s.%s is off, because the table it references has no key for it. The next deploy after it has one adds it; to give it up, delete its row from SchemaSmith.RebuildSetAsideForeignKeys', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+            END
             -- Another deploy in this database can restore the same key, or drop its table, between the look above and the
             -- ADD. Either way there is nothing left to restore, and this deploy does not fail for it.
             ELSE IF OBJECT_ID(@v_RsChild) IS NULL
                  OR EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
               DELETE FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [ChildSchema] = @v_RsSchema AND [ChildTable] = @v_RsTable AND [KeyName] = @v_RsKey
-            -- Rows delivered before the deploy failed break it: it comes back without a check of the rows, as it still guards
+            -- Rows written before the deploy failed break it: it comes back without a check of the rows, as it still guards
             -- every row written from now on, and the run says so.
-            ELSE IF ERROR_NUMBER() = 547 AND @v_RsForDelivery = 1
+            ELSE IF ERROR_NUMBER() = 547 AND (@v_RsForDelivery = 1 OR @AfterFailure = 1)
             BEGIN
               BEGIN TRY
                 SET XACT_ABORT ON

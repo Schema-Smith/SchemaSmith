@@ -27,7 +27,9 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "ComputedPutBackProduct";
 
-    private const string Table = "cpb_t", Function = "cpb_twice", View = "cpb_v";
+    private const string Table = "cpb_t", Function = "cpb_twice", View = "cpb_v",
+        // Under another name it would run once and never again, whatever a later test puts in it.
+        Step = "step [ALWAYS].sql";
     private string _checkpointDir = "";
 
     [SetUp]
@@ -64,7 +66,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     {
         DropObjects();
         WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
-        WriteFile("Between", "step.sql", "SELECT 1;");
+        WriteFile("Between", Step, "SELECT 1;");
         Declare("[id]*(2)", extra, index);
         Deploy();
         Exec($"INSERT dbo.{Table} (id) VALUES (7)");
@@ -104,7 +106,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         DeployedWithARow();
 
         Declare("[id]*(3)");
-        WriteFile("Between", "step.sql", "SELECT * FROM cpb_no_such_table;");
+        WriteFile("Between", Step, "SELECT * FROM cpb_no_such_table;");
         var stopped = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
         Assert.Multiple(() =>
         {
@@ -112,7 +114,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
             Assert.That(V(), Is.EqualTo("14"), "the old column is back");
         });
 
-        WriteFile("Between", "step.sql", "SELECT 1;");
+        WriteFile("Between", Step, "SELECT 1;");
         Deploy(checkpointDir: _checkpointDir, resume: true);
         Assert.That(V(), Is.EqualTo("21"), "the resumed deploy does not take the column that was put back for the declared one");
     }
@@ -123,7 +125,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     {
         DeployedWithARow();
 
-        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
+        WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
         Declare($"[dbo].[{Function}]([id])");
         Deploy();
 
@@ -172,11 +174,57 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     {
         DropObjects();
         WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
-        WriteFile("Between", "step.sql", "SELECT 1;");
+        WriteFile("Between", Step, "SELECT 1;");
         DeclareOrdinary();
         Deploy();
         Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
     }
+
+    // The key change suspends versioning, and versioning compares the two tables' columns by position.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AColumnOfATemporalTableMadeComputedWhileItsKeyChanges_LeavesVersioningOn(bool functionComesLater)
+    {
+        DropTemporal();
+        try
+        {
+            WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+            WriteFile("Between", Step, "SELECT 1;");
+            DeclareTemporal("[id]", "");
+            Deploy();
+            Exec($"INSERT dbo.{Temporal} (id, k, v) VALUES (7, 1, 501); UPDATE dbo.{Temporal} SET k = 2");
+            Assert.That(Count($"SELECT COUNT(*) FROM dbo.{Temporal}_Hist"), Is.EqualTo(1), "setup: one row of history");
+
+            if (functionComesLater) WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @n * 3 END");
+            DeclareTemporal("[id],[k]", $$""", "ComputedExpression": "{{(functionComesLater ? $"[dbo].[{Function}]([id])" : "[id]*(3)")}}" """);
+            Deploy();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Count($"SELECT COUNT(*) FROM sys.tables WHERE [name] = '{Temporal}' AND temporal_type = 2"), Is.EqualTo(1), "versioning is on");
+                Assert.That(Count($"SELECT v FROM dbo.{Temporal}"), Is.EqualTo(21));
+                Assert.That(Count($"SELECT COUNT(*) FROM dbo.{Temporal}_Hist WHERE k = 1"), Is.EqualTo(1), "the history row is kept");
+            });
+            Exec($"UPDATE dbo.{Temporal} SET k = 3");
+            Assert.That(Count($"SELECT v FROM dbo.{Temporal}_Hist WHERE k = 2"), Is.EqualTo(21), "a change after it is recorded, with the computed value");
+        }
+        finally { DropTemporal(); }
+    }
+
+    private const string Temporal = "cpb_temporal";
+
+    private void DropTemporal()
+    {
+        Exec($"IF OBJECTPROPERTY(OBJECT_ID('dbo.{Temporal}'), 'TableTemporalType') = 2 ALTER TABLE dbo.{Temporal} SET (SYSTEM_VERSIONING = OFF)");
+        Exec($"DROP TABLE IF EXISTS dbo.{Temporal}, dbo.{Temporal}_Hist");
+    }
+
+    private void DeclareTemporal(string key, string computed) => WriteFile("Tables", $"dbo.{Temporal}.json", $$"""
+        { "Schema": "[dbo]", "Name": "[{{Temporal}}]", "IsTemporal": true,
+          "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[k]", "DataType": "INT", "Nullable": false },
+                       { "Name": "[v]", "DataType": "INT", "Nullable": false{{computed}} } ],
+          "Indexes": [ { "Name": "[PK_{{Temporal}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "{{key}}" } ] }
+        """);
 
     private string Values() => Scalar($"SELECT STUFF((SELECT ',' + CONVERT(VARCHAR(20), v) FROM dbo.{Table} ORDER BY id FOR XML PATH('')), 1, 1, '')")?.ToString();
 
@@ -216,7 +264,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         DeployedOrdinaryWithARow();
 
         Declare($"[dbo].[{Function}]([id])");
-        WriteFile("Between", "step.sql", "SELECT * FROM cpb_no_such_table;");
+        WriteFile("Between", Step, "SELECT * FROM cpb_no_such_table;");
         var stopped = Deploy(expectSuccess: false, checkpointDir: _checkpointDir);
         Assert.Multiple(() =>
         {
@@ -224,7 +272,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
             Assert.That(V(), Is.EqualTo("501"), "the column still holds its value");
         });
 
-        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
+        WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
         Deploy(checkpointDir: _checkpointDir, resume: true);
         Assert.That(V(), Is.EqualTo("35"), "the resumed deploy, which skips the step that found the change, still makes it");
     }
@@ -234,7 +282,7 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
     {
         DeployedOrdinaryWithARow();
 
-        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
+        WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT AS BEGIN RETURN @n * 5 END");
         Declare($"[dbo].[{Function}]([id])");
         Deploy();
 
@@ -269,11 +317,53 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
 
         Declare($"[dbo].[{Function}]([id])");
-        WriteFile("Between", "step.sql", $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @n * 5 END");
+        WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @n * 5 END");
         WriteFile("Views", $"dbo.{View}.sql", $"CREATE VIEW dbo.{View} WITH SCHEMABINDING AS SELECT id, v FROM dbo.{Table}");
         Deploy();
 
         Assert.That(Scalar($"SELECT v FROM dbo.{View}")?.ToString(), Is.EqualTo("35"));
+    }
+
+    // An unchanged view is created again, over the new column: SQL Server fixes a view's column types when it creates it.
+    [TestCase("Objects")]
+    [TestCase("AfterTablesObjects")]
+    public void AnUnchangedView_DescribesTheColumnAFunctionCreatedInBetweenComputes(string slot)
+    {
+        DropObjects();
+        WritePackage($$"""{ "FolderPath": "Views", "QuenchSlot": "{{slot}}", "ObjectType": "Views" }, { "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Views", "Between");
+        WriteFile("Views", $"dbo.{View}.sql", $"CREATE OR ALTER VIEW dbo.{View} AS SELECT id, v FROM dbo.{Table}");
+        DeclareOrdinary();
+        Deploy();
+        Exec($"INSERT dbo.{Table} (id, v) VALUES (7, 501)");
+
+        Declare($"[dbo].[{Function}]([id])");
+        WriteFile("Between", Step, $"CREATE FUNCTION dbo.{Function}(@n INT) RETURNS VARCHAR(10) AS BEGIN RETURN 'x' + CONVERT(VARCHAR(9), @n) END");
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Scalar($"SELECT v FROM dbo.{View}")?.ToString(), Is.EqualTo("x7"));
+            Assert.That(Scalar($"SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{View}') AND [name] = 'v'")?.ToString(), Is.EqualTo("varchar"));
+        });
+    }
+
+    // Two scripts no deploy skips as unchanged: the folder has no ObjectType, or the text is new.
+    [TestCase("Objects", false)]
+    [TestCase("Objects", true)]
+    [TestCase("AfterTablesObjects", false)]
+    public void AViewThatRanBeforeItsTableChanged_DescribesTheNewColumn(string slot, bool textChanges)
+    {
+        DropObjects();
+        WritePackage($$"""{ "FolderPath": "Views", "QuenchSlot": "{{slot}}"{{(textChanges ? ", \"ObjectType\": \"Views\"" : "")}} }""", "Views");
+        WriteFile("Views", $"dbo.{View}.sql", $"CREATE OR ALTER VIEW dbo.{View} AS SELECT id, v FROM dbo.{Table}");
+        DeclareOrdinary();
+        Deploy();
+
+        Declare("CONVERT([bigint],[id])*(3)");
+        if (textChanges) WriteFile("Views", $"dbo.{View}.sql", $"CREATE OR ALTER VIEW dbo.{View} AS SELECT id, v FROM dbo.{Table} WHERE id > 0");
+        Deploy();
+
+        Assert.That(Scalar($"SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{View}') AND [name] = 'v'")?.ToString(), Is.EqualTo("bigint"));
     }
 
     // The old column is gone when the new one is added, so an expression that reads it is refused, not computed from it.

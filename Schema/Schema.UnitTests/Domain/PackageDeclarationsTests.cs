@@ -18,7 +18,7 @@ public class PackageDeclarationsTests
 {
     // Lists of the domain model whose items are not objects of their own: data rows, parts of a clause, a script folder.
     private static readonly string[] NotObjects =
-        ["Table.DataDelivery", "Template.ComponentLoadErrors", "Template.FileTokenErrors", "Template.DeprecationNotices", "Template.LoadNotices"];
+        ["Table.DataDelivery", "Template.ComponentLoadErrors", "Template.FileTokenErrors", "Template.DeprecationNotices", "Template.LoadNotices", "Template.SpellingNotices"];
 
     private static IEnumerable<(string Path, Type Item)> NamedLists(Type type) =>
         type.GetProperties(BindingFlags.Public | BindingFlags.Instance)

@@ -81,7 +81,7 @@ public sealed class PostgreSqlDatabaseParameterDescriptor : ISettingDescriptor
                       FROM pg_db_role_setting r CROSS JOIN LATERAL unnest(r.setconfig) AS x
                      WHERE r.setrole = 0 AND r.setdatabase = (SELECT oid FROM pg_database WHERE datname = @db)
                        AND x LIKE s.name || '=%' LIMIT 1)
-              FROM pg_settings s WHERE s.name = lower(@name)
+              FROM pg_settings s WHERE lower(s.name) = lower(@name)
             """;
         _name = name;
         var row = SettingSql.FirstRow(cmd, sql, ("@db", database), ("@name", name));

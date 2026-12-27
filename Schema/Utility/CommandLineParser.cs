@@ -97,7 +97,8 @@ public static class CommandLineParser
     /// translated to the config path separator ':'), the value is the remainder (trimmed of
     /// surrounding quotes/spaces). '__' nesting mirrors the SmithySettings_ environment-variable
     /// grammar, and because '=' wins over ':' a ':'-nested key can still carry a value
-    /// (<c>--Target:Server=host</c>). A bare flag (no '=' or ':') is not an override. Reserved
+    /// (<c>--Target:Server=host</c>). Not where the key would run on past a secret's name: the '=' of
+    /// <c>--Target:Password:abc==</c> is the password's own. A bare flag (no '=' or ':') is not an override. Reserved
     /// named switches (LogPath / ConfigFile / ConnectionString) also appear here but are inert —
     /// they are consumed via their own switch, never read from configuration.
     /// </summary>
@@ -111,7 +112,7 @@ public static class CommandLineParser
                 // Value boundary: the first '=' if present, else the first ':'. '=' wins so a
                 // ':'-nested key (e.g. Target:Server) can still carry an '='-delimited value.
                 var sep = trimmed.IndexOf('=');
-                if (sep < 0) sep = trimmed.IndexOf(':');
+                if (sep < 0 || RunsPastASecret(trimmed[..sep].Replace("__", ":").Split(':'))) sep = trimmed.IndexOf(':');
                 if (sep < 0) continue; // a bare flag (no value) is not a config override
                 var key = trimmed.Substring(0, sep).Replace("__", ":");
                 if (key.Length == 0) continue;
@@ -128,6 +129,16 @@ public static class CommandLineParser
             return result;
         }
     }
+
+    // What follows a secret's name, a token's or a connection property's is its value, which must not become part of a key: keys are logged.
+    private static bool RunsPastASecret(string[] key) =>
+        key.SkipLast(1).Where((name, i) =>
+        {
+            var owner = i == 0 ? "" : key[i - 1];
+            if (owner.EqualsIgnoringCase("ConnectionProperties") || (i == 1 && owner.EqualsIgnoringCase(SettingsKeys.ScriptTokens))) return true;
+            return (i == 0 ? !name.EqualsIgnoringCase(SettingsKeys.ScriptTokens) : i == 1 && (owner.EqualsIgnoringCase("Target") || owner.EqualsIgnoringCase("Source")))
+                   && LogScrubber.ShouldScrubName(name, new LogHygieneOptions());
+        }).Any();
 
     public static bool ContainsSwitch(string switchName)
     {
@@ -174,7 +185,7 @@ public static class CommandLineParser
         props[key] = value;
     }
 
-    private static readonly string[] CommonBareFlags =
+    internal static readonly string[] CommonBareFlags =
         { "v", "ver", "version", "?", "h", "help", "Encrypt", "NoEncrypt", "ExitNonZeroOnWarning" };
 
     /// <summary>

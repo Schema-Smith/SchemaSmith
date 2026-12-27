@@ -69,6 +69,32 @@ public abstract class RenameRecordSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // The preview reads the column list with the old name put back, and took "ordr date" for "ordr" with an option after it.
+    [Test]
+    public void AColumnRename_InAPreview_LeavesTheIndexOnAColumnWhoseNameStartsWithIt()
+    {
+        string With(string column, string old)
+        {
+            var json = Newtonsoft.Json.Linq.JObject.Parse(Json("rn_t", null, column, old, indexTheColumn: true));
+            var other = (Newtonsoft.Json.Linq.JObject)json["Columns"]![1]!.DeepClone();
+            other.Remove("OldName");
+            other["Name"] = IsSqlServer ? "[ordr date]" : "ordr date";
+            ((Newtonsoft.Json.Linq.JArray)json["Columns"]).Add(other);
+            json["Indexes"]![1]!["IndexColumns"] = IsSqlServer ? "[ordr date]" : Platform == Schema.Domain.Platform.PostgreSQL ? "\"ordr date\"" : "`ordr date`";
+            return json.ToString();
+        }
+        WritePackage("");
+        WriteFile("Tables", FileName("rn_t"), With("ord", null));
+        Deploy();
+
+        WriteFile("Tables", FileName("rn_t"), With("ordr", "ord"));
+        var preview = Deploy(whatIf: true);
+        Deploy();
+
+        Assert.That(preview.Audit.Where(r => r.ObjectType == "column").Select(r => r.Action), Is.EqualTo(new[] { "wouldRename" }), "setup: the column is renamed");
+        Assert.That(preview.Audit.Where(r => r.ObjectType == "index").Select(r => $"{r.Action} {r.ObjectName}"), Is.Empty, "its neighbour's index is unchanged");
+    }
+
     [Test]
     public void ATableRename_IsRecordedAsWouldRenameInAPreview_AndRenamedByTheDeploy()
     {

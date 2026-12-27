@@ -131,14 +131,17 @@ public class SettingsCasterTests
         Assert.That(name, Is.EqualTo("Configuration.affinity I_O mask.sql"));
     }
 
-    [Test]
-    public void Allowlist_LoadsBothScopes()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void Allowlist_LoadsBothScopes_WhateverTheCaseOfItsKeys(bool lowerCase)
     {
         var path = Path.Join(Path.GetTempPath(), $"allow_{Guid.NewGuid():N}.json");
-        File.WriteAllText(path, """
+        var text = """
             { "Server": [ { "Kind": "Configuration", "Name": "max server memory (MB)" } ],
               "Database": [ { "Kind": "Option", "Name": "COMPATIBILITY_LEVEL" } ] }
-            """);
+            """;
+        if (lowerCase) text = text.Replace("\"Server\"", "\"server\"").Replace("\"Database\"", "\"database\"").Replace("\"Kind\"", "\"kind\"").Replace("\"Name\"", "\"name\"");
+        File.WriteAllText(path, text);
         try
         {
             var allow = SettingsAllowlist.Load(path);

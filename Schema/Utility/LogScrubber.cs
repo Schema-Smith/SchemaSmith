@@ -85,6 +85,21 @@ public static class LogScrubber
         return UrlUserInfoSecret.Replace(masked, m => $"{m.Groups["prefix"].Value}{Mask}");
     }
 
+    /// <summary>
+    /// A switch's value as typed. The value may start with the rest of a setting's name (<c>Target</c>: <c>Password:x</c>), so
+    /// each part of that name is judged as well as the switch's own.
+    /// </summary>
+    public static string ScrubSwitchValue(string name, string value, LogHygieneOptions options)
+    {
+        var end = value.IndexOf('=') is var equals and >= 0 ? equals : value.LastIndexOf(':');
+        for (int start = 0, stop; start <= end; start = stop + 1)
+        {
+            stop = value.IndexOfAny([':', '='], start);
+            if (ShouldScrubName(value[start..stop], options)) return value[..(stop + 1)] + Mask;
+        }
+        return ScrubTokenValue(name, value, options);
+    }
+
     public static string ScrubTokenValue(string name, string value, LogHygieneOptions options)
     {
         options ??= LogHygieneOptions.Default;

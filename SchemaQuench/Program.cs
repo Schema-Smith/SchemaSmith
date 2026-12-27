@@ -44,6 +44,7 @@ public static class Program
         try
         {
             CommandLineParser.RefuseUnrecognizedArguments(KnownArguments);
+            SettingsContract.RefuseSectionSwitches(SettingsTool.SchemaQuench);
             ConfigHelper.CheckStartupSettings(config, LogFactory.GetLogger("ProgressLog").Warn);
         }
         catch (RunFailedException e)
@@ -52,6 +53,7 @@ public static class Program
             return;
         }
         SettingsContract.WarnOnUnrecognizedKeys(config, SettingsTool.SchemaQuench, LogFactory.GetLogger("ProgressLog").Warn);
+        SettingsContract.WarnOnUnreadSwitches(SettingsTool.SchemaQuench, KnownArguments, LogFactory.GetLogger("ProgressLog").Warn);
         // TRANSITIONAL (ScrubArtifacts, deprecated in 2.8, #576): delete two releases past 2.8 GA with SettingsKeys.ScrubArtifacts.
         if (!string.IsNullOrWhiteSpace(config[SettingsKeys.ScrubArtifacts]))
             LogFactory.GetLogger("ProgressLog").Warn("ScrubArtifacts is deprecated and does nothing: debug SQL is written only with WriteDebugSql, " +

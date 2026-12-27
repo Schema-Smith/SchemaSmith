@@ -52,6 +52,11 @@ public static class TokenHelper
             "which differ only in case. Token names are matched case-insensitively, so they are the same token -- rename or remove one.");
     }
 
+    /// <summary>The paths the file tokens among these values name, as written.</summary>
+    internal static IEnumerable<string> FilesNamedBy(IEnumerable<string> tokenValues) =>
+        tokenValues.Select(v => new[] { FileTag, BinaryFileTag, QueryFileTag }.Where(tag => v?.StartsWithIgnoringCase(tag) == true)
+            .Select(tag => v[tag.Length..].Trim()).FirstOrDefault()).Where(f => !string.IsNullOrEmpty(f));
+
     public static List<string> ResolveFileTokens(Dictionary<string, string> tokens, string basePath, Platform platform, bool tolerateErrors = false)
     {
         // PostgreSQL BYTEA needs an E-string-escaped hex literal with an explicit cast; SQL Server VARBINARY and

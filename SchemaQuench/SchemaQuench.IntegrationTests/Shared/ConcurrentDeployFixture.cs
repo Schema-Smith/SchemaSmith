@@ -25,7 +25,9 @@ public abstract class ConcurrentDeployFixture : ObjectScriptDeployFixture
         using var watcher = Watcher();
         // SQL Server gives a new session the lowest free id, so the reopened working session would get the ended one's id back
         // and the case would not be tested. A spare session opened first holds a lower id; it is closed just before the
-        // working session is ended, so the reopen takes the spare's id instead.
+        // working session is ended, so the reopen takes the spare's id instead. Sessions earlier fixtures left in this process's
+        // pool have the lowest ids, and the deploy would work on one of them, so they go first.
+        if (Platform.GetBasePlatform() == Platform.SqlServer) EmptyThePool(watcher);
         var spare = Watcher();
         var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
         var worker = EndTheSessionWaitingOn(watcher, "reopen_worker_done", deploy, beforeEnding: () => CloseAndWait(watcher, spare));
@@ -61,6 +63,21 @@ public abstract class ConcurrentDeployFixture : ObjectScriptDeployFixture
             : "SELECT STRING_AGG(CAST(request_session_id AS VARCHAR(10)), ',') FROM (SELECT DISTINCT request_session_id FROM sys.dm_tran_locks "
               + "WHERE resource_type = 'APPLICATION' AND resource_database_id = DB_ID() AND request_status = 'GRANT' AND request_session_id <> @@SPID) h";
         return System.Convert.ToString(command.ExecuteScalar()) ?? "";
+    }
+
+    private static void EmptyThePool(System.Data.IDbConnection watcher)
+    {
+        Microsoft.Data.SqlClient.SqlConnection.ClearAllPools();
+        using var command = watcher.CreateCommand();
+        command.CommandText = "SELECT COUNT(*) FROM sys.dm_exec_sessions WHERE host_process_id = (SELECT host_process_id FROM sys.dm_exec_sessions WHERE session_id = @@SPID)";
+        var before = -1L;
+        for (var i = 0; i < 40; i++)
+        {
+            var now = System.Convert.ToInt64(command.ExecuteScalar());
+            if (now == before) return;
+            before = now;
+            System.Threading.Thread.Sleep(250);
+        }
     }
 
     // Closes the connection and waits until the server has let its session go, so its id is free.

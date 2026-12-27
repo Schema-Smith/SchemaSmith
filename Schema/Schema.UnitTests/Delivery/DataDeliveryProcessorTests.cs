@@ -2109,8 +2109,10 @@ public class DataDeliveryProcessorTests
     // token-substituted with the iteration's resolved schema name BEFORE BuildMergeScript
     // sees it, mirroring the pattern already applied to table.Schema via GetSchemaOrDb.
 
-    [Test]
-    public void DeliverTables_SchemaTemplate_SubstitutesIterationSchemaIntoMergeFilter()
+    // Token names ignore case everywhere else; a filter kept {{schemaname}} as text, matched no row, and stale rows stayed.
+    [TestCase("SchemaName")]
+    [TestCase("schemaname")]
+    public void DeliverTables_SchemaTemplate_SubstitutesIterationSchemaIntoMergeFilter(string token)
     {
         _mockHelper.BuildMergeScript(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
@@ -2123,14 +2125,14 @@ public class DataDeliveryProcessorTests
         {
             new TestTable
             {
-                Name = "Lookups", Schema = "{{SchemaName}}",
+                Name = "Lookups", Schema = "{{" + token + "}}",
                 DataDeliveries = new List<DataDelivery>
                 {
                     new DataDelivery
                     {
                         MergeType = "Insert/Update/Delete",
                         ContentFile = "lookups.json",
-                        MergeFilter = "Target.Status = 'Active' AND Target.[Owner] = '{{SchemaName}}'"
+                        MergeFilter = "Target.Status = 'Active' AND Target.[Owner] = '{{" + token + "}}'"
                     }
                 }
             }
@@ -2143,7 +2145,8 @@ public class DataDeliveryProcessorTests
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
         Assert.That(_executedScripts[0], Does.Contain("Target.[Owner] = 'tenant_acme'"),
             "MergeFilter must have {{SchemaName}} substituted with the iteration's resolved schema.");
-        Assert.That(_executedScripts[0], Does.Not.Contain("{{SchemaName}}"),
+        Assert.That(_executedScripts[0], Does.StartWith("MERGE INTO [tenant_acme].[Lookups]"));
+        Assert.That(_executedScripts[0], Does.Not.Contain("{{"),
             "Literal {{SchemaName}} must never reach the executed merge script via MergeFilter.");
 
         _mockHelper.Received().BuildMergeScript(

@@ -7,4 +7,4 @@ namespace Schema.Domain;
 /// PostgreSQL name unwrapped from double quotes (SS-IDENT-003). Recorded so the deploy warns before it applies the
 /// change and <c>--Validate</c> reports the declaration as a warning under <paramref name="Code"/>.
 /// </summary>
-public sealed record LoadNotice(string Code, string Location, string Message);
+public sealed record LoadNotice(string Code, string Location, string Message, bool NotApplied = false);

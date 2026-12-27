@@ -186,6 +186,7 @@ public class DataTongs
         var cmd = sourceConnection.CreateCommand();
 
         run = DetectSource(cmd, run);
+        RefuseTablesOfAnotherDatabase(cmd, tables, run.SourceDb);
         RefuseTablesThatShareAFile(cmd, tables, run);
 
         // A MySQL or MariaDB TIMESTAMP is rendered in the session's time zone. Extract at +00:00 and record it, so the
@@ -218,6 +219,25 @@ public class DataTongs
 
         sourceConnection.Close();
         LogSummary(tablesProcessed, errors);
+    }
+
+    // On MySQL and MariaDB the only qualifier is a database, and one run reads Source:Database alone: archive.orders would
+    // otherwise be read as that database's own orders.
+    private void RefuseTablesOfAnotherDatabase(IDbCommand cmd, List<TableConfig> tables, string sourceDb)
+    {
+        if (_platform.GetBasePlatform() != Platform.MySQL) return;
+        var others = tables
+            .Select(t => (t.TableName, Database: Identifier.SplitQualifiedName(t.TableName.Trim(), _platform).Item1?.Trim()))
+            .Where(t => !string.IsNullOrEmpty(t.Database) && !string.Equals(t.Database, sourceDb, StringComparison.Ordinal))
+            .ToList();
+        if (others.Count == 0) return;
+
+        cmd.CommandText = "SELECT @@lower_case_table_names";
+        if (Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) != 0)
+            others = others.Where(t => !string.Equals(t.Database, sourceDb, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (others.Count > 0)
+            throw new RunFailedException($"Tables of another database than Source:Database '{sourceDb}' are listed: {string.Join(", ", others.Select(t => t.TableName))}. " +
+                                         "Nothing was extracted. Extract them in a separate run whose Source:Database is that database.");
     }
 
     // Two tables whose names differ only in case are written to one file where the file system ignores case, and the second
@@ -313,7 +333,8 @@ public class DataTongs
             ?? config[SettingsKeys.ShouldCast.DeliveryEncoding];
         var templatePath = CommandLineParser.ValueOfSwitch("TemplatePath", null)
             ?? config[SettingsKeys.TemplatePath];
-        var sourceSchemaSetting = config[SettingsKeys.Source.Schema] ?? "";
+        // The delimiters come off once, as SchemaTongs takes them off: [acme] is the schema acme.
+        var sourceSchemaSetting = Identifier.Unwrap(config[SettingsKeys.Source.Schema] ?? "", _platform) ?? "";
 
         // Always resolve the template root: schema-template detection must run even when Source.Schema is unset, so a
         // schema template without Source.Schema is refused cleanly.
@@ -757,7 +778,7 @@ public class DataTongs
             var json = fileWrapper.ReadAllText(templateJsonPath);
             if (string.IsNullOrWhiteSpace(json)) return false;
             var obj = JsonText.ParseObject(json);
-            var scriptValue = obj["SchemaIdentificationScript"]?.ToString();
+            var scriptValue = obj[JsonText.Key(obj, "SchemaIdentificationScript")]?.ToString();
             return !string.IsNullOrWhiteSpace(scriptValue);
         }
         catch
@@ -803,7 +824,7 @@ public class DataTongs
         name = name.Trim();
 
         // MySQL has no schema concept — database.table is the only dotted form.
-        // Strip the database prefix if present; we use the connection's database context instead.
+        // The prefix is the source database (RefuseTablesOfAnotherDatabase), which the connection already names.
         if (_platform.GetBasePlatform() == Platform.MySQL)
             return ("", name);
 

@@ -1685,13 +1685,16 @@ BEGIN
     -- table-level pass needs no teardown at all. This one survives because it guards a real column change.
     -- Both directions are collected -- the FK declared ON the column and the FK POINTING AT it -- since
     -- MySQL requires the two sides' collations to match. Restoration is the foreign-key phase's job, which
-    -- runs after: the same division of labour the drop-column path relies on. WhatIf only logs.
+    -- runs after: the same division of labour the drop-column path relies on. Each is recorded as a table rebuild records
+    -- its keys, so a deploy that fails before that phase puts it back. WhatIf only logs.
     IF p_WhatIf = 0 THEN
         BEGIN
             DECLARE v_ColCollFkDone INT DEFAULT FALSE;
             DECLARE v_ColCollFkSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+            DECLARE v_ColCollFkTable VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+            DECLARE v_ColCollFkName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
             DECLARE cur_ColCollFks CURSOR FOR
-                SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci,
+                SELECT TableName, ConstraintName, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci,
                               '`.`', SchemaSmith_EscapeBackticks(TableName), '` DROP FOREIGN KEY `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
                   FROM _SchemaSmith_ColumnCollationFKsToDrop;
             DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_ColCollFkDone = TRUE;
@@ -1865,12 +1868,11 @@ BEGIN
 
             OPEN cur_ColCollFks;
             column_collation_fk_loop: LOOP
-                FETCH cur_ColCollFks INTO v_ColCollFkSql;
+                FETCH cur_ColCollFks INTO v_ColCollFkTable, v_ColCollFkName, v_ColCollFkSql;
                 IF v_ColCollFkDone THEN LEAVE column_collation_fk_loop; END IF;
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                VALUES (CONNECTION_ID(), CONCAT('  Drop FK for column collation change: ', v_ColCollFkSql));
-                SET @exec_sql = v_ColCollFkSql;
-                PREPARE stmt FROM @exec_sql; EXECUTE stmt; DEALLOCATE PREPARE stmt;
+                VALUES (CONNECTION_ID(), CONCAT('  Drop FK for column type or collation change: ', v_ColCollFkSql));
+                CALL SchemaSmith_SetAsideForeignKey(p_DatabaseName, v_ColCollFkTable, v_ColCollFkName, v_ColCollFkSql);
             END LOOP;
             CLOSE cur_ColCollFks;
         END;
@@ -2383,20 +2385,22 @@ BEGIN
     -- =======================
     -- STEP 3.5: GENERATED STATUS CHANGES (via DROP+ADD)
     -- =======================
-    -- MySQL doesn't support changing a column's generated status via ALTER MODIFY
-    -- So we must DROP the column and ADD it with the new definition
-    -- The column pass above leaves these out, so this is where both modes record them: a drop and a create, as each is.
+    -- No ALTER changes whether a column is generated, or its kind. The drop and the add are one statement: an ordinary
+    -- column's values go with its drop, so an expression the server refuses must change nothing (#929).
     CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-    SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)),
-           a.ActionType
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusColumns;
+    CREATE TEMPORARY TABLE _SchemaSmith_GenStatusColumns (RowId INT AUTO_INCREMENT PRIMARY KEY)
+        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci AS
+    SELECT c.TableName, c.ColumnName, c.ColumnScript,
+           CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)) AS AuditName,
+           CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
+                  SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` ') AS AlterTable,
+           CONCAT('DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') AS DropClause
     FROM _SchemaSmith_Columns c
     INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
     INNER JOIN _SchemaSmith_CatColumns isc
         ON isc.TableKey = c.TableKey
         AND isc.ColumnKey = c.ColumnKey
-    CROSS JOIN (SELECT 1 AS Seq, IF(p_WhatIf = 1, 'wouldDrop', 'dropped') AS ActionType
-                UNION ALL SELECT 2, IF(p_WhatIf = 1, 'wouldCreate', 'created')) a
     WHERE t.NewTable = 0
       AND c.NewColumn = 0
       AND (
@@ -2406,150 +2410,58 @@ BEGIN
           ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
            AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
           OR
+          -- Generated both ways, but switching between VIRTUAL and STORED
           (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
            AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-      )
-    ORDER BY c.TableName, c.ColumnName, a.Seq;
+      );
 
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Recreate columns (generated status changes)');
     IF p_WhatIf = 1 THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Recreate columns (generated status changes)');
-        -- Show DROP COLUMN statements
+        -- A drop and a create, as each is.
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+        SELECT CONNECTION_ID(), 'column', g.AuditName, a.ActionType
+        FROM _SchemaSmith_GenStatusColumns g
+        CROSS JOIN (SELECT 1 AS Seq, 'wouldDrop' AS ActionType UNION ALL SELECT 2, 'wouldCreate') a
+        ORDER BY g.TableName, g.ColumnName, a.Seq;
+
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
-                      SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`')
-        FROM _SchemaSmith_Columns c
-        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        INNER JOIN _SchemaSmith_CatColumns isc
-            ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
-        WHERE t.NewTable = 0
-          AND c.NewColumn = 0
-          AND (
-              ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
-               AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
-              OR
-              ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
-               AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
-              OR
-              -- Generated both ways, but switching between VIRTUAL and STORED
-              (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
-               AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-          );
-        -- Show ADD COLUMN statements
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
-                      SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` ADD COLUMN ', c.ColumnScript)
-        FROM _SchemaSmith_Columns c
-        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        INNER JOIN _SchemaSmith_CatColumns isc
-            ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
-        WHERE t.NewTable = 0
-          AND c.NewColumn = 0
-          AND (
-              ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
-               AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
-              OR
-              ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
-               AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
-              OR
-              -- Generated both ways, but switching between VIRTUAL and STORED
-              (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
-               AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-          );
+        SELECT CONNECTION_ID(), CONCAT(AlterTable, DropClause, ', ADD COLUMN ', ColumnScript)
+        FROM _SchemaSmith_GenStatusColumns
+        ORDER BY TableName, ColumnName;
     ELSE
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Recreate columns (generated status changes)');
-
-        -- Per-column progress messages, set-based (preserves the per-column log line).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('  Recreate column: ', SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName))
-        FROM _SchemaSmith_Columns c
-        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        INNER JOIN _SchemaSmith_CatColumns isc
-            ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
-        WHERE t.NewTable = 0
-          AND c.NewColumn = 0
-          AND (
-              ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
-               AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
-              OR
-              ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
-               AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
-              OR
-              -- Generated both ways, but switching between VIRTUAL and STORED
-              (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
-               AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-          );
+        SELECT CONNECTION_ID(), CONCAT('  Recreate column: ', AuditName)
+        FROM _SchemaSmith_GenStatusColumns
+        ORDER BY TableName, ColumnName;
 
-        -- Materialize DROP-phase then ADD-phase, folded per table. Two separate INSERTs (a
-        -- MySQL TEMPORARY table cannot be referenced twice in one statement); the DROP-phase
-        -- rows are inserted first so AUTO_INCREMENT RowId guarantees every column drop for a
-        -- table runs before that table's re-adds (mirrors the FK-drop/index-drop two-phase
-        -- ordering in SchemaSmith_ForeignKeyQuench).
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_GenStatusStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_GenStatusStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(200), Stmt MEDIUMTEXT)
             ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-        INSERT INTO _SchemaSmith_GenStatusStmts (Stmt)
-        SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` ',
-                      GROUP_CONCAT(CONCAT('DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') ORDER BY c.ColumnName SEPARATOR ', '))
-        FROM _SchemaSmith_Columns c
-        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        INNER JOIN _SchemaSmith_CatColumns isc
-            ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
-        WHERE t.NewTable = 0
-          AND c.NewColumn = 0
-          AND (
-              ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
-               AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
-              OR
-              ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
-               AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
-              OR
-              -- Generated both ways, but switching between VIRTUAL and STORED
-              (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
-               AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-          )
-        GROUP BY c.TableName;
-
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-        INSERT INTO _SchemaSmith_GenStatusStmts (Stmt)
-        SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` ',
-                      GROUP_CONCAT(CONCAT('ADD COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', '))
-        FROM _SchemaSmith_Columns c
-        INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        INNER JOIN _SchemaSmith_CatColumns isc
-            ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
-        WHERE t.NewTable = 0
-          AND c.NewColumn = 0
-          AND (
-              ((isc.GENERATION_EXPRESSION IS NOT NULL AND isc.GENERATION_EXPRESSION != '')
-               AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = ''))
-              OR
-              ((isc.GENERATION_EXPRESSION IS NULL OR isc.GENERATION_EXPRESSION = '')
-               AND (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''))
-              OR
-              -- Generated both ways, but switching between VIRTUAL and STORED
-              (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
-               AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1)
-          )
-        GROUP BY c.TableName;
+        INSERT INTO _SchemaSmith_GenStatusStmts (TableName, Stmt)
+        SELECT TableName, CONCAT(MIN(AlterTable), GROUP_CONCAT(DropClause ORDER BY ColumnName SEPARATOR ', '), ', ',
+                                 GROUP_CONCAT(CONCAT('ADD COLUMN ', ColumnScript) ORDER BY ColumnName SEPARATOR ', '))
+        FROM _SchemaSmith_GenStatusColumns
+        GROUP BY TableName
+        ORDER BY TableName;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_GenStatusStmts) INTO @v_genstatus_id;
         WHILE @v_genstatus_id IS NOT NULL DO
-            SELECT Stmt INTO @exec_sql FROM _SchemaSmith_GenStatusStmts WHERE RowId = @v_genstatus_id;
+            SELECT TableName, Stmt INTO @v_genstatus_table, @exec_sql FROM _SchemaSmith_GenStatusStmts WHERE RowId = @v_genstatus_id;
             PREPARE stmt FROM @exec_sql;
             EXECUTE stmt;
+            -- After the statement, so a refused one is not reported as made.
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'column', g.AuditName, a.ActionType
+            FROM _SchemaSmith_GenStatusColumns g
+            CROSS JOIN (SELECT 1 AS Seq, 'dropped' AS ActionType UNION ALL SELECT 2, 'created') a
+            WHERE g.TableName = @v_genstatus_table
+            ORDER BY g.ColumnName, a.Seq;
             DEALLOCATE PREPARE stmt;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_GenStatusStmts WHERE RowId > @v_genstatus_id) INTO @v_genstatus_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusStmts;
     END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusColumns;
 
     -- =======================
     -- STEP 4: DROP UNUSED COLUMNS
@@ -2763,7 +2675,8 @@ BEGIN
             PRIMARY KEY (TableName, ConstraintName)
         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-        -- Check if constraint references this column (explicit COLLATE to avoid collation mismatch).
+        -- A check references the column when its clause holds the quoted name, compared as the server compares column names.
+        -- Not LIKE: "_" and "%" in a name are wildcards there.
         -- INFORMATION_SCHEMA.CHECK_CONSTRAINTS does not exist on MySQL 5.7 and MySQL binds
         -- INFORMATION_SCHEMA references at CREATE time, so the read lives only inside this
         -- dynamically-built string, gated by SchemaSmith_SupportsCheckConstraints() (see
@@ -2778,8 +2691,7 @@ SELECT DISTINCT
 FROM _SchemaSmith_ColumnsToDrop ctd
 INNER JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
     ON CONVERT(cc.CONSTRAINT_SCHEMA USING utf8mb4) = CONVERT(@v_ckDbName USING utf8mb4)
-    AND CONVERT(cc.CHECK_CLAUSE USING utf8mb4) COLLATE utf8mb4_unicode_ci
-        LIKE CONCAT(''%`'', ctd.ColumnName COLLATE utf8mb4_unicode_ci, ''`%'')
+    AND LOCATE(CONCAT(''`'', SchemaSmith_EscapeBackticks(ctd.ColumnName), ''`'') COLLATE utf8mb4_general_ci, CONVERT(cc.CHECK_CLAUSE USING utf8mb4) COLLATE utf8mb4_general_ci) > 0
 INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     ON CONVERT(tc.CONSTRAINT_SCHEMA USING utf8mb4) = CONVERT(cc.CONSTRAINT_SCHEMA USING utf8mb4)
     AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME)
@@ -2891,9 +2803,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             ON isc_gen.TableKey = ctd.TableKey
             AND isc_gen.GENERATION_EXPRESSION IS NOT NULL
             AND isc_gen.GENERATION_EXPRESSION != ''
-            -- Explicit COLLATE to avoid collation mismatch between INFORMATION_SCHEMA and temp table
-            AND CONVERT(isc_gen.GENERATION_EXPRESSION USING utf8mb4) COLLATE utf8mb4_unicode_ci
-                LIKE CONCAT('%`', SchemaSmith_EscapeBackticks(ctd.ColumnName) COLLATE utf8mb4_unicode_ci, '`%')
+            AND LOCATE(CONCAT('`', SchemaSmith_EscapeBackticks(ctd.ColumnName), '`') COLLATE utf8mb4_general_ci, CONVERT(isc_gen.GENERATION_EXPRESSION USING utf8mb4) COLLATE utf8mb4_general_ci) > 0
         -- Only drop generated columns that are also not in the definition
         -- (use _SchemaSmith_DefinedColumns to avoid MySQL's "Can't reopen table" error)
         LEFT JOIN _SchemaSmith_DefinedColumns dc_gen
@@ -5208,7 +5118,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
                                             WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
                                               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                               AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
-                                              AND po.ObjectName COLLATE utf8mb4_unicode_ci = CONVERT(@ss_auditname USING utf8mb4) COLLATE utf8mb4_unicode_ci) INTO @ss_kept_owned;
+                                              AND SchemaSmith_NameKeyCI(po.ObjectName) = SchemaSmith_NameKeyCI(@ss_auditname)) INTO @ss_kept_owned;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname,
                                                     IF(@ss_fk_needs_index = 2, ': the AUTO_INCREMENT column needs it', ': a foreign key needs it')));

@@ -99,6 +99,43 @@ internal static partial class PackageFiles
         }
     }
 
+    /// <summary>
+    /// What the package holds under a name that differs only in case from one this run writes, each with what to do about it.
+    /// Where the disk keeps case apart, the run would write a second folder beside it. Paths are below the package's folder.
+    /// </summary>
+    internal static IReadOnlyList<string> OtherSpellings(string productPath, IReadOnlyCollection<string> folders, IReadOnlyCollection<string> files)
+    {
+        if (FileSystemCase.IsIgnoredIn(productPath)) return [];
+        var directory = DirectoryWrapper.GetFromFactory();
+        var written = folders.Concat(files).Select(Names).SelectMany(n => n.Select((_, i) => string.Join('/', n[..(i + 1)]))).ToHashSet(StringComparer.Ordinal);
+        var found = new List<string>();
+        foreach (var (path, isFile) in folders.Select(f => (f, false)).Concat(files.Select(f => (f, true))))
+        {
+            var names = Names(path);
+            List<string> parents = [""];
+            for (var i = 0; i < names.Length; i++)
+            {
+                var name = string.Join('/', names[..(i + 1)]);
+                var there = parents.SelectMany(p => In(p, isFile && i == names.Length - 1).Where(n => n.Equals(names[i], StringComparison.OrdinalIgnoreCase))
+                    .Select(n => p == "" ? n : $"{p}/{n}")).Where(p => p == name || !written.Contains(p)).ToList();
+                found.AddRange(there.Where(p => Path.GetFileName(p) != names[i])
+                    .Select(p => there.Contains(name) ? $"move what is in '{p}' into '{name}'" : $"rename '{p}' to '{name}'"));
+                parents = there;
+            }
+        }
+        return found.Distinct().Order(StringComparer.Ordinal).ToList();
+
+        static string[] Names(string path) => path.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries);
+
+        IEnumerable<string> In(string folder, bool isFile)
+        {
+            var path = Path.Join(productPath, folder);
+            if (!directory.Exists(path)) return [];
+            return (isFile ? directory.GetFiles(path, "*", SearchOption.TopDirectoryOnly) : directory.GetDirectories(path, "*", SearchOption.TopDirectoryOnly))
+                .Select(Path.GetFileName);
+        }
+    }
+
     // A column, index or other item is read by its platform's converter, which reports the path from the item ("Description",
     // not "ForeignKeys[0].Description"), so a key of that name the deploy accepts elsewhere in the file matched it too. The
     // position is the reader's in the text that was read: the refused key is the last of that name to start before it.

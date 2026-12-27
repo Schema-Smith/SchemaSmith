@@ -174,7 +174,7 @@ namespace Schema.Domain
         {
             if (isSchemaTemplate)
             {
-                if (string.IsNullOrWhiteSpace(existing) || existing == SchemaNameToken)
+                if (string.IsNullOrWhiteSpace(existing) || existing.Equals(SchemaNameToken, StringComparison.OrdinalIgnoreCase))
                     return SchemaNameToken;
 
                 throw new PackageException(

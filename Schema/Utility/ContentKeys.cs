@@ -143,7 +143,11 @@ public static class ContentKeys
                 changed = true;
             }
         }
-        if (!changed) return content;
+        return changed ? Written(document) : content;
+    }
+
+    internal static string Written(XDocument document)
+    {
         // A carriage return in a value is written as a character reference; written raw, it would be read back as a line feed.
         using var text = new StringWriter(CultureInfo.InvariantCulture);
         using (var writer = XmlWriter.Create(text, new XmlWriterSettings { OmitXmlDeclaration = true, NewLineHandling = NewLineHandling.Entitize }))

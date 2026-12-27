@@ -41,6 +41,23 @@ public static class ChangeAuditReader
     public static IReadOnlyList<ChangeAuditRow> ReadAndDrain(Platform platform, IDbCommand command, long? afterId = null, bool drain = true) =>
         SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, drain ? sql.Delete : null) : null;
 
+    /// <summary>Whether the audit table is there and this account may see it.</summary>
+    public static bool IsInstalled(Platform platform, IDbCommand command)
+    {
+        try
+        {
+            return AuditTable(platform) is { } table && TableIsSeen(platform, command, table);
+        }
+        catch (DbException)
+        {
+            return false;
+        }
+        catch (InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>This session's rows so far, left in place for the drain at the end of the work unit.</summary>
     public static IReadOnlyList<ChangeAuditRow> Peek(Platform platform, IDbCommand command, long? afterId = null) =>
         SessionSql(platform, afterId) is { } sql ? ReadRows(command, sql.Select, null) : null;

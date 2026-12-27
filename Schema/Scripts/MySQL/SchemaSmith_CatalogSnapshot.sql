@@ -735,7 +735,7 @@ END //
 
 -- #781: a column list with one column renamed, for a preview that reads the working set under the names the server still
 -- has. An entry is renamed where the column is its first word, bare or in backticks, and keeps the rest (a prefix length,
--- DESC); any other entry is left as written.
+-- DESC); any other entry is left as written: Order Date is not Order with something after it.
 DROP FUNCTION IF EXISTS SchemaSmith_RenameInList//
 
 CREATE FUNCTION SchemaSmith_RenameInList(p_List TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
@@ -762,7 +762,9 @@ BEGIN
             SET v_Rest = NULL;
         END IF;
         SET v_Trim = TRIM(v_Entry);
-        IF v_Trim = p_From OR LEFT(v_Trim, CHAR_LENGTH(p_From) + 1) IN (CONCAT(p_From, ' '), CONCAT(p_From, '(')) THEN
+        IF v_Trim = p_From OR LEFT(v_Trim, CHAR_LENGTH(p_From) + 1) = CONCAT(p_From, '(')
+           OR (LEFT(v_Trim, CHAR_LENGTH(p_From) + 1) = CONCAT(p_From, ' ')
+               AND (TRIM(SUBSTRING(v_Trim, CHAR_LENGTH(p_From) + 1)) IN ('ASC', 'DESC') OR LEFT(TRIM(SUBSTRING(v_Trim, CHAR_LENGTH(p_From) + 1)), 1) = '(')) THEN
             SET v_Entry = CONCAT(p_To, SUBSTRING(v_Trim, CHAR_LENGTH(p_From) + 1));
         ELSEIF LEFT(v_Trim, CHAR_LENGTH(v_Quoted)) = v_Quoted THEN
             SET v_Entry = CONCAT('`', REPLACE(p_To, '`', '``'), '`', SUBSTRING(v_Trim, CHAR_LENGTH(v_Quoted) + 1));

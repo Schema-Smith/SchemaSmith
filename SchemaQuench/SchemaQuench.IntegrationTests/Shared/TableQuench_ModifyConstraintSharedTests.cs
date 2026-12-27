@@ -692,7 +692,7 @@ VALUES ('{_productName}', '', '{TestSchema}', 'FOREIGN KEY', 'ModFKCascUpd.FK_Mo
             {
                 Assert.That(CodeType(cmd, schema), Is.EqualTo("varchar(20)"));
                 Assert.That(KeyCount(cmd, schema), Is.EqualTo(1));
-                Assert.That(messages, Does.Not.Contain("Drop FK for column collation change"), "the key was not dropped to make the change");
+                Assert.That(messages, Does.Not.Contain("Drop FK for column type or collation change"), "the key was not dropped to make the change");
             });
         }
         finally

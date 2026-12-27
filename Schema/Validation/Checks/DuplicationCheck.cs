@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using System.Text.RegularExpressions;
 using Schema.Delivery;
 using Schema.Domain;
 using Schema.Domain.MariaDb;
@@ -89,7 +90,7 @@ public sealed class DuplicationCheck : ISchemaCheck
         // On MySQL and MariaDB these names never tell case apart, whatever the server's setting.
         var caseRule = table is SqlServerTable ? CaseRule(Platform.SqlServer) : null;
 
-        findings.AddRange(CheckNamedGroup(table.Columns, c => c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "column", location, names, caseRule));
+        findings.AddRange(CheckNamedGroup(table.Columns, c => table is SqlServerTable ? PackageDeclarations.Plain(c.Name) : c.Name, c => c.ShouldApplyExpression, c => c.VariantName, "column", location, names, caseRule));
         findings.AddRange(CheckNamedGroup(table.Indexes, i => i.Name, i => i.ShouldApplyExpression, i => i.VariantName, "index", location, names, caseRule));
         findings.AddRange(CheckNamedGroup(table.ForeignKeys, f => f.Name, f => f.ShouldApplyExpression, f => f.VariantName, "foreign key", location, foreignKeyAccents == null ? names : AccentsAndCase, caseRule, foreignKeyAccents));
         var checks = table.CheckConstraints.Select(c => (c.Name, c.ShouldApplyExpression, c.VariantName));
@@ -182,6 +183,15 @@ public sealed class DuplicationCheck : ISchemaCheck
                 $"{same.Count()} scripts at {location} define the {first.Kind.ToString().ToLowerInvariant()} '{Qualified(first.Schema, first.Name)}': {string.Join(", ", same.Select(m => m.File))}. " +
                 "Every one of them runs, and which definition is left depends on the scripts. Keep one.");
         }
+
+        // A ~2 file is how SchemaTongs writes the second of two objects that a case-sensitive database holds.
+        if (platform == Platform.SqlServer)
+            foreach (var alike in modules.Where(m => !Regex.IsMatch(m.File, @"~\d+\.sql$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                         .GroupBy(m => (m.Module.Kind, Qualified(m.Module.Schema, m.Module.Name).ToUpperInvariant()))
+                         .Where(g => g.Select(m => Qualified(m.Module.Schema, m.Module.Name)).Distinct(StringComparer.Ordinal).Count() > 1))
+                yield return new Finding(Severity.Warning, CaseCode, Category, location,
+                    $"The {alike.Key.Kind.ToString().ToLowerInvariant()} names {string.Join(" and ", alike.Select(m => $"'{Qualified(m.Module.Schema, m.Module.Name)}' ({m.File})"))} at {location} differ only in case: " +
+                    "a database with a case-sensitive collation holds both; in one with a case-insensitive collation they are one object, and the script that runs last replaces the other's definition.");
 
         if (platform != Platform.MariaDb) yield break;
         foreach (var pair in modules.Where(m => m.Module.Kind == ModuleKind.Trigger).GroupBy(m => m.Module.Name, StringComparer.OrdinalIgnoreCase)

@@ -57,14 +57,14 @@ public class SchemaTemplateModeTests
         _templateRoot = Path.Combine(Path.GetTempPath(), "slice7-template-" + Guid.NewGuid().ToString("N"));
     }
 
-    private void RegisterTemplateJson(string templateRoot, bool isSchemaTemplate, string sourceSchema = "")
+    private void RegisterTemplateJson(string templateRoot, bool isSchemaTemplate, string key = "SchemaIdentificationScript")
     {
         var templateJsonPath = Path.Combine(templateRoot, "Template.json");
         _fileWrapper.Exists(Arg.Is<string>(p => p.Replace('/', Path.DirectorySeparatorChar)
             == templateJsonPath.Replace('/', Path.DirectorySeparatorChar))).Returns(true);
 
         var json = isSchemaTemplate
-            ? "{\"SchemaIdentificationScript\":\"SELECT name FROM dbo.Tenants WHERE Status='Active'\"}"
+            ? "{\"" + key + "\":\"SELECT name FROM dbo.Tenants WHERE Status='Active'\"}"
             : "{}";
 
         _fileWrapper.ReadAllText(Arg.Is<string>(p => p.Replace('/', Path.DirectorySeparatorChar)
@@ -138,14 +138,15 @@ public class SchemaTemplateModeTests
 
     #region Mode detection
 
-    [Test]
-    public void SchemaTemplateMode_BothSignalsSet_EmitsUnqualifiedMergeScriptFilename()
+    [TestCase(SourceSchema)]
+    [TestCase("[" + SourceSchema + "]")]
+    public void SchemaTemplateMode_BothSignalsSet_EmitsUnqualifiedMergeScriptFilename(string sourceSchema)
     {
         lock (FactoryContainer.SharedLockObject)
         {
             SetUpMocks();
             RegisterTemplateJson(_templateRoot, isSchemaTemplate: true);
-            var config = BuildConfig(_templateRoot, SourceSchema, "Customers");
+            var config = BuildConfig(_templateRoot, sourceSchema, "Customers");
             StubCatalogQueriesForSingleTable();
 
             FactoryContainer.Register<IConfigurationRoot>(config);
@@ -165,6 +166,8 @@ public class SchemaTemplateModeTests
             _fileWrapper.DidNotReceive().WriteAllText(
                 Arg.Is<string>(s => s.EndsWith($"Populate {SourceSchema}.Customers.sql")),
                 Arg.Any<string>());
+
+            _progressLog.Received().Info(Arg.Is<object>(m => m.ToString()!.Contains($"source schema = '{SourceSchema}'")));
 
             FactoryContainer.Clear();
             LogFactory.Clear();
@@ -202,13 +205,15 @@ public class SchemaTemplateModeTests
         }
     }
 
-    [Test]
-    public void SchemaTemplateMode_BothSignalsSet_MergeBodyUsesSchemaNameToken()
+    // In another case the key was not seen, and the rows came from the default schema instead of the tenant's.
+    [TestCase("SchemaIdentificationScript")]
+    [TestCase("schemaIdentificationScript")]
+    public void SchemaTemplateMode_BothSignalsSet_MergeBodyUsesSchemaNameToken(string key)
     {
         lock (FactoryContainer.SharedLockObject)
         {
             SetUpMocks();
-            RegisterTemplateJson(_templateRoot, isSchemaTemplate: true);
+            RegisterTemplateJson(_templateRoot, isSchemaTemplate: true, key);
             var config = BuildConfig(_templateRoot, SourceSchema, "Customers");
             StubCatalogQueriesForSingleTable();
 

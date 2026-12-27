@@ -30,6 +30,7 @@ public static class ConfigurationLogger
         logLine?.Invoke("Configuration:");
         var hygiene = LogHygieneOptions.FromConfiguration(config);
         var arrayNameKeys = new HashSet<string>();
+        var typed = CommandLineParser.ConfigOverrides;
         foreach (var entry in entries)
         {
             var key = entry.Key;
@@ -42,7 +43,9 @@ public static class ConfigurationLogger
             }
             var value = ShouldMask(entry.Key, key, hygiene, entry.Value)
                 ? LogScrubber.Mask
-                : LogScrubber.ScrubConnectionStringSubfields(entry.Value ?? ""); // strip any embedded connection-string password
+                : typed.ContainsKey(entry.Key) && !IsLogHygieneSetting(entry.Key)
+                    ? LogScrubber.ScrubSwitchValue(null, entry.Value ?? "", hygiene)
+                    : LogScrubber.ScrubConnectionStringSubfields(entry.Value ?? ""); // strip any embedded connection-string password
             logLine?.Invoke($"{new string(' ', indents * 2)}{key}: {value}");
         }
 
@@ -71,7 +74,7 @@ public static class ConfigurationLogger
         {
             foreach (var entry in switches)
             {
-                var value = IsLogHygieneSetting(entry.Key) ? entry.Value ?? "" : LogScrubber.ScrubTokenValue(entry.Key, entry.Value ?? "", hygiene);
+                var value = IsLogHygieneSetting(entry.Key) ? entry.Value ?? "" : LogScrubber.ScrubSwitchValue(entry.Key, entry.Value ?? "", hygiene);
                 logLine?.Invoke($"  {entry.Key}: {value}");
             }
         }

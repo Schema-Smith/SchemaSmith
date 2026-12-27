@@ -75,7 +75,7 @@ public static class DeploymentSummaryAssembler
                 Template: tr.Template,
                 Outcome: tr.Outcome,
                 DurationMs: tr.DurationMs,
-                Slots: timing.SlotsForScope(tr.ScopeKey),
+                Slots: timing.SlotsForScope(tr.ScopeKey, tr.Template),
                 DatabaseSource: tr.DatabaseSource,
                 SchemaSource: tr.SchemaSource,
                 ConnectedAs: tr.ConnectedAs,

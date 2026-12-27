@@ -18,7 +18,7 @@ namespace SchemaQuench;
 /// </summary>
 public class RunTiming
 {
-    private sealed record RecordEntry(string ScopeKey, string Database, string Slot, long Ms, int ScriptsRun);
+    private sealed record RecordEntry(string ScopeKey, string Database, string Slot, long Ms, int ScriptsRun, string Template);
 
     private readonly ConcurrentBag<RecordEntry> _entries = new();
     private readonly Stopwatch _stopwatch = new();
@@ -37,8 +37,9 @@ public class RunTiming
     /// <param name="slot">The timed slot name (e.g. <c>ModifiedTables</c>).</param>
     /// <param name="ms">Elapsed milliseconds for this slot on this target.</param>
     /// <param name="scriptsRun">Number of scripts run in this slot on this target, where cheaply known; 0 otherwise.</param>
-    public void Record(string scopeKey, string database, string slot, long ms, int scriptsRun) =>
-        _entries.Add(new RecordEntry(scopeKey, database, slot, ms, scriptsRun));
+    /// <param name="template">The template the target ran: two of them can work on one database, under one scope key.</param>
+    public void Record(string scopeKey, string database, string slot, long ms, int scriptsRun, string template = "") =>
+        _entries.Add(new RecordEntry(scopeKey, database, slot, ms, scriptsRun, template));
 
     /// <summary>One entry per distinct slot, aggregated across all targets.</summary>
     public IReadOnlyList<SlotTiming> BySlot() =>
@@ -62,9 +63,9 @@ public class RunTiming
             .ToList();
 
     /// <summary>Per-target slot timings for one scope (the target's LogPrefix), for the report's targets[].slots[].</summary>
-    public IReadOnlyList<TargetSlotTiming> SlotsForScope(string scopeKey) =>
+    public IReadOnlyList<TargetSlotTiming> SlotsForScope(string scopeKey, string template = "") =>
         _entries
-            .Where(e => e.ScopeKey == scopeKey)
+            .Where(e => e.ScopeKey == scopeKey && e.Template == template)
             .GroupBy(e => e.Slot)
             .Select(g => new TargetSlotTiming(g.Key, g.Sum(e => e.Ms), g.Sum(e => e.ScriptsRun)))
             .ToList();

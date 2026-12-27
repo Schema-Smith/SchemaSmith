@@ -160,6 +160,61 @@ public class TableQuench_OnlineApplyTests : BaseTableQuenchTests
         finally { s.Sql("DROP TABLE IF EXISTS public.onl_key CASCADE"); }
     }
 
+    // An in-process caller: the procedure, then its queue. The rows refuse the change in the queue, after the procedure is done.
+    [TestCase(", \"CheckConstraints\": [{ \"Name\": \"ck_onl_twice\", \"Expression\": \"a > 0\" }]", ", \"CheckConstraints\": [{ \"Name\": \"ck_onl_twice\", \"Expression\": \"a > 10\" }]", "23514", TestName = "Prefer_AChangedCheckTheRowsRefuse_IsRefusedTheSecondTimeToo")]
+    [TestCase(", \"Indexes\": [{ \"Name\": \"ux_onl_twice\", \"Unique\": true, \"IndexColumns\": \"c\", \"FilterExpression\": \"a > 1000\" }]", ", \"Indexes\": [{ \"Name\": \"ux_onl_twice\", \"Unique\": true, \"IndexColumns\": \"c\", \"FilterExpression\": \"a > 0\" }]", "23505", TestName = "Prefer_AChangedUniqueIndexTheRowsRefuse_IsRefusedTheSecondTimeToo")]
+    [TestCase(", \"ExcludeConstraints\": [{ \"Name\": \"ex_onl_twice\", \"AccessMethod\": \"btree\", \"ExcludeColumns\": [{ \"Column\": \"c\", \"Operator\": \"=\" }], \"FilterExpression\": \"a > 1000\" }]", ", \"ExcludeConstraints\": [{ \"Name\": \"ex_onl_twice\", \"AccessMethod\": \"btree\", \"ExcludeColumns\": [{ \"Column\": \"c\", \"Operator\": \"=\" }], \"FilterExpression\": \"a > 0\" }]", "23P01", TestName = "Prefer_AChangedExcludeConstraintTheRowsRefuse_IsRefusedTheSecondTimeToo")]
+    public void AChangeTheRowsRefuse_IsNotRecordedAsApplied(string first, string second, string sqlState)
+    {
+        using var s = Open();
+        try
+        {
+            Seed(s, "onl_twice");
+            Deploy(s, Table("onl_twice", IdAndA, first), "PREFER");
+            for (var run = 1; run <= 2; run++)
+            {
+                var refused = Assert.Throws<PostgresException>(() => Deploy(s, Table("onl_twice", IdAndA, second), "PREFER"), $"run {run}: the rows still break it");
+                Assert.That(refused.SqlState, Is.EqualTo(sqlState), $"run {run}: {refused.Message}");
+                Assert.That(refused.MessageText, Does.Not.Contain("ss_swap"), "the package declares no such name");
+                // A caller that drops the connection loses the queue with it; this one goes on with the same session.
+                s.Sql("DROP TABLE IF EXISTS pg_temp.temp_deferred_online_work");
+            }
+        }
+        finally { s.Sql("DROP TABLE IF EXISTS public.onl_twice CASCADE"); }
+    }
+
+    // The replaced key's foreign key goes back NOT VALID and is validated last; a run stopped in between must not leave it so.
+    [Test]
+    public void Prefer_AForeignKeyPutBackByAKeyReplacement_IsValidatedByTheNextDeploy_WhenTheRunStopsBeforeIt()
+    {
+        using var s = Open();
+        const string child = """{ "Schema": "public", "Name": "onl_pb_child", "Columns": [{ "Name": "a", "DataType": "integer", "Nullable": true }], "ForeignKeys": [{ "Name": "fk_onl_pb", "Columns": "a", "RelatedTableSchema": "public", "RelatedTable": "onl_pb", "RelatedColumns": "id" }] }""";
+        static string Both(string key) => $"[{Table("onl_pb", IdAndA, key)}, {child}]";
+        const string first = """, "Indexes": [{ "Name": "uq_onl_pb", "UniqueConstraint": true, "IndexColumns": "id" }]""";
+        const string second = """, "Indexes": [{ "Name": "uq_onl_pb", "UniqueConstraint": true, "IndexColumns": "id", "IncludeColumns": "c" }]""";
+        string Key() => s.Scalar("SELECT convalidated::text FROM pg_constraint WHERE conname = 'fk_onl_pb'")?.ToString() ?? "<missing>";
+        try
+        {
+            Seed(s, "onl_pb");
+            Deploy(s, Both(first), "OFF");
+            s.Sql("INSERT INTO public.onl_pb_child VALUES (1)");
+            s.Command.CommandText = $"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{_productName}', p_TableDefinitions := '{Both(second).Replace("'", "''")}', p_DropTablesRemovedFromProduct := false, p_OnlineApply := 'PREFER')";
+            s.Command.ExecuteNonQuery();
+            s.Sql("DELETE FROM pg_temp.temp_deferred_online_work WHERE \"Description\" NOT LIKE 'Building%'");
+            PostgreSqlOnlineWork.Run(s.Command, s.WorkLog.Add, _ => { });
+            var stopped = Key();
+            Deploy(s, Both(second), "PREFER");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(stopped, Is.EqualTo("false"), "put back, not validated yet");
+                Assert.That(Key(), Is.EqualTo("true"));
+                Assert.That(ConstraintDef(s, "uq_onl_pb"), Is.EqualTo("UNIQUE (id) INCLUDE (c)"));
+            });
+        }
+        finally { s.Sql("DROP TABLE IF EXISTS public.onl_pb_child, public.onl_pb CASCADE"); }
+    }
+
     [Test]
     public void Off_EmitsThePlainStatements_AndRecordsNoMode()
     {

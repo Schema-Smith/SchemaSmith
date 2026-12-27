@@ -238,4 +238,94 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
             Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive), "nothing was changed");
         });
     }
+
+    private void DeployedWithAScriptBeforeTheKeysStep(string script)
+    {
+        WritePackage("""{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", "Between");
+        WriteTables();
+        Deploy();
+        Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (1, 'A', 1.24), (2, 'B', 2.50)");
+        Exec($"INSERT INTO {Qualified(Child)} (id, k, d) VALUES (1, 'A', 1.24)");
+        WriteTables(collation: Binary);
+        WriteFile("Between", "010_before_keys.sql", script + "\nSELECT * FROM fcc_no_such_table;");
+    }
+
+    private bool RefusesAChildWithNoParent()
+    {
+        try
+        {
+            Exec($"INSERT INTO {Qualified(Child)} (id, k) VALUES (90, 'Z')");
+            return false;
+        }
+        catch (System.Data.Common.DbException)
+        {
+            return true;
+        }
+    }
+
+    private long Recorded() => Count($"SELECT COUNT(*) FROM `{MainDb}`.SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildTable = '{Child}'");
+
+    // The column change is made, and the step that adds the keys is not reached.
+    [Test]
+    public void ADeployThatFailsAfterTheKeyCameOff_PutsItBack()
+    {
+        DeployedWithAScriptBeforeTheKeysStep("");
+
+        for (var attempt = 1; attempt <= 2; attempt++)
+        {
+            var run = Deploy(expectSuccess: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Failure, Is.Not.Null, "the script fails");
+                Assert.That(Collation(Child), Is.EqualTo(Binary), "setup: the column was changed");
+                Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), $"the key is back after attempt {attempt}: " + Log(run));
+                Assert.That(RefusesAChildWithNoParent(), Is.True, "in force");
+                Assert.That(Recorded(), Is.Zero, "nothing stays recorded");
+            });
+        }
+
+        WriteFile("Between", "010_before_keys.sql", "SELECT 1;");
+        Deploy();
+        Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void AKeyPutBackOverRowsThatBreakIt_IsNamedInAWarning()
+    {
+        DeployedWithAScriptBeforeTheKeysStep($"INSERT INTO {Qualified(Child)} (id, k) VALUES (5, 'Q');");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count($"SELECT COUNT(*) FROM {Qualified(Child)} WHERE k = 'Q'"), Is.EqualTo(1), "setup: the row was written while the key was off");
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), Log(run));
+            Assert.That(RefusesAChildWithNoParent(), Is.True, "in force for the next row");
+            Assert.That(run.Log, Has.Some.Match($"^WARN .*{Child}.*{TextKey}.*rows.*no matching row"), Log(run));
+        });
+    }
+
+    [Test]
+    public void AKeyThatCannotGoBack_IsNamed_AndTheNextDeployThatSucceedsAddsIt()
+    {
+        DeployedWithAScriptBeforeTheKeysStep($"ALTER TABLE {Qualified(Parent)} DROP INDEX uq_fcc_parent_k;");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ForeignKeyCount(TextKey), Is.Zero, "setup: its parent has no index for it");
+            Assert.That(run.Log, Has.Some.Contains(TextKey).And.Some.Contains("has no index for it to reference"), Log(run));
+            Assert.That(Recorded(), Is.EqualTo(1), "it stays recorded");
+        });
+
+        WriteFile("Between", "010_before_keys.sql", "SELECT 1;");
+        Deploy();
+        Assert.Multiple(() =>
+        {
+            Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
+            Assert.That(Recorded(), Is.Zero, "nothing stays recorded");
+        });
+    }
 }

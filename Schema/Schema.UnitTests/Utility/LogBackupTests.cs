@@ -39,6 +39,7 @@ public class LogBackupTests
     {
         FactoryContainer.Clear();
         LogFactory.Clear();
+        LogBackup.SummaryFiles = [];
     }
 
     // A failure the user can fix ends in one plain line and exit 2. It is not an unhandled exception (exit 3), which is
@@ -395,13 +396,12 @@ public class LogBackupTests
         _mockDirectory.Exists(Arg.Any<string>()).Returns(false);
         _mockDirectory.GetFiles(Arg.Any<string>(), "TestApp - *.log", SearchOption.TopDirectoryOnly)
             .Returns(Array.Empty<string>());
-        _mockDirectory.GetFiles(Arg.Any<string>(), "TestApp - Summary.*", SearchOption.TopDirectoryOnly)
-            .Returns(new[] { "/logs/TestApp - Summary.json", "/logs/TestApp - Summary.md" });
+        LogBackup.SummaryFiles = ["/logs/TestApp - Summary.4242.json", "/logs/TestApp - Summary.4242.md"];
 
         LogBackup.BackupLogsAndExit("TestApp");
 
-        _mockFile.Received(1).Copy(Arg.Is<string>(s => s.EndsWith("Summary.json")), Arg.Any<string>(), Arg.Any<bool>());
-        _mockFile.Received(1).Copy(Arg.Is<string>(s => s.EndsWith("Summary.md")), Arg.Any<string>(), Arg.Any<bool>());
+        _mockFile.Received(1).Copy(Arg.Is<string>(s => s.EndsWith("Summary.4242.json")), Arg.Is<string>(s => s.EndsWith("TestApp - Summary.json")), Arg.Any<bool>());
+        _mockFile.Received(1).Copy(Arg.Is<string>(s => s.EndsWith("Summary.4242.md")), Arg.Is<string>(s => s.EndsWith("TestApp - Summary.md")), Arg.Any<bool>());
     }
 
     [Test]

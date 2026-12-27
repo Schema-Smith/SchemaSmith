@@ -1659,7 +1659,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     private static IEnumerable<Finding> CheckPrimaryKeyCount(Table table, string tableLocation)
     {
         var keys = table.Indexes.Where(i => i.PrimaryKey && string.IsNullOrWhiteSpace(i.ShouldApplyExpression))
-            .Select(i => i.Name).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            .Select(i => i.Name).Distinct(table is PostgreSqlTable ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase).ToList();
         if (keys.Count > 1)
             yield return new Finding(Severity.Error, PrimaryKeyCountCode, Category, tableLocation,
                 $"Table '{table.Name}' declares {keys.Count} primary keys ({string.Join(", ", keys.Select(k => $"'{k}'"))}); a table takes one. " +
@@ -1735,11 +1735,14 @@ public sealed class CoherenceCheck : ISchemaCheck
                 $"'{parent}' partitions by {method} with no Expression: PARTITION BY needs the key.");
 
         // The key's plain columns: declared, and not generated (the engine refuses a generated column in a partition key).
-        var keyColumns = keyParts.Select(PostgreSqlKeyColumn).ToList();
+        // The deploy writes the expression as it stands, so a name without quotes is the lower-case one.
+        var keyColumns = keyParts.Select(PostgreSqlKeyColumn).Select(c => c == null || c.StartsWith('"') ? c : c.ToLowerInvariant()).ToList();
         foreach (var column in keyColumns.Where(c => c != null).Select(NormalizeIdentifier))
             if (!columns.TryGetValue(column, out var declared))
                 yield return new Finding(Severity.Error, PgPartitionKeyColumnCode, Category, location,
-                    $"'{parent}' partitions by {method} ({p.Expression}), but the table declares no column '{column}'.");
+                    $"'{parent}' partitions by {method} ({p.Expression}), but the table declares no column '{column}'." +
+                    (columns.Keys.FirstOrDefault(c => string.Equals(c, column, StringComparison.OrdinalIgnoreCase)) is { } meant
+                        ? $" PostgreSQL reads a name without quotes in lower case: for the column '{meant}', write \"{meant.Replace("\"", "\"\"")}\"." : ""));
             else if (!string.IsNullOrWhiteSpace(declared.GenerationExpression))
                 yield return new Finding(Severity.Error, PgPartitionKeyColumnCode, Category, location,
                     $"'{parent}' partitions by {method} ({p.Expression}), but '{column}' is a generated column, which PostgreSQL refuses in a partition key.");

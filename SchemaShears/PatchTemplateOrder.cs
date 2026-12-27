@@ -20,7 +20,8 @@ public static class PatchTemplateOrder
     {
         var productJson = Path.Join(outputPath, "Product.json");
         var json = JsonText.ParseObject(FileWrapper.GetFromFactory().ReadAllText(productJson));
-        if (json["TemplateOrder"] is not JArray order) return;
+        var key = JsonText.Key(json, "TemplateOrder");
+        if (json[key] is not JArray order) return;
 
         var templatesRoot = Path.Join(outputPath, "Templates");
         var carried = DirectoryWrapper.GetFromFactory().Exists(templatesRoot)
@@ -29,7 +30,7 @@ public static class PatchTemplateOrder
         var kept = order.Where(e => carried.Contains(e.Value<string>(), StringComparer.OrdinalIgnoreCase)).ToList();
         if (kept.Count == order.Count) return;
 
-        json["TemplateOrder"] = new JArray(kept);
+        json[key] = new JArray(kept);
         FileWrapper.GetFromFactory().WriteAllText(productJson, json.ToString(Formatting.Indented));
     }
 }

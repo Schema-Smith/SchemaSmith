@@ -2,6 +2,17 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
+-- A view's text with letter case and blanks folded outside strings and quoted names, where they carry no meaning.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."FoldOutsideQuotes"(p_Text TEXT)
+RETURNS TEXT
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT STRING_AGG(CASE WHEN LEFT(m.part[1], 1) IN ('''', '"') THEN m.part[1]
+                         ELSE UPPER(REGEXP_REPLACE(m.part[1], '\s+', ' ', 'g') COLLATE "C") END, '' ORDER BY m.ord)
+    FROM REGEXP_MATCHES(p_Text, '(''[^'']*''|"[^"]*"|[^''"]+|[''"])', 'g') WITH ORDINALITY AS m(part, ord);
+$$;
+
 -- ProductOwnership reads and writes are scoped to p_TemplateName, including the inline
 -- view-removed-from-product detection, so one template's prune pass never considers another
 -- template's materialized views.
@@ -39,7 +50,7 @@ BEGIN
          COALESCE(elem ->> 'Definition', '') AS "Definition",
          COALESCE((elem ->> 'WithData')::BOOLEAN, true) AS "WithData",
          COALESCE(elem ->> 'Tablespace', '') AS "Tablespace",
-         COALESCE(elem ->> 'AccessMethod', 'heap') AS "AccessMethod",
+         LOWER(COALESCE(elem ->> 'AccessMethod', 'heap') COLLATE "C") AS "AccessMethod",
          COALESCE(elem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
          COALESCE(elem ->> 'VariantName', '') AS "VariantName",
          elem ->> 'Description' AS "Description"
@@ -65,7 +76,7 @@ BEGIN
          COALESCE((celem ->> 'Clustered')::BOOLEAN, false) AS "Clustered",
          REGEXP_REPLACE(COALESCE(celem ->> 'IndexColumns', ''), '\s*,\s*', ',', 'g') AS "IndexColumns",
          COALESCE(celem ->> 'IncludeColumns', '') AS "IncludeColumns",
-         COALESCE(celem ->> 'AccessMethod', 'btree') AS "AccessMethod",
+         LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C") AS "AccessMethod",
          COALESCE(celem ->> 'FilterExpression', '') AS "FilterExpression",
          -- Below PG15 NULLS NOT DISTINCT does not exist: the effective column drives compare + emit
          -- (coerced false so an old target neither churns nor emits an unsupported clause); the raw
@@ -75,7 +86,7 @@ BEGIN
          COALESCE(celem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
          CASE WHEN p_UpdateFillFactor THEN true ELSE false END AS "UpdateFillFactor",
          -- As a table's index: an undeclared fill factor is the access method's default, written only when declared.
-         COALESCE(NULLIF((celem ->> 'FillFactor')::INT2, 0), "SchemaSmith"."IndexFillFactorDefault"(COALESCE(celem ->> 'AccessMethod', 'btree'))) AS "FillFactor",
+         COALESCE(NULLIF((celem ->> 'FillFactor')::INT2, 0), "SchemaSmith"."IndexFillFactorDefault"(LOWER(COALESCE(celem ->> 'AccessMethod', 'btree') COLLATE "C"))) AS "FillFactor",
          NULLIF((celem ->> 'FillFactor')::INT2, 0) IS NOT NULL AS "FillFactorDeclared",
          -- Storage parameters canonicalised as sorted key=value pairs, fillfactor excluded (FillFactor owns it), and
          -- placement, both as a table's index declares them.
@@ -116,7 +127,7 @@ BEGIN
                             FROM (SELECT 'materialized view ' || v."Schema" || '.' || v."Name" AS what, v."Tablespace" AS ts FROM temp_materialized_views v
                                 UNION ALL SELECT 'index ' || i."ViewSchema" || '.' || i."ViewName" || '.' || i."Name", i."Tablespace"
                                   FROM temp_mv_indexes i JOIN temp_materialized_views v ON v."Schema" = i."ViewSchema" AND v."Name" = i."ViewName") d
-                           WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname IN (d.ts, LOWER(d.ts COLLATE "C"))));
+                           WHERE d.ts <> '' AND NOT EXISTS (SELECT 1 FROM pg_tablespace s WHERE s.spcname = d.ts));
   IF missing_tablespaces IS NOT NULL THEN
     RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
   END IF;
@@ -147,10 +158,10 @@ BEGIN
       AND NOT EXISTS (SELECT 1 FROM temp_materialized_views t
                        WHERE t."Schema" = mv.schemaname AND t."Name" = mv.matviewname)
     ) OR (
-      -- View definition changed (whitespace-collapsed, case-insensitive comparison)
+      -- View definition changed; case and blanks count only inside a string or a quoted name
       EXISTS (SELECT 1 FROM temp_materialized_views t
                WHERE t."Schema" = mv.schemaname AND t."Name" = mv.matviewname
-                 AND UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(t."Definition"), ';')), '\s+', ' ', 'g') COLLATE "C") != UPPER(REGEXP_REPLACE(TRIM(RTRIM(RTRIM(mv.definition), ';')), '\s+', ' ', 'g') COLLATE "C")
+                 AND "SchemaSmith"."FoldOutsideQuotes"(TRIM(RTRIM(RTRIM(t."Definition"), ';'))) != "SchemaSmith"."FoldOutsideQuotes"(TRIM(RTRIM(RTRIM(mv.definition), ';')))
                  -- #242: PostgreSQL rewrites a matview body when it stores it (schema-qualifying, re-aliasing),
                  -- so a hand-authored body never matches and the view was rebuilt on every deploy -- which
                  -- re-runs its query. Ask what was actually applied before calling it a change.
