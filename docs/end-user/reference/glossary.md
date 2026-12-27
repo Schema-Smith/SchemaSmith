@@ -50,7 +50,7 @@ Terms are in alphabetical order. A term in `code font` is a setting, switch or p
 
 **Deployment summary** -- The `SchemaQuench - Summary.json` and `SchemaQuench - Summary.md` pair that every quench writes, listing each target, its timings, its failures and the objects that changed. See the [Deployment Summary Report](deployment-summary-report.md).
 
-**Destructive change** -- A change that removes data, such as dropping a table or a column the package no longer declares. `Target:DestructiveChangePolicy` decides whether a deploy allows it, warns about it (the default) or refuses it. See [DestructiveChangePolicy](configuration.md#destructivechangepolicy).
+**Destructive change** -- A change that removes data, such as dropping a table or a column the package no longer declares, or a row-level security policy on PostgreSQL. `Target:DestructiveChangePolicy` decides whether a deploy allows it, warns about it (the default) or refuses it. See [DestructiveChangePolicy](configuration.md#destructivechangepolicy).
 
 **Downgrade** -- What happens when a package declares a feature the target's engine version cannot support. Under the default `Target:UnsupportedFeaturePolicy` of `warn`, the object is deployed without that feature, the deployment summary lists it and the run exits `1`; under `fail` the run stops. The docs also say "degrade". See [Version-adaptive code generation](engine-compatibility.md#version-adaptive-code-generation).
 

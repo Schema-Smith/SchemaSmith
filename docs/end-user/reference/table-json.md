@@ -1446,9 +1446,11 @@ flag. A policy left behind after it stops being declared is a live access-contro
 declared -- a stronger reason to converge than exists for a performance object.
 
 **A policy made by hand on a table the package declares is dropped too**, on the next deploy, whether or not anything
-else changed. If it was a `RESTRICTIVE` policy, roles then see the rows it hid. The log does not name it, so look first:
-`--WhatIf` prints the `DROP POLICY` statement, and `--Drift` exits `5`. To keep such a policy, declare it here. SQL Server
-differs: a security policy is a script there, and no deploy drops one for not being in the package.
+else changed. If it was a `RESTRICTIVE` policy, roles then see the rows it hid. The deploy names each such policy in a
+warning, and [`DestructiveChangePolicy`](configuration.md#destructivechangepolicy) `fail` refuses the deploy until
+`Target:AcceptDestructive` names it as `schema.table.policy`. `--WhatIf` lists it, and `--Drift` exits `5`. To keep such a
+policy, declare it here. SQL Server differs: a security policy is a script there, and no deploy drops one for not being
+in the package.
 
 **Every part of a policy converges.** A declared policy that is missing is created and one no longer declared
 is dropped. An edited `UsingExpression` or `WithCheckExpression` is applied in place with `ALTER POLICY`, so

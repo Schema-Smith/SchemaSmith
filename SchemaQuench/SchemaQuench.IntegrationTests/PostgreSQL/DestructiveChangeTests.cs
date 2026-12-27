@@ -64,6 +64,72 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    // Without the policy a role sees the rows it hid, and the log did not say it was gone. One the package declares is left alone.
+    private void MakeTwoPolicies(string declaredPolicies)
+    {
+        WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a", "b").Replace("\"Indexes\"", $"\"RowLevelSecurity\": true, \"Policies\": [ {declaredPolicies} ], \"Indexes\""));
+        WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+        Deploy(settings: Policy("allow"));
+        Exec($"CREATE POLICY dc_by_hand ON public.{Kept} AS RESTRICTIVE USING (b < 5)");
+    }
+
+    private const string DeclaredPolicy = """{ "Name": "dc_declared", "UsingExpression": "true" }""";
+    private string PoliciesOnKept() => Scalar($"SELECT string_agg(policyname, ',' ORDER BY policyname) FROM pg_policies WHERE schemaname = 'public' AND tablename = '{Kept}'") as string;
+
+    [Test]
+    public void APolicyMadeByHandOnADeclaredTable_UnderWarn_IsDroppedAndNamedInAWarning()
+    {
+        MakeTwoPolicies(DeclaredPolicy);
+
+        var preview = Deploy(whatIf: true, settings: Policy("warn"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log, Has.Some.Contains($"policy public.{Kept}.dc_by_hand dropped"), "the preview names it");
+            Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"));
+        });
+
+        var result = Deploy(settings: Policy("warn"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Log.Count(l => l != null && l.StartsWith("WARN") && l.Contains($"policy public.{Kept}.dc_by_hand dropped")), Is.EqualTo(1), string.Join("\n", result.Log));
+            Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectType} {r.ObjectName} {r.Mode} {r.EstimatedRows}"), Is.EqualTo(new[] { $"policy drop public.{Kept}.dc_by_hand warned " }));
+            Assert.That(PoliciesOnKept(), Is.EqualTo("dc_declared"));
+        });
+        Assert.That(Deploy(settings: Policy("fail")).Audit.Where(r => r.Action == "destructive"), Is.Empty, "a declared policy is no destructive change");
+    }
+
+    [Test]
+    public void APolicyMadeByHandOnADeclaredTable_UnderFail_StaysUntilItsDropIsAccepted()
+    {
+        MakeTwoPolicies(DeclaredPolicy);
+
+        var refused = Deploy(expectSuccess: false, settings: Policy("fail"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Failure?.Error, Does.Contain("Destructive change refused").And.Contain($"policy public.{Kept}.dc_by_hand dropped"), refused.Failure?.Error);
+            Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"), "the policy still hides its rows");
+        });
+
+        Deploy(settings: Policy("fail", $"public.{Kept}.dc_by_hand"));
+        Assert.That(PoliciesOnKept(), Is.EqualTo("dc_declared"));
+    }
+
+    // A rebuild makes the table anew with the declared policies only, so the policy was gone before the check looked.
+    [Test]
+    public void APolicyMadeByHand_OnATableThatIsRebuilt_IsRefusedUnderFailToo()
+    {
+        MakeTwoPolicies(DeclaredPolicy);
+        WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a", "b").Replace("\"b\", \"DataType\": \"integer\"", "\"b\", \"DataType\": \"bigint\"").Replace("\"Indexes\"", $"\"RowLevelSecurity\": true, \"Policies\": [ {DeclaredPolicy} ], \"RebuildPolicy\": {{ \"Mode\": \"ALWAYS\" }}, \"Indexes\""));
+
+        var refused = Deploy(expectSuccess: false, settings: Policy("fail"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused.Log, Has.Some.Contains("ebuild"), "setup: the table is elected for a rebuild; log: " + string.Join("\n", refused.Log));
+            Assert.That(refused.Failure?.Error, Does.Contain($"policy public.{Kept}.dc_by_hand dropped"), refused.Failure?.Error);
+            Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"));
+        });
+    }
+
     // The rows a column drop on a partitioned table takes are every leaf's, at any depth.
     [Test]
     public void AColumnDropOnASubPartitionedTable_CountsTheRowsInEveryLeaf()

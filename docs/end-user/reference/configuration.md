@@ -721,7 +721,7 @@ A package that stops declaring a table or a column has the deploy drop it -- and
 
 | Value | Effect |
 |---|---|
-| `allow` | The table or column is dropped, with an information line in the log. |
+| `allow` | The table, column or policy is dropped, with an information line in the log. |
 | `warn` (default) | The same, with a `WARN` line per change, and each one listed in the [deployment summary](deployment-summary-report.md#destructive) with its table's row count. The exit code is unchanged: a deliberate removal is not a failure. `--ExitNonZeroOnWarning` turns it into `1`. |
 | `fail` | The step is refused before anything in it is dropped, naming each change and its row count, and the database fails (exit code `2`) -- unless the change is named in `Target:AcceptDestructive`. |
 
@@ -741,6 +741,9 @@ exit code `2`, because a typo must not quietly disarm the setting.
 - A table dropped because the package no longer declares it. A table handed to a `CustomTableDrop` hook counts too,
   since the hook is your code; its line says `handed to the drop hook` and names the hook instead of `dropped`.
 - A column dropped for the same reason -- including a column a rebuild leaves out.
+- PostgreSQL: a row-level security policy dropped from a table the package declares because the package does not declare
+  the policy, whether it left the package or [was made by hand](table-json.md#row-level-security-policies-postgresql).
+  Without it, roles may see rows it hid. Accept it as `schema.table.policy`; it has no row count.
 - A column type change that rounds or cuts the values already there without an error: a smaller decimal scale or
   fractional-second precision, a timestamp or datetime into a date, a float or a decimal with a fraction into an
   integer, a double into a single-precision float, a 64-bit integer into a double, PostgreSQL `json` into `jsonb`

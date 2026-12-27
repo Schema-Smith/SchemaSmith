@@ -196,7 +196,7 @@ Pick the file by the summary's `schemaVersion`.
 | `timing` | Aggregate timing plus the bottleneck outliers. |
 | `failures` | One entry per failed scope — the same content as the failure roll-up log. |
 | `lockWaits` | Each statement that had to wait on another session's lock, or lost a deadlock, and was tried again — its own section below. Empty when nothing waited. |
-| `destructive` | Each table or column the run dropped, or refused to drop, because the package no longer declares it — its own section below. `null` when there were none. Schema version 1.3 added it. |
+| `destructive` | Each table or column the run dropped, or refused to drop, because the package no longer declares it, and each PostgreSQL policy it does not declare — its own section below. `null` when there were none. Schema version 1.3 added it. |
 | `settingOutcomes` | What the [server and database settings](schema-packages.md#server-and-database-settings) steps reported, counted per scope: `server` and `database`, each with `changed`, `pendingRestart`, `drift`, `fixFailed`, `unfixable` and `wouldChange` (`null` for a scope with nothing reported). `null` when the package declares no settings, or every setting matched. Schema version 1.3 added it. |
 
 | `drift` | A [drift check](schemaquench.md#drift-checks)'s verdict: whether any target has drifted, what counted, and each target's status and changes -- its own section below. `null` unless the run was `Drift` mode. Schema version 1.3 added it. |
@@ -334,11 +334,11 @@ did about it. `policy` is the run's policy; `changes[]` has one entry per change
 
 | Key | Meaning |
 | --- | --- |
-| `kind` | `tableDrop`, `columnDrop`, `typeChange` (a type change that rounds or cuts values), or `columnReplaced` (dropped and added again for a generated-status change). |
-| `objectName` | `schema.table` or `schema.table.column` (the database for the schema on MySQL and MariaDB). |
+| `kind` | `tableDrop`, `columnDrop`, `policyDrop` (a PostgreSQL row-level security policy), `typeChange` (a type change that rounds or cuts values), or `columnReplaced` (dropped and added again for a generated-status change). |
+| `objectName` | `schema.table`, `schema.table.column` or `schema.table.policy` (the database for the schema on MySQL and MariaDB). |
 | `detail` | For `typeChange` and `columnReplaced`, the change as `live -> declared` (`generated` or `computed` standing for an expression); `null` for a drop. |
 | `server` / `database` | The target. |
-| `estimatedRows` | The table's rows from the catalog; `null` when the catalog does not know. |
+| `estimatedRows` | The table's rows from the catalog; `null` when the catalog does not know, and for a policy. |
 | `rowSource` | `catalog`, or `unknown` when `estimatedRows` is `null`. |
 | `accepted` | `true` when `Target:AcceptDestructive` named it. |
 | `outcome` | `applied`, `refused` (under `fail`, the step stopped before it) or `notApplied` (named in `Target:AcceptDestructive`, but another change in the same step was refused, so the step made none of them). A `WhatIf` run says `wouldApply`, `wouldRefuse` or `wouldNotApply` for the same three. |

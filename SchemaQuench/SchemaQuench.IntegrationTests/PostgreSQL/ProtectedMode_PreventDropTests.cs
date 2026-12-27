@@ -541,6 +541,7 @@ public class ProtectedMode_PreventDropTests
                 product["DropIndexesRemovedFromProduct"] = false;
                 File.WriteAllText(productJson, product.ToString());
                 _environment.ClearReceivedCalls();
+                _progressLog.ClearReceivedCalls();
                 RunSchemaQuench();
 
                 _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
@@ -548,6 +549,9 @@ public class ProtectedMode_PreventDropTests
                 {
                     Assert.That(Count(cmd, goneView), Is.EqualTo(1), "DropViewsRemovedFromProduct false keeps a materialized view its template no longer declares.");
                     Assert.That(Count(cmd, removedIndex), Is.EqualTo(1), "DropIndexesRemovedFromProduct false keeps an index removed from a declared materialized view.");
+                    var logged = _progressLog.ReceivedCalls().Select(c => c.GetArguments()[0]?.ToString()).ToList();
+                    Assert.That(logged, Has.One.StartsWith("  DropIndexesRemovedFromProduct: False, from Product.json"), "the settings list cannot show it");
+                    Assert.That(logged, Has.One.StartsWith("  DropViewsRemovedFromProduct: False, from Product.json"));
                 });
 
                 File.WriteAllText(productJson, originalProduct);

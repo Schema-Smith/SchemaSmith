@@ -13,6 +13,10 @@ public class DestructiveLogTests
         Assert.That(DestructiveLog.Describe(new ChangeAuditRow("type change", "dbo.T.C", DestructiveLog.Action, "warned", Detail: "INT -> TINYINT", EstimatedRows: rows)),
             Is.EqualTo(expected));
 
+    [Test]
+    public void Describe_APolicyDrop_NamesThePolicyAndNoRows() =>
+        Assert.That(DestructiveLog.Describe(new ChangeAuditRow("policy drop", "public.t.p", DestructiveLog.Action, "warned")), Is.EqualTo("policy public.t.p dropped"));
+
     [TestCase(null, "table dbo.T dropped (about 3 rows)")]
     [TestCase("SchemaSmith.CustomTableDrop", "table dbo.T handed to the drop hook SchemaSmith.CustomTableDrop (about 3 rows)")]
     public void Describe_ATableDrop_NamesTheDropHookWhenOneTakesTheTable(string hook, string expected) =>

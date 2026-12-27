@@ -10,7 +10,7 @@ namespace Schema.Configuration;
 
 /// <summary>
 /// What a deploy does about a change that removes data -- a table or a column dropped because the package no longer declares
-/// it (H3). <c>allow</c> makes it and says so in the log, <c>warn</c> (the default) also warns and lists it in the summary,
+/// it, or a PostgreSQL row-level security policy it does not declare (H3). <c>allow</c> makes it and says so in the log, <c>warn</c> (the default) also warns and lists it in the summary,
 /// <c>fail</c> refuses the step before anything in it is dropped, unless the change is named in <see cref="Accepted"/>.
 /// Environment scope only: a package travels to every environment, and an acceptance in the package would carry itself into
 /// production.

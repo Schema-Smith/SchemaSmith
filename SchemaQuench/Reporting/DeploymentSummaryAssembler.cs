@@ -166,7 +166,7 @@ public static class DeploymentSummaryAssembler
     }
 
     /// <summary>
-    /// The changes that removed data (H3): each table or column dropped because the package no longer declares it, with
+    /// The changes that removed data (H3): each table, column or PostgreSQL policy dropped because the package does not declare it, with
     /// the table's rows from the catalog and what the policy did. Null when there were none, so a run that removed nothing
     /// keeps the shape it had.
     /// </summary>
@@ -178,7 +178,7 @@ public static class DeploymentSummaryAssembler
             .Select(r => new DestructiveChange(
                 Kind: r.ObjectType switch
                 {
-                    "table drop" => "tableDrop", "column drop" => "columnDrop", "column replaced" => "columnReplaced",
+                    "table drop" => "tableDrop", "column drop" => "columnDrop", "policy drop" => "policyDrop", "column replaced" => "columnReplaced",
                     "type change" => "typeChange", _ => r.ObjectType,
                 },
                 ObjectName: r.ObjectName,

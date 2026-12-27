@@ -126,6 +126,16 @@ BEGIN
                               WHERE mv.schemaname = tp."Schema"
                                 AND mv.matviewname = tp."TableName");
     END IF;
+    -- The policies on declared tables that the package does not declare, for DestructiveChangeGate. They are dropped later, by
+    -- MissingIndexesAndConstraintsQuench, or here with a table that is rebuilt: so they are read before any rebuild.
+    DROP TABLE IF EXISTS temp_undeclared_policies;
+    CREATE TEMP TABLE temp_undeclared_policies AS
+      SELECT pol.schemaname || '.' || pol.tablename AS "TableName", pol.schemaname || '.' || pol.tablename || '.' || pol.policyname AS "ObjectName"
+        FROM pg_policies pol
+        JOIN temp_tables tt ON tt."Schema" = pol.schemaname AND tt."Name" = pol.tablename
+        WHERE NOT EXISTS (SELECT 1 FROM temp_policies tp
+                           WHERE tp."TableSchema" = pol.schemaname AND tp."TableName" = pol.tablename AND tp."Name" = pol.policyname);
+
     -- The rows each table removed from the product holds, for DestructiveChangeGate, which runs after the drops below.
     DROP TABLE IF EXISTS temp_table_drop_rows;
     CREATE TEMP TABLE temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);

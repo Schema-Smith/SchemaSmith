@@ -2,13 +2,14 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
--- H3. What this step removes -- tables and columns dropped because the package no longer declares them -- with each table's
+-- H3. What the deploy removes -- tables, columns and row-level security policies dropped because the package does not declare
+-- them. A policy takes no data, but without a restrictive one a role sees the rows it hid. With each table's
 -- rows from the catalog (reltuples: never COUNT(*), which would scan exactly the big tables this is for), recorded in the
 -- change audit. Under 'fail' the step is refused, unless the change is named in p_Accept: ';schema.table;' accepts every
--- change to the table, ';schema.table.column;' one column, without quotes and in the case of the name, as SchemaQuench renders the list.
+-- change to the table, ';schema.table.column;' one column (or policy), without quotes and in the case of the name, as SchemaQuench renders the list.
 -- ModifiedTableQuench is one transaction, so the refusal rolls back the table drops that ran before it -- and the audit rows
 -- with them, which is why the refused changes travel in the exception's HINT as JSON (Npgsql redacts DETAIL unless the connection asks for it) for SchemaQuench to report.
--- Reads the caller's temp_product_ownership, temp_tables, temp_existing_columns and temp_columns, and temp_table_drop_rows:
+-- Reads the caller's temp_product_ownership, temp_tables, temp_existing_columns, temp_columns and temp_undeclared_policies, and temp_table_drop_rows:
 -- the table drops run before this step, so ModifiedTableQuench records each one's rows there while the table still exists.
 
 -- reltuples is -1 on 14+ for a table never analyzed, and 0 with pages on 12-13: unknown, not zero. A partitioned table
@@ -84,6 +85,9 @@ BEGIN
          OR (COALESCE(ec."GenerationExpression", '') = '' AND COALESCE(c."GenerationExpression", '') = ''
              AND "SchemaSmith"."ColumnChangeLoss"(ec."DataType", c."DataType") = 'loses');
 
+  INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName")
+    SELECT 'policy drop', p."TableName", p."ObjectName" FROM temp_undeclared_policies p;
+
   IF NOT EXISTS (SELECT 1 FROM temp_destructive) THEN
     RETURN;
   END IF;
@@ -93,7 +97,8 @@ BEGIN
      SET "EstimatedRows" = CASE WHEN d."Kind" = 'table drop'
                                      AND EXISTS (SELECT 1 FROM temp_table_drop_rows r WHERE r."TableName" = d."TableName")
                                 THEN (SELECT r."EstimatedRows" FROM temp_table_drop_rows r WHERE r."TableName" = d."TableName" LIMIT 1)
-                                ELSE "SchemaSmith"."EstimatedTableRows"(split_part(d."TableName", '.', 1), split_part(d."TableName", '.', 2)) END;
+                                ELSE "SchemaSmith"."EstimatedTableRows"(split_part(d."TableName", '.', 1), split_part(d."TableName", '.', 2)) END
+   WHERE d."Kind" <> 'policy drop';
 
   UPDATE temp_destructive
      SET "Accepted" = POSITION(';' || "ObjectName" || ';' IN v_accept) > 0 OR POSITION(';' || "TableName" || ';' IN v_accept) > 0;
@@ -105,6 +110,7 @@ BEGIN
 
   IF EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused') THEN
     SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
+                                  WHEN 'policy drop' THEN 'policy ' || "ObjectName" || ' dropped'
                                   ELSE "Kind" || ' ' || "ObjectName" || ' ' || COALESCE("Detail", '') END
                       -- Grouped by thousands (1,200), as the summary writes it.
                       || COALESCE(' (about ' || to_char("EstimatedRows", 'FM999,999,999,999,999,990')

@@ -33,6 +33,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL: a row-level security policy the package does not declare counts as a destructive change when it is dropped",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a name in a database setting is compared as the server reads it",
       "packageFormat": false
     },

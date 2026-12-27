@@ -1,7 +1,9 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.IO;
 using Newtonsoft.Json.Linq;
+using NJsonSchema;
 using NUnit.Framework;
 using SchemaQuench.Reporting;
 
@@ -42,6 +44,24 @@ public class DestructivePolicyTests
         var none = new ChangeAuditCapture();
         none.Record("column", "sales.Orders.Region", "dropped");
         Assert.That(JObject.Parse(DeploymentSummaryJson.Serialize(Assemble(none)))["destructive"]?.Type, Is.EqualTo(JTokenType.Null));
+    }
+
+    // A released schema file never changes, so a new kind must be one the published file already takes.
+    [Test]
+    public void APolicyDrop_IsListedWithNoRowCount_AndThePublishedSchemaTakesIt()
+    {
+        var audit = new ChangeAuditCapture();
+        audit.Record("policy drop", "public.orders.by_hand", "destructive", "warned", new ChangeTarget("db01", "Shop"));
+        var json = DeploymentSummaryJson.Serialize(Assemble(audit));
+        var published = Path.Join(DeploymentSummarySchemaTests.RepoRoot(), "docs", "end-user", "reference", "schemas", DeploymentSummarySchema.FileName);
+
+        var change = JObject.Parse(json).SelectToken("destructive.changes[0]")!;
+        Assert.Multiple(() =>
+        {
+            Assert.That((string)change["kind"], Is.EqualTo("policyDrop"));
+            Assert.That(change["estimatedRows"]?.Type, Is.EqualTo(JTokenType.Null));
+            Assert.That(JsonSchema.FromJsonAsync(File.ReadAllText(published)).GetAwaiter().GetResult().Validate(json), Is.Empty);
+        });
     }
 
     private static DeploymentSummary Assemble(ChangeAuditCapture audit)
