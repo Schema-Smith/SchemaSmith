@@ -298,6 +298,8 @@ public partial class DatabaseQuench
     // Ordinary columns the package makes computed that still hold their values: the server refused the expression, which may
     // call a function a later script creates, so the indexes step replaces them.
     private List<(string Table, string Column, string Expression)> _columnsStillToReplace = [];
+    // The object scripts that ran before this run added its missing tables and columns.
+    private HashSet<SqlScript> _ranBeforeColumnsWereAdded = [];
     private readonly HashSet<SqlScript> _heldForAColumn = [];
     private bool _stampWriteFailureLogged;
     private string _unsupportedFeaturePolicy; // Target:UnsupportedFeaturePolicy (warn | fail, default warn); general all-engine policy, not just the MySQL data-delivery gate
@@ -1778,6 +1780,7 @@ public partial class DatabaseQuench
             return;
 
         SafeProgressLog("  Quenching missing tables and columns");
+        _ranBeforeColumnsWereAdded = _iteration.ObjectScripts.Where(s => s.HasBeenQuenched).ToHashSet();
         using var timestampDefaults = PinExplicitTimestampDefaults(tableCommand);
 
         switch (_product.Platform.GetBasePlatform())
@@ -3952,7 +3955,7 @@ ORDER BY po.ObjectName"
             .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
             .Concat(_columnsStillToReplace.Select(c => c.Table)).ToList();
         if (changed.Count == 0) return;
-        // Tables and columns only added were there before the first object pass ran.
+        // A table or column only added was there already for the views that ran after that step.
         var changedSinceViewsRan = rows.Where(r => r.ObjectType is "table" or "column" && r.Action is "modified" or "dropped" or "rebuilt")
             .Select(r => TableNameOf(r.ObjectType, r.ObjectName)).Where(n => n != null)
             .Concat(_columnsStillToReplace.Select(c => c.Table)).ToHashSet(_tablesChangedThisRun.Comparer);
@@ -3969,7 +3972,8 @@ ORDER BY po.ObjectName"
             List<(SqlScript Script, ModuleScriptIdentity Identity)> found;
             do
             {
-                found = ranViews.Where(v => changedSinceViewsRan.Any(name => Mentions(string.Join("\n", v.Script.Batches), name))).ToList();
+                found = ranViews.Where(v => changedSinceViewsRan.Concat(_ranBeforeColumnsWereAdded.Contains(v.Script) ? changed : [])
+                    .Any(name => Mentions(string.Join("\n", v.Script.Batches), name))).ToList();
                 foreach (var view in found)
                 {
                     ranViews.Remove(view);

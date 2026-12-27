@@ -188,6 +188,29 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
         Assert.That(Deploy().Outcomes["Views"], Is.EqualTo(ScriptOutcome.Unchanged), "stamped as it is now");
     }
 
+    // The first object pass runs before the tables, so an edited view was created there without a column the same deploy
+    // adds, and was stamped: no later deploy gave it the column.
+    [Test]
+    public void AnEditedSelectStarView_PicksUpAColumnTheSameDeployAdds_AndIsReportedOnce()
+    {
+        var starView = Scripts["Views"].Replace("SELECT x FROM", "SELECT * FROM").Replace("select `x` from", "select * from");
+        var scripts = new Dictionary<string, string>(Scripts) { ["Views"] = starView };
+        WritePackage(scripts);
+        Deploy();
+        Assert.That(ViewColumns("v_unchanged"), Is.EqualTo(2), "setup");
+
+        scripts["Views"] = "-- edited\n" + starView;
+        WritePackage(scripts, tableJson: WidenedTableJson());
+        var second = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ViewColumns("v_unchanged"), Is.EqualTo(3), "the view shows the column its table gained: " + second.Describe());
+            Assert.That(second.Audit.Count(r => r.Action == "ran" && FolderOf(r.ObjectName) == "Views"), Is.EqualTo(1), "one row for a view that ran twice");
+        });
+        Assert.That(Deploy().Outcomes["Views"], Is.EqualTo(ScriptOutcome.Unchanged), "stamped as it is now");
+    }
+
     // A plain CREATE VIEW that ran before its table changed cannot run again over the view it made: the run says so.
     [Test]
     public void AnEditedPlainCreateView_OverATableTheSameDeployChanges_IsWarnedAbout()

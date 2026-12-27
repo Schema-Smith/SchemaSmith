@@ -201,6 +201,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **SchemaTongs and DataTongs read `Product.json` and `Template.json` keys in any letter case — #971.** With `templateOrder` in the file, SchemaTongs added a second key, `TemplateOrder`. With `schemaIdentificationScript`, DataTongs took a schema template for an ordinary one and extracted the default schema's rows, with a warning.
 - **SQL Server: an extracted Agent job is left alone when only the case of its category, operator or schedule differs on the server — #972.** The job was written again on every deploy. The comparison is in the extracted script, so extract the job again to get it.
 - **SQL Server: a memory-optimized table with an index on a column such as `[Ship Description]` can be deployed again — #973.** The letters `desc` in the name were read as the sort direction, so every deploy after the first was refused with exit code `2`.
+- **SQL Server: a `SELECT *` view edited in the deploy that adds a column to its table shows that column — #980.** The view ran before the column was added and was then skipped as unchanged, so no later deploy gave it the column, exit code `0`. The other engines did the same where `Template.json` puts the views' folder in the `Objects` slot. The next deploy does not correct a view that already lacks a column: deploy once with `--Target:SkipUnchangedObjects=false`.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
