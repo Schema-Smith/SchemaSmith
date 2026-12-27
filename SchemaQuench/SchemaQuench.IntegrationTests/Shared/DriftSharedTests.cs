@@ -1017,6 +1017,27 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
         }
     }
 
+    [Test]
+    public void Tier2_AHelperDatabaseInAnotherCase_IsTheTargetOnlyWhereTheServerFoldsNames()
+    {
+        if (KindlesInATransaction) Assert.Ignore("Tier 2 is for MySQL and MariaDB.");
+        var helper = MainDb.ToUpperInvariant() == MainDb ? MainDb.ToLowerInvariant() : MainDb.ToUpperInvariant();
+        if (Count("SELECT @@lower_case_table_names") > 0)
+        {
+            Assert.That(RunDrift(settings: Helper(helper)).Log, Has.Some.Contains("is the target itself"));
+            return;
+        }
+        Exec($"CREATE DATABASE `{helper}`");
+        try
+        {
+            AssertClean(RunDrift(settings: Helper(helper)));
+        }
+        finally
+        {
+            Exec($"DROP DATABASE IF EXISTS `{helper}`");
+        }
+    }
+
     // The kindle goes to the helper database, and the target's stamps, run migrations and ownership come with it: a
     // stamped view, a migration already run and an owned table all read as they are on the target.
     [Test]

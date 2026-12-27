@@ -243,6 +243,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **SchemaTongs, SQL Server: a procedure or view with a `]` in its name is written under its own name — #1004.** The script for a procedure `a]b` created `a]b]b`, and the log said it had been renamed with `sp_rename`. A name with a dot, such as `[b.c]`, got the same wrong warning.
 - **Schema templates: a table with a dot in its name loads — #1005.** SchemaTongs wrote `Order.Lines.json` for a table `Order.Lines`, and SchemaQuench and `--Validate` refused the file as schema-qualified, exit code `2`.
 - **PostgreSQL: a tenant schema such as `"Public"` is no longer refused as a reserved name — #1006.** PostgreSQL keeps `"Public"` and `public` apart, so only the reserved names as written are refused.
+- **MySQL and MariaDB: `--Drift` accepts a helper database whose name differs from the target's only in case — #1007.** This holds where `lower_case_table_names` is `0`. With `1` or `2` both are one database, and the check still refuses it.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

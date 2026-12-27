@@ -819,7 +819,8 @@ public partial class DatabaseQuench
                 // Opened inside the try, so the finally closes whatever opened before one that failed.
                 if (_driftHelperDatabase != null)
                 {
-                    if (string.Equals(_driftHelperDatabase, _databaseName, StringComparison.OrdinalIgnoreCase))
+                    if (string.Equals(_driftHelperDatabase, _databaseName, StringComparison.OrdinalIgnoreCase)
+                        && (_driftHelperDatabase == _databaseName || MySqlGrants.LowerCaseTableNames(mainCommand) > 0))
                         throw new RunFailedException($"Target:DriftHelperDatabase is the target itself ({_databaseName}); name a separate database, so the target is left untouched.");
                     try
                     {
