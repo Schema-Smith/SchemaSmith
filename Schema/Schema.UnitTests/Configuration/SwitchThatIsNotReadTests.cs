@@ -57,7 +57,7 @@ public class SwitchThatIsNotReadTests
 
     [TestCase(SettingsTool.SchemaQuench, "--Target:DestructiveChangePolicy=fail --Target__Server:db --WhatIf --Tables:dbo.a,dbo.b --SchemaPackagePath:C:\\pkg --Target:ConnectionProperties:Encrypt=true --ScriptTokens:Region=a:b --Target:Databases:0=x --Target:TemplateTargets:Secrets:Databases:0=x --LogHygiene:ScrubTokens:0=a --DeploymentHistory:true --LogPath:C:\\logs --verbose:true --report:./r")]
     [TestCase(SettingsTool.SchemaTongs, "--Source__Server:db --ShouldCast:Tables=false --WriteSchemasOnly --FolderMapping:Tables=T --ConnectionString:Server=db;Password=x")]
-    [TestCase(SettingsTool.DataTongs, "--TemplatePath:C:\\t --DeliveryEncoding:Xml --ConfigureDataDelivery --ContentPath:c --Tables:0:Name=dbo.a --Tables:0:SelectColumns=id,n")]
+    [TestCase(SettingsTool.DataTongs, "--TemplatePath:C:\\t --DeliveryEncoding:Xml --ConfigureDataDelivery --ContentPath:c --Tables:0:Name=dbo.a --Tables:0:SelectColumns=id,n --Tables:0:KeyColumns=id --Tables:0:Filter:x --Tables:0:MergeType=Insert --Tables:12:VariantName=v")]
     [TestCase(SettingsTool.SchemaShears, "--Source:C:\\full --Manifest:m --AlwaysInclude:a --Output:o --Zip:true --AllowDrops:true --OutputPath=o")]
     public void ASwitchTheToolReads_IsNeitherRefusedNorWarnedAbout(SettingsTool tool, string typed)
     {
@@ -73,6 +73,8 @@ public class SwitchThatIsNotReadTests
     [TestCase(SettingsTool.SchemaTongs, "--Tables=x", "Tables")]
     [TestCase(SettingsTool.DataTongs, "--Output=x", "Output")]
     [TestCase(SettingsTool.DataTongs, "--Tables:Name=dbo.a", "Tables:Name")]
+    [TestCase(SettingsTool.DataTongs, "--Tables:0:Fliter=x", "Tables:0:Fliter")]
+    [TestCase(SettingsTool.DataTongs, "--Tables:0=dbo.a", "Tables:0")]
     [TestCase(SettingsTool.SchemaShears, "--SchemaPackagePath=x", "SchemaPackagePath")]
     public void ASwitchNothingReads_IsWarnedAboutLikeAMistypedSetting(SettingsTool tool, string typed, string key)
     {
@@ -115,6 +117,18 @@ public class SwitchThatIsNotReadTests
             Assert.That(command.Select(l => l.Trim()), Does.Contain(line));
             Assert.That(string.Join("\n", command.Concat(settings)), Does.Not.Contain("S3cret"));
         });
+    }
+
+    [Test]
+    public void EveryMemberOfATableDataTongsReads_IsKnown()
+    {
+        var root = TestContext.CurrentContext.TestDirectory;
+        while (root != null && !File.Exists(Path.Join(root, "SchemaSmith.sln"))) root = Path.GetDirectoryName(root);
+        var members = Regex.Matches(File.ReadAllText(Path.Join(root, "DataTongs", "DataTongs.cs")), @" = t\[""(\w+)""\]").Select(m => m.Groups[1].Value).ToList();
+        Typed(string.Join(" ", members.Select(m => $"--Tables:0:{m}=x")));
+
+        Assert.That(members, Has.Count.GreaterThanOrEqualTo(6));
+        Assert.That(Warnings(SettingsTool.DataTongs), Is.Empty);
     }
 
     // Every switch a tool's code asks for by name is one the warning knows, or a working switch would be called unread.
