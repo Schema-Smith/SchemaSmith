@@ -376,7 +376,8 @@ BEGIN
           FROM INFORMATION_SCHEMA.TABLES ist
          WHERE ist.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR ist.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(ist.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(ist.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
            AND SchemaSmith_IdentifierKey(ist.TABLE_NAME) = v_ShadowKey /*M! AND (@@lower_case_table_names = 2 OR ist.TABLE_NAME = CONVERT(v_ShadowKey USING utf8mb3)) */
-           AND CAST(ist.TABLE_COMMENT AS BINARY) = CAST(v_WorkingCopyComment AS BINARY);
+           -- It names the table as the package spelled it then. Folded here: SchemaSmith_IdentifierKey takes 260 characters.
+           AND CAST(IF(@@lower_case_table_names = 0, ist.TABLE_COMMENT, LOWER(ist.TABLE_COMMENT)) AS BINARY) = CAST(SchemaSmith_IdentifierKey(v_WorkingCopyComment) AS BINARY);
     END IF;
 
     SET v_InUseReason = CASE

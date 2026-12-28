@@ -819,6 +819,36 @@ INSERT INTO `{table}_SchemaSmithRebuild` (`Id`) VALUES (99);");
         }
     }
 
+    // The comment holds the table's name as the package spelled it then. Where the server folds names, a package that has
+    // since respelled the table still names the same one; where it does not, the comment is another table's.
+    [Test]
+    public void Rebuild_ShadowMarkedInAnotherCase_IsThisTables_OnlyWhereTheServerFoldsNames()
+    {
+        var table = $"RbStrandCase_{Uid()}";
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+
+        try
+        {
+            var foldsNames = Int(cmd, "SELECT @@lower_case_table_names") > 0;
+            LiveTableAndStrandedShadow(cmd, table, WorkingCopyComment(table.ToUpperInvariant()));
+            ClearStatusLog(cmd);
+
+            if (foldsNames) Rebuild(cmd, TwoColumnJson(table), table);
+            else Assert.Throws<MySqlException>(() => Rebuild(cmd, TwoColumnJson(table), table));
+
+            var log = StatusLog(cmd);
+            Assert.That(log, Does.Contain(foldsNames ? "left by an interrupted rebuild" : "does not carry the comment a rebuild gives its working copy of this table"), log);
+            Assert.That(TableCount(cmd, $"{table}_SchemaSmithRebuild"), Is.EqualTo(foldsNames ? 0 : 1), log);
+        }
+        finally
+        {
+            Exec(cmd, $"DROP TABLE IF EXISTS `{table}`, `{table}_SchemaSmithRebuild`, `{table}_SchemaSmithOld`");
+            ClearStatusLog(cmd);
+            conn.Close();
+        }
+    }
+
     [Test]
     public void Rebuild_WhatIf_WithAShadowStrandedBeforeTheSwap_DropsNothing_AndSaysItWould()
     {
