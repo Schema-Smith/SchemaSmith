@@ -17,6 +17,7 @@ public abstract class RunOnceRecordOwnerSharedTests : ObjectScriptDeployFixture
 {
     private const string Product = "RunOnceOwner";
     private const string Respelled = "runonceowner";
+    private const string EndsInABackslash = "RunOnceOwner\\";
     private const string Script = "Migs/one.sql";
 
     private string _productName = Product;
@@ -45,7 +46,8 @@ public abstract class RunOnceRecordOwnerSharedTests : ObjectScriptDeployFixture
     public void Cleanup()
     {
         Exec($"DROP TABLE IF EXISTS {RanTable}");
-        try { Exec($"DELETE FROM {RunOnceTable} WHERE {ProductColumn} IN ('{Product}', '{Respelled}')"); }
+        var backslash = Platform.GetBasePlatform() == Platform.MySQL ? EndsInABackslash.Replace("\\", "\\\\") : EndsInABackslash;
+        try { Exec($"DELETE FROM {RunOnceTable} WHERE {ProductColumn} IN ('{Product}', '{Respelled}', '{backslash}')"); }
         catch (System.Data.Common.DbException) { /* the database was never kindled */ }
     }
 
@@ -65,7 +67,7 @@ public abstract class RunOnceRecordOwnerSharedTests : ObjectScriptDeployFixture
             File.WriteAllText(script, $"INSERT INTO {RanTable} (what) VALUES ('{templates[i].Says}');");
         }
         File.WriteAllText(Path.Join(PackageDir, "Product.json"), $$"""
-            { "Name": "{{product}}", "Platform": "{{Platform}}", "TemplateOrder": [ {{string.Join(", ", templates.Select((_, i) => $"\"T{i}\""))}} ] }
+            { "Name": "{{product.Replace("\\", "\\\\")}}", "Platform": "{{Platform}}", "TemplateOrder": [ {{string.Join(", ", templates.Select((_, i) => $"\"T{i}\""))}} ] }
             """);
     }
 
@@ -106,6 +108,16 @@ public abstract class RunOnceRecordOwnerSharedTests : ObjectScriptDeployFixture
         Run();
         Run();
         Assert.That(Ran(), Is.EqualTo(new[] { "one", "two" }));
+    }
+
+    // On MySQL and MariaDB the backslash took the quote after it into the name, so the record was not found.
+    [Test]
+    public void AProductWhoseNameEndsInABackslash_RunsItsScriptOnce()
+    {
+        WriteTemplates(EndsInABackslash, ("Main", "one", Script));
+        Run();
+        Run();
+        Assert.That(Ran(), Is.EqualTo(new[] { "one" }));
     }
 
     // An earlier release left the second template's script out: the first deploy after the upgrade runs it, and says so.

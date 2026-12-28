@@ -263,6 +263,31 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    // #924, for an XML schema collection.
+    [Test]
+    public void AColumnWhoseXmlCollectionIsNamedWithTheWordIdentity_KeepsItsValuesWhenItChanges()
+    {
+        const string collection = "dc_IdentityDocs";
+        void DropThem() => Exec($"DROP TABLE IF EXISTS dbo.{Typed}; IF EXISTS (SELECT 1 FROM sys.xml_schema_collections WHERE [name] = '{collection}') DROP XML SCHEMA COLLECTION dbo.{collection}");
+        DropThem();
+        Exec($"CREATE XML SCHEMA COLLECTION dbo.{collection} AS N'<xs:schema xmlns:xs=\"http://www.w3.org/2001/XMLSchema\"><xs:element name=\"a\" type=\"xs:string\"/></xs:schema>'");
+        try
+        {
+            DeployTyped($"XML([dbo].[{collection}])", "N'<a>kept</a>'");
+            WriteFile("Tables", $"dbo.{Typed}.json", TypedJson($"XML([dbo].[{collection}])").Replace("\"Nullable\": true", "\"Nullable\": false"));
+            Deploy();
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar($"SELECT CONVERT(NVARCHAR(50), v) FROM dbo.{Typed}"), Is.EqualTo("<a>kept</a>"));
+                Assert.That(Count($"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{Typed}') AND [name] = 'v' AND is_nullable = 0"), Is.EqualTo(1), "the change was made");
+            });
+        }
+        finally
+        {
+            DropThem();
+        }
+    }
+
     [TestCase("INT IDENTITY(1, 1)", "INT", "100")]
     [TestCase("int identity", "int", "100")]
     [TestCase("DECIMAL(9,0)IDENTITY(1,1) NOT FOR REPLICATION", "DECIMAL(9,0)", "101")]

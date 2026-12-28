@@ -119,6 +119,29 @@ public class ComputedColumnPutBackTests : ObjectScriptDeployFixture
         Assert.That(V(), Is.EqualTo("21"), "the resumed deploy does not take the column that was put back for the declared one");
     }
 
+    // Tables and scripts have a session each. The script ends the tables' one, as a lost connection would, so nothing can put
+    // the column back; the next deploy adds it.
+    [Test]
+    public void ASessionLostBeforeTheAdd_IsMendedByTheNextDeploy()
+    {
+        DeployedWithARow();
+
+        Declare("[id]*(3)");
+        WriteFile("Between", Step, $"""
+            DECLARE @kill NVARCHAR(MAX) = N'';
+            SELECT @kill += CONCAT(N'KILL ', session_id, N'; ') FROM sys.dm_exec_sessions
+             WHERE is_user_process = 1 AND database_id = DB_ID() AND session_id NOT IN (@@SPID, {Scalar("SELECT @@SPID")});
+            EXEC (@kill);
+            """);
+        var lost = Deploy(expectSuccess: false);
+        Assert.That(lost.Failure, Is.Not.Null, "setup: the session is lost: " + string.Join("\n", lost.Log));
+        Assert.That(V(), Is.EqualTo("no column v"), "setup: the column went with the session: " + string.Join("\n", lost.Log));
+
+        WriteFile("Between", Step, "SELECT 1;");
+        Deploy();
+        Assert.That(V(), Is.EqualTo("21"));
+    }
+
     // Why the expression is not tried before the drop: the function it calls arrives in between.
     [Test]
     public void AnExpressionCallingAFunctionThePackageCreatesInBetween_Deploys()
