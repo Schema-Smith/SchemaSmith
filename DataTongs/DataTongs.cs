@@ -546,10 +546,11 @@ public class DataTongs
         var (tableData, selectColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns);
         var noRows = string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>";
         var rowCount = noRows ? 0 : run.ExtractAsXml ? CountXmlRows(tableData) : CountRows(tableData, displayName);
-        // SQL Server names a result column as the query spells it, so a configured SelectColumns can give the file another
-        // spelling than the column's, which a merge script reads exactly. Its Xml extraction does not use SelectColumns.
-        if (_platform.GetBasePlatform() == Platform.SqlServer && !run.ExtractAsXml && !string.IsNullOrWhiteSpace(table.SelectColumns))
-            tableData = ContentKeys.Align(tableData, false, ContentKeys.ColumnNames(_platform, cmd, querySchema, tableName), displayName);
+        // SQL Server names a result column as the query spells it, and PostgreSQL folds an unquoted alias, so a configured
+        // SelectColumns can give the file another spelling than the column's, which a merge script reads exactly.
+        // MySQL's file is written from the catalog's names.
+        if (!noRows && _platform.GetBasePlatform() != Platform.MySQL && !string.IsNullOrWhiteSpace(table.SelectColumns))
+            tableData = ContentKeys.Align(tableData, run.ExtractAsXml, ContentKeys.ColumnNames(_platform, cmd, querySchema, tableName), displayName);
 
         // SQL Server's FOR JSON and FOR XML leave out a column that is NULL in every row, and delivery takes its
         // columns from the data, so the extracted column list is recorded beside it. Only for the list DataTongs

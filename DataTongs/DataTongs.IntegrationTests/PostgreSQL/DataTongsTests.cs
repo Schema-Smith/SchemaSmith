@@ -103,6 +103,63 @@ INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b')
         }
     }
 
+    // PostgreSQL folds an unquoted alias to lower case, so the file named the column "name"; the script then stored NULL in "Name".
+    [TestCase("Json", "\"Name\":\"A\"", "\"name\"")]
+    [TestCase("Xml", "<c n=\"Name\">A</c>", "n=\"name\"")]
+    [NonParallelizable]
+    public void ASelectColumnsAliasInAnotherCase_IsWrittenAsItsColumnIsSpelled(string encoding, string written, string misspelled)
+    {
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+        conn.Open();
+        conn.ChangeDatabase(_integrationDb);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = "DROP TABLE IF EXISTS public.\"AliasCase\"; CREATE TABLE public.\"AliasCase\" (\"Id\" INT NOT NULL PRIMARY KEY, \"Name\" VARCHAR(50) NULL); " +
+                          "INSERT INTO public.\"AliasCase\" VALUES (1, 'a')";
+        cmd.ExecuteNonQuery();
+        var content = "";
+        var file = Substitute.For<IFile>();
+        file.When(f => f.WriteAllText(Arg.Is<string>(p => p.EndsWith(".tabledata")), Arg.Any<string>())).Do(ci => content = ci.ArgAt<string>(1));
+        try
+        {
+            lock (FactoryContainer.SharedLockObject)
+            {
+                LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+                LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+                FactoryContainer.Register(Substitute.For<IEnvironment>());
+                FactoryContainer.Register(file);
+                FactoryContainer.Register(Substitute.For<IDirectory>());
+                try
+                {
+                    var config = ConfigHelper.GetAppSettingsAndUserSecrets("test", null);
+                    config["Source:Server"] = config["PostgreSQL:Server"] ?? "127.0.0.1";
+                    config["Source:Port"] = config["PostgreSQL:Port"];
+                    config["Source:User"] = config["PostgreSQL:User"];
+                    config["Source:Password"] = config["PostgreSQL:Password"];
+                    config["Source:database"] = _integrationDb;
+                    foreach (var prop in ConnectionString.ReadProperties(config, "PostgreSQL:ConnectionProperties"))
+                        config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
+                    config["Tables:0:Name"] = "public.AliasCase";
+                    config["Tables:0:SelectColumns"] = "\"Id\", upper(\"Name\") AS Name";
+                    config["ShouldCast:DeliveryEncoding"] = encoding;
+
+                    new DataTongs(Platform.PostgreSQL).CastData();
+                }
+                finally
+                {
+                    FactoryContainer.Clear();
+                    LogFactory.Clear();
+                }
+            }
+        }
+        finally
+        {
+            cmd.CommandText = "DROP TABLE IF EXISTS public.\"AliasCase\"";
+            cmd.ExecuteNonQuery();
+        }
+
+        Assert.That(content, Does.Contain(written).And.Not.Contain(misspelled));
+    }
+
     [TestCase("Json")]
     [TestCase("Xml")]
     public void AColumnNamedAsASpatialColumnsSrid_StopsTheTable_NamingBoth(string encoding)
