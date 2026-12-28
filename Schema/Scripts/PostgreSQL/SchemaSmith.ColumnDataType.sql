@@ -48,6 +48,20 @@ AS $$
          END
 $$;
 
+-- Two DataTypes are one type when this is equal for both: case, spacing in the arguments and DECIMAL for NUMERIC make no
+-- difference, but a quoted name is compared as written, since "Status" and "STATUS" are two types.
+CREATE OR REPLACE FUNCTION "SchemaSmith"."DataTypeKey"(p_DataType TEXT)
+  RETURNS TEXT
+  LANGUAGE sql IMMUTABLE
+AS $$
+  SELECT REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(
+           CASE WHEN p_DataType LIKE '%"%'
+                THEN (SELECT STRING_AGG(CASE WHEN LEFT(p.part[1], 1) = '"' THEN p.part[1] ELSE UPPER(p.part[1] COLLATE "C") END, '' ORDER BY p.n)
+                        FROM REGEXP_MATCHES(p_DataType, '"(?:[^"]|"")*"|[^"]+', 'g') WITH ORDINALITY AS p(part, n))
+                ELSE UPPER(p_DataType COLLATE "C") END,
+           ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+$$;
+
 -- A column's Collation as SchemaSmith writes it. One outside pg_catalog is schema-qualified and written already
 -- delimited ("x"."c"), because a bare name may itself contain a dot (en_US.utf8) and so cannot be split on one.
 CREATE OR REPLACE FUNCTION "SchemaSmith"."ColumnCollation"(p_CollationSchema TEXT, p_CollationName TEXT)

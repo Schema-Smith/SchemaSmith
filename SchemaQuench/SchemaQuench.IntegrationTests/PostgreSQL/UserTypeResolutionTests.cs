@@ -105,6 +105,30 @@ public class UserTypeResolutionTests : BaseTableQuenchTests
         Assert.That(ModifiedColumns(env.Cmd), Is.Zero, "an unchanged user-typed column was re-altered");
     }
 
+    // A quoted name keeps its case, so "Status" and "STATUS" are two types; the comparison read them as one.
+    [Test]
+    public void AColumnMovedToATypeApartOnlyInCase_IsAltered_AndThenLeftAlone()
+    {
+        using var env = NewSchemaWithTypes();
+        env.Cmd.CommandText = $@"CREATE DOMAIN ""{env.Schema}"".""Status"" AS varchar(20); CREATE DOMAIN ""{env.Schema}"".""STATUS"" AS varchar(40)";
+        env.Cmd.ExecuteNonQuery();
+        RunTableQuenchProc(env.Cmd, TableJson(env.Schema, "tier", "\\\"Status\\\""));
+        var before = ColumnType(env.Cmd, env.Schema, "email");
+
+        var moved = TableJson(env.Schema, "tier", "\\\"STATUS\\\"");
+        RunTableQuenchProc(env.Cmd, moved);
+        var after = ColumnType(env.Cmd, env.Schema, "email");
+        ClearAudit(env.Cmd);
+        RunTableQuenchProc(env.Cmd, moved);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo($"{env.Schema}.Status"), "setup");
+            Assert.That(after, Is.EqualTo($"{env.Schema}.STATUS"));
+            Assert.That(ModifiedColumns(env.Cmd), Is.Zero, "an unchanged user-typed column was re-altered");
+        });
+    }
+
     // The table's own schema wins over public, as it would for a reader who put the tenant schema first.
     [Test]
     public void ABareNameInBothTheTablesSchemaAndPublic_ResolvesToTheTablesSchema()

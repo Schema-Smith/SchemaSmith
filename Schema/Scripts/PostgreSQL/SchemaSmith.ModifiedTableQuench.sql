@@ -546,7 +546,7 @@ BEGIN
                                                      AND ec."TableName" = c."TableName"
                                                      AND ec."ColumnName" = c."Name"
                         WHERE c."TableSchema" = t."Schema" AND c."TableName" = t."Name"
-                          AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                          AND ("SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
                             OR c."Nullable" != ec."Nullable"
                             OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                             OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -850,7 +850,7 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'f' AND att.attnum = ANY (con.conkey)
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
 
     -- Such a key is added again by ForeignKeyQuench in a later transaction, so rows the declared key refuses would leave
     -- the table with neither. They are counted first, both sides cast to the column's declared type, and refuse the run
@@ -1051,7 +1051,7 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'c' AND att.attnum = ANY (con.conkey)
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
 
     RAISE NOTICE 'Drop Modified or Removed Check Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Check Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."CheckName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -1248,7 +1248,7 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'x' AND att.attnum = ANY (con.conkey)
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC');
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
     DROP TABLE IF EXISTS temp_changed_excludes;
     CREATE TEMPORARY TABLE temp_changed_excludes AS
       SELECT ec."TableSchema", ec."TableName", ec."ExcludeName"
@@ -1557,7 +1557,7 @@ BEGIN
                                  OR EXISTS (SELECT 1 FROM pg_depend dp
                                              WHERE dp.classid = 'pg_class'::regclass AND dp.objid = xi.indexrelid
                                                AND dp.refclassid = 'pg_class'::regclass AND dp.refobjid = xi.indrelid AND dp.refobjsubid = xa.attnum))
-                            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(tcol."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(tec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                            AND ("SchemaSmith"."DataTypeKey"(tcol."DataType") != "SchemaSmith"."DataTypeKey"(tec."DataType")
                                  OR COALESCE(tcol."Collation", '') != COALESCE(tec."Collation", '')));
     -- A primary key the package declares under another name (a different key, not a rename) is replaced the same way: the
     -- keys step drops it in the transaction that adds the declared one, rather than this step dropping it first.
@@ -1707,9 +1707,9 @@ BEGIN
                                                     AND ec2."ColumnName" = c."Name"                                                    
                       WHERE c."TableSchema" = ec."TableSchema"
                         AND c."TableName" = ec."TableName"
-                        AND ((c."Name" = ec."ColumnName" AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                        AND ((c."Name" = ec."ColumnName" AND "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType"))
                           OR (c."Name" = ec."ColumnName" AND ec."Virtual" AND c."GenerationExpression" = '')
-                          OR (c."Name" != ec."ColumnName" AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec2."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
+                          OR (c."Name" != ec."ColumnName" AND ("SchemaSmith"."DataTypeKey"(ec2."DataType") != "SchemaSmith"."DataTypeKey"(c."DataType") OR COALESCE(ec2."Collation", '') != COALESCE(c."Collation", '')) AND EXISTS (SELECT 1  -- the generated column reads c, by the catalog's own record; a substring matched any name inside another
                                          FROM pg_attrdef ad
                                          JOIN pg_attribute ga ON ga.attrelid = ad.adrelid AND ga.attnum = ad.adnum
                                          -- PostgreSQL 15 records the expression's dependency against the default; 12 to 14 against the generated column itself.
@@ -1745,7 +1745,7 @@ BEGIN
       SELECT ec."TableSchema", ec."TableName", ec."ColumnName", FALSE AS "Removed"
         FROM temp_existing_columns ec
         JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
-       WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
           OR (ec."Generated" = 'NEVER' AND c."Generated" = 'ALWAYS')
           -- STORED <-> VIRTUAL, a changed expression below 17, and a column that stops being generated below 13: the passes below.
           OR ("SchemaSmith"."ServerVersionNum"() >= 18 AND ec."Generated" = 'ALWAYS' AND c."Generated" = 'ALWAYS' AND COALESCE(c."GenerationExpression", '') <> '' AND c."Virtual" <> ec."Virtual")
@@ -2096,7 +2096,7 @@ BEGIN
                                 AND ic2.column_name = ic."Name")
                 AND ic."TableSchema" = c."TableSchema"
                 AND ic."TableName" = c."TableName"
-                AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ic."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(iec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+                AND ("SchemaSmith"."DataTypeKey"(ic."DataType") != "SchemaSmith"."DataTypeKey"(iec."DataType")
                   OR ic."Nullable" != iec."Nullable"
                   OR COALESCE(ic."Default", '') != COALESCE(iec."Default", '')
                   OR COALESCE(ic."Collation", '') != COALESCE(iec."Collation", '')
@@ -2120,7 +2120,7 @@ BEGIN
                         AND COALESCE(sc."Default", '') != COALESCE(sec."Default", '')) || CHR(10), '') ||
            'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || CHR(10) ||
            STRING_AGG(NULLIF(RTRIM(TRIM(TRAILING ',' FROM
-                      CASE WHEN REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
+                      CASE WHEN "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType") OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DATA TYPE ' || c."DataType" ||
                                                     "SchemaSmith"."CollateClause"(c."Collation") || ','
                            ELSE '' END ||
@@ -2154,7 +2154,7 @@ BEGIN
                       -- A type change leaves the stored default rendered for the old type, so a declared one is set again.
                       CASE WHEN COALESCE(c."Default", '') != COALESCE(ec."Default", '')
                                 OR (COALESCE(c."Default", '') != ''
-                                    AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'))
+                                    AND "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType"))
                            THEN CASE WHEN COALESCE(c."Default", '') = ''
                                      THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP DEFAULT,'
                                      ELSE ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DEFAULT ' || c."Default" || ',' END
@@ -2187,7 +2187,7 @@ BEGIN
                       WHERE ic.table_schema = c."TableSchema"
                         AND ic.table_name = c."TableName"
                         AND ic.column_name = c."Name")
-        AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+        AND ("SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
           OR c."Nullable" != ec."Nullable"
           OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
           OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
@@ -2240,7 +2240,7 @@ BEGIN
                           WHERE ic.table_schema = c."TableSchema"
                             AND ic.table_name = c."TableName"
                             AND ic.column_name = c."Name")
-            AND (REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC') != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
+            AND ("SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
               OR c."Nullable" != ec."Nullable"
               OR COALESCE(c."Default", '') != COALESCE(ec."Default", '')
               OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')

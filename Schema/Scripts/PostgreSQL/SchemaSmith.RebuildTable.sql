@@ -249,8 +249,8 @@ BEGIN
        AND EXISTS (SELECT 1 FROM UNNEST(k."ReferencedNames") AS r(name)
                      JOIN temp_columns c ON c."TableSchema" = v_SchemaRaw AND c."TableName" = v_TableRaw AND c."Name" = r.name
                      JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema" AND ec."TableName" = c."TableName" AND ec."ColumnName" = c."Name"
-                    WHERE REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(c."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC')
-                       != REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER(ec."DataType" COLLATE "C"), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'));
+                    WHERE "SchemaSmith"."DataTypeKey"(c."DataType")
+                       != "SchemaSmith"."DataTypeKey"(ec."DataType"));
   END IF;
 
   SELECT * INTO v_Unrestorable FROM temp_rebuild_inbound_keys WHERE "Need" IS NOT NULL ORDER BY "ChildSchema", "ChildTable", "KeyName" LIMIT 1;
