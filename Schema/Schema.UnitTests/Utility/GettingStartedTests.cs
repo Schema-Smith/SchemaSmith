@@ -102,6 +102,18 @@ public class GettingStartedTests
         Assert.That(output, Does.Not.Contain("one of those places"));
     }
 
+    // Where the file system tells case apart, a folder of another spelling is another folder, and its file is read.
+    [Test]
+    public void AFolderApartFromTheToolsOnlyInCase_IsAPlaceOfItsOwn_WhereTheFileSystemSaysSo()
+    {
+        if (FileSystemCase.IsIgnoredIn(_toolDir)) Assert.Ignore("this file system reads the two folders as one");
+        var otherCase = Path.Join(Path.GetDirectoryName(_toolDir), "TOOL");
+        Directory.CreateDirectory(otherCase);
+        WriteSettings(_toolDir, "{ \"Target\": { \"Server\": \"db\" }, \"SchemaPackagePath\": \"p\" }");
+
+        Assert.That(GettingStarted.ShowIfUnconfigured("SchemaQuench", "deploys a schema package to a database", QuenchSettings, [], otherCase, _toolDir), Is.False);
+    }
+
     // #498: the blank file that was read sits beside the tool (under Program Files for a Chocolatey install), which a user
     // may not be able to edit, so the screen leads with a settings file of their own and environment variables.
     [Test]

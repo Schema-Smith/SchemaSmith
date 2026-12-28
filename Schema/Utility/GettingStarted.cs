@@ -38,7 +38,7 @@ public static class GettingStarted
 
         var fileName = $"{app}.settings.json";
         var candidates = new[] { Path.Join(currentDirectory, fileName), Path.Join(toolDirectory, fileName) }
-            .Select(Path.GetFullPath).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            .Select(Path.GetFullPath).Distinct(FileSystemCase.IsIgnoredIn(toolDirectory) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal).ToList();
         var settingsFile = candidates.FirstOrDefault(File.Exists);
 
         if (settingsFile == null)
