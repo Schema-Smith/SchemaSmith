@@ -569,6 +569,34 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         }
     }
 
+    // In capitals because this database keeps case apart. The DESC inside the name was read as the key's direction, so the declared index never matched the deployed one.
+    [TestCase("[Ship DESCRIPTION]")]
+    [TestCase("[Ship DESCRIPTION] DESC")]
+    public void AnIndexOnAColumnWhoseNameHoldsDesc_RedeploysUnchanged(string key)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var table = $"MODescIx_{uid}";
+        var json = OneIndexMemOptTable(table)
+            .Replace("""{ "Name": "[Val]", "DataType": "NVARCHAR(50)", "Nullable": true }""", """{ "Name": "[Ship DESCRIPTION]", "DataType": "INT", "Nullable": false }""")
+            .Replace("\"BucketCount\": 1024 }", $"\"BucketCount\": 1024 }}, {{ \"Name\": \"[IX_{table}]\", \"IndexColumns\": \"{key}\" }}");
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        try
+        {
+            RunTableQuenchProc(cmd, json, productName: $"MODescIx_{uid}");
+            var deployed = Indexes(cmd, table);
+            Assert.That(deployed, Does.Contain("Ship DESCRIPTION"), "setup: the index is there");
+            RunTableQuenchProc(cmd, json, productName: $"MODescIx_{uid}");
+            Assert.That(Indexes(cmd, table), Is.EqualTo(deployed));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{table}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // This database keeps case apart, so Val and val are two columns; the change was read as none and then failed inside the engine.
     [Test]
     public void AnIndexMovedToAColumnThatDiffersOnlyInCase_IsRefusedByName()

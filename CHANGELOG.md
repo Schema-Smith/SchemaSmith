@@ -252,6 +252,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **PostgreSQL below 14: statistics on a column with a parenthesis in its name are created — #1013.** They were taken for statistics on an expression and skipped on every deploy, with a warning and exit code `1`.
 - **MySQL and MariaDB: a kept index no longer warns because of another table's record — #1014.** With `lower_case_table_names` `0` and `DropUnknownIndexes` on, a record for `CHILD.fk_x` made the deploy warn about an index of `child` that the package never declared.
 - **SQL Server: a package extracted from a database with a name outside the server's code page deploys — #1015.** `DatabaseIdentificationScript` and `SchemaIdentificationScript` are written with an `N` before the name. Without it, the package of a database such as `probe_顧客` found no database, exit code `2`. In a package you have already, add the `N` yourself.
+- **SQL Server: a memory-optimized table with an index on a column such as `[Ship Description]` deploys again — #1016.** The ` DESC` inside the name was read as a sort direction, so every deploy after the first refused the table as changed, exit code `2`.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
