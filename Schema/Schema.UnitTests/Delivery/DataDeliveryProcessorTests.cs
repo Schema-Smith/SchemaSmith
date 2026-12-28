@@ -78,6 +78,14 @@ public class DataDeliveryProcessorTests
             .Returns(ci => $"MERGE INTO {ci.ArgAt<string>(2)}");
     }
 
+    // The second pass of an insert-only delivery fills the deferred columns the data carries.
+    private void DataWithTheReference(DataDeliveryContext context)
+    {
+        context.ReadFileContent = _ => "[{\"Id\": 1, \"AssigneeId\": 1}]";
+        _mockHelper.GetColumnMetadata(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>())
+            .Returns([new MergeColumnInfo { Name = "Id", DataType = "int", JsonParseType = "INT" }, new MergeColumnInfo { Name = "AssigneeId", DataType = "int", JsonParseType = "INT" }]);
+    }
+
     private DataDeliveryContext MakeContext(IList<IDeliverableTable> tables)
     {
         return new DataDeliveryContext
@@ -210,7 +218,7 @@ public class DataDeliveryProcessorTests
         _mockHelper.BuildMergeScript(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
             Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
-            Arg.Any<int>(), Arg.Any<int>(), Arg.Any<string>())
+            Arg.Any<int>(), Arg.Any<int>(), Arg.Any<string>(), Arg.Any<string>())
             .Returns(ci =>
             {
                 built.Add((ci.ArgAt<string>(3), ci.ArgAt<string>(14)));
@@ -745,8 +753,9 @@ public class DataDeliveryProcessorTests
         Assert.That(_executedScripts[1], Does.Contain("Orders"));
     }
 
-    [Test]
-    public void DeliverTables_NullableFK_UsesDeferredMerge()
+    [TestCase(true)]
+    [TestCase(false)]
+    public void DeliverTables_NullableFK_UsesDeferredMerge_AndFillsWhatTheDataCarries(bool carried)
     {
         var processor = new DataDeliveryProcessor();
         var parent = new TestTable
@@ -768,12 +777,14 @@ public class DataDeliveryProcessorTests
             }
         };
 
-        processor.DeliverTables(MakeContext(new List<IDeliverableTable> { child, parent }));
+        var context = MakeContext(new List<IDeliverableTable> { child, parent });
+        if (carried) DataWithTheReference(context);
 
-        Assert.That(_executedScripts, Has.Count.EqualTo(3));
+        processor.DeliverTables(context);
+
+        Assert.That(_executedScripts, Has.Count.EqualTo(carried ? 3 : 2));
         Assert.That(_executedScripts[0], Does.Contain("Employees"));
-        Assert.That(_executedScripts[1], Does.Contain("Tasks"));
-        Assert.That(_executedScripts[2], Does.Contain("Tasks"));
+        Assert.That(_executedScripts.Skip(1), Has.All.Contains("Tasks"));
     }
 
     // A two-pass delivery is delivered only when its second pass lands: pass 1 inserts the rows with the deferred
@@ -800,6 +811,7 @@ public class DataDeliveryProcessorTests
         var recorded = new List<string>();
         var context = MakeContext(new List<IDeliverableTable> { child, parent });
         context.RecordDelivery = recorded.Add;
+        DataWithTheReference(context);
         var tasksRuns = 0;
         context.ExecuteScript = (name, script) =>
         {

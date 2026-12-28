@@ -980,7 +980,7 @@ public class MergeScriptHelperTests
     [TestCase(Platform.PostgreSQL, 16, "Json", 2)]
     [TestCase(Platform.PostgreSQL, 16, "Xml", 2)]
     [TestCase(Platform.PostgreSQL, 13, "Json", 2)]
-    [TestCase(Platform.PostgreSQL, 13, "Xml", 3)]
+    [TestCase(Platform.PostgreSQL, 13, "Xml", 4)]
     [TestCase(Platform.MySQL, 800, "Json", 1)]
     [TestCase(Platform.MariaDb, 1005, "Json", 3)]
     public void BuildMergeScript_ForDataTongs_MarksEveryCopyOfTheData(Platform platform, int version, string encoding, int copies)
@@ -1990,7 +1990,7 @@ public class MergeScriptHelperTests
     #region SQL Server GEOMETRY Support Tests
 
     [Test]
-    public void BuildMergeScript_SqlServer_GeometryColumn_ComparesItsText()
+    public void BuildMergeScript_SqlServer_GeometryColumn_ComparesItsTextAndItsSrid()
     {
         var cmd = CreateSqlServerShapeCommand([new("Id", "int"), new("Shape", "geometry")]);
 
@@ -1999,8 +1999,9 @@ public class MergeScriptHelperTests
             mergeUpdate: true, mergeDelete: false, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null);
 
-        // A spatial value has no = operator: compared as its text
-        Assert.That(result, Does.Contain("Target.[Shape].ToString()) <> (Source.[Shape].ToString()"));
+        // A spatial value has no = operator, and its text does not hold its SRID.
+        Assert.That(result, Does.Match(@"Target\.\[Shape\]\.ToString\(\).*<>.*Source\.\[Shape\]\.ToString\(\)"));
+        Assert.That(result, Does.Match(@"Target\.\[Shape\]\.STSrid.*<>.*Source\.\[Shape\]\.STSrid"));
         Assert.That(result, Does.Contain("[Shape] = Source.[Shape]"));
     }
 
@@ -2098,7 +2099,7 @@ public class MergeScriptHelperTests
         List<MergeColumnInfo> columns = [new() { Name = "Doc", DataType = "json" }];
         Assert.That(MergeScriptHelper.JsonColumnDefinitionsSqlServer(columns), Does.Contain("[Doc] NVARCHAR(MAX),").And.Contains("NVARCHAR(MAX) '$.\"Doc\"' AS JSON"));
         Assert.That(MergeScriptHelper.JsonSelectColumnsSqlServer(columns), Is.EqualTo("CAST(COALESCE([Doc], [Doc (as JSON)]) AS JSON) AS [Doc]"));
-        Assert.That(MergeScriptHelper.BuildUpdateCompareSqlServer(columns), Does.Contain("(CAST(Target.[Doc] AS NVARCHAR(MAX))) <> (CAST(Source.[Doc] AS NVARCHAR(MAX)))"));
+        Assert.That(MergeScriptHelper.BuildUpdateCompareSqlServer(columns), Does.Contain("(CAST(CAST(Target.[Doc] AS NVARCHAR(MAX)) AS VARBINARY(MAX))) <> (CAST(CAST(Source.[Doc] AS NVARCHAR(MAX)) AS VARBINARY(MAX)))"));
     }
 
     [TestCase(118, false)]
@@ -2113,8 +2114,8 @@ public class MergeScriptHelperTests
     // Only a column in another collation than its database's changes its shred: the rest of a script stays as it was written.
     [TestCase("Json", "[Own] NVARCHAR(MAX)", "CAST(COALESCE([Own], [Own (as JSON)]) COLLATE Cyrillic_General_CI_AS AS VARCHAR(MAX)) AS [Own]",
         "COALESCE([Wide], [Wide (as JSON)]) COLLATE Cyrillic_General_CI_AS AS [Wide]", "COALESCE([Same], [Same (as JSON)]) AS [Same]")]
-    [TestCase("Xml", "", "CAST(Src.n.value(N'(c[@n=\"Own\"]/text())[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS VARCHAR(MAX)) AS [Own]",
-        "Src.n.value(N'(c[@n=\"Wide\"]/text())[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS [Wide]", "Src.n.value(N'(c[@n=\"Same\"]/text())[1]','VARCHAR(MAX)') AS [Same]")]
+    [TestCase("Xml", "", "CAST(Src.n.value(N'(c[@n=\"Own\"])[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS VARCHAR(MAX)) AS [Own]",
+        "Src.n.value(N'(c[@n=\"Wide\"])[1]','NVARCHAR(MAX)') COLLATE Cyrillic_General_CI_AS AS [Wide]", "Src.n.value(N'(c[@n=\"Same\"])[1]','VARCHAR(MAX)') AS [Same]")]
     public void BuildMergeScript_SqlServer_AColumnInAnotherCollation_IsReadAsUnicode_AndConvertedInItsOwn(string encoding, params string[] expected)
     {
         var cmd = CreateSqlServerShapeCommand([
@@ -3408,12 +3409,12 @@ public class MergeScriptHelperTests
     // With no key in the data there is nothing to match on, and an empty match list would be a syntax error.
     [TestCase(null)]
     [TestCase("")]
-    public void RowMergeMySql_WithNoKnownKey_InsertsEveryRow_AndUpdatesNone(string keyColumns)
+    public void RowMergeMySql_WithNoKnownKey_InsertsTheRowsThatAreNotThereAsTheyAre_AndUpdatesNone(string keyColumns)
     {
         var merge = MergeOf([new() { Name = "id", DataType = "int", ColumnType = "int" }], keyColumns);
         Assert.Multiple(() =>
         {
-            Assert.That(merge.Insert(), Does.EndWith("FROM (SELECT 1) AS jt;\n"));
+            Assert.That(merge.Insert(), Does.EndWith("FROM (SELECT 1) AS jt\nWHERE NOT EXISTS (SELECT 1 FROM `db`.`t` Target WHERE Target.`id` <=> jt.`id`);\n"));
             Assert.That(merge.Update(), Is.Empty);
         });
     }

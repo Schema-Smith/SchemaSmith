@@ -23,23 +23,23 @@ internal static class DeferredMergeBuilder
         string schemaOrDb, string tableName, string tableData, string keyColumns,
         bool disableTriggers, List<string> deferredColumns,
         bool disableRules = false, bool updateDescendents = false, int pgServerVersionNum = 0,
-        string contentEncoding = "Json", string addedRows = null, bool fill = false)
+        string contentEncoding = "Json", string addedRows = null, bool fill = false, string declaredColumns = null)
     {
         var isXml = string.Equals(contentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
         // As MergeScriptHelper.BuildMergeScript does: an object or array value arrives compact (#567).
         if (!isXml) tableData = JsonText.Minify(tableData);
 
         if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
-            return BuildSqlServer(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, isXml, addedRows, fill);
+            return BuildSqlServer(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, isXml, addedRows, fill, declaredColumns);
         if (platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
-            return BuildPostgreSql(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, disableRules, updateDescendents, pgServerVersionNum, isXml, addedRows, fill);
+            return BuildPostgreSql(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, disableRules, updateDescendents, pgServerVersionNum, isXml, addedRows, fill, declaredColumns);
         if (platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase))
         {
             // B3: MySQL/MariaDB reject dynamic XPath outright, so an Xml-encoded deferred pass is
             // converted to JSON once, up front, and shredded through the same unchanged JSON row source
             // BuildMySql already uses for a hand-authored JSON payload.
             var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData, MergeScriptHelper.JsonColumnNames(Platform.MySQL, cmd, schemaOrDb, tableName)) : tableData;
-            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill);
+            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill, declaredColumns);
         }
 
         throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform));
@@ -122,7 +122,7 @@ internal static class DeferredMergeBuilder
 
     private static string BuildSqlServer(IMergeScriptHelper helper, IDbCommand cmd,
         string schemaOrDb, string tableName, string tableData, string keyColumns,
-        bool disableTriggers, List<string> deferredColumns, bool isXml = false, string addedRows = null, bool fill = false)
+        bool disableTriggers, List<string> deferredColumns, bool isXml = false, string addedRows = null, bool fill = false, string declaredColumns = null)
     {
         var schema = Identifier.Unwrap(schemaOrDb.Trim(), Platform.SqlServer);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.SqlServer);
@@ -132,11 +132,15 @@ internal static class DeferredMergeBuilder
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
         var matchColumns = helper.GetMatchColumns(keyColumns);
-        var insertColumns = helper.GetInsertColumns(cmd, schemaOrDb, tableName);
-        var identityInsert = !fill && helper.NeedsIdentityInsert(cmd, schemaOrDb, tableName);
+        // The columns the content carries, as one pass delivers them: any other keeps its value, or takes its default in a new row.
+        var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName) ?? [];
+        (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, isXml, false, declaredColumns, false, Platform.SqlServer, tableName, columns.Select(c => c.Name).ToList());
+        if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
+        deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
+        if (fill && deferredSet.Count == 0) return "";
+        var insertColumns = helper.GetInsertColumns(cmd, schemaOrDb, tableName, dataKeys);
+        var identityInsert = !fill && columns.Exists(c => c.IsIdentity) && helper.NeedsIdentityInsert(cmd, schemaOrDb, tableName);
 
-        var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName);
-        tableData = ContentKeys.Align(tableData, isXml, columns?.Select(c => c.Name).ToList(), tableName);
         MergeScriptHelper.RefuseSridClash(Platform.SqlServer, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
         if (!isXml) MergeScriptHelper.RefuseStructuresSqlServer(tableData, columns);
         // An insert-only pass, written as INSERT ... WHERE NOT EXISTS rather than MERGE: SQL Server refuses MERGE on a
@@ -157,7 +161,7 @@ internal static class DeferredMergeBuilder
             source.AppendLine(CultureInfo.InvariantCulture, $"  SELECT {BuildDeferredSelectColumnsSqlServer(columns, asNull)}");
             source.AppendLine("    FROM OPENJSON(@v_json)");
             source.AppendLine("    WITH (");
-            source.AppendLine(CultureInfo.InvariantCulture, $"{helper.GetJsonColumnDefinitions(cmd, schemaOrDb, tableName)}");
+            source.AppendLine(CultureInfo.InvariantCulture, $"{helper.GetJsonColumnDefinitions(cmd, schemaOrDb, tableName, dataKeys)}");
             source.AppendLine("    )");
         }
         source.AppendLine(") AS Source");
@@ -168,7 +172,7 @@ internal static class DeferredMergeBuilder
         // self-sufficient regardless of the executing session's setting (verified on SQL Server 2008 R2).
         if (isXml) sb.AppendLine("SET QUOTED_IDENTIFIER ON;").AppendLine();
         sb.AppendLine(isXml
-            ? $"DECLARE @v_xml XML = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, true)}';"
+            ? $"DECLARE @v_xml XML = {MergeScriptHelper.XmlLiteralSqlServer($"N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, true)}'")};"
             : $"DECLARE @v_json NVARCHAR(MAX) = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, false)}';");
         sb.AppendLine();
         if (!fill) sb.Append(MergeScriptHelper.RefuseUnfitTextSqlServer(columns, isXml, keyColumns, target, hint, updatesRows: false));
@@ -227,7 +231,7 @@ internal static class DeferredMergeBuilder
     {
         if (columns == null || columns.Count == 0) return "*";
 
-        static string Node(string name) => $"({MergeScriptHelper.XPathNode(name)})[1]";
+        static string Node(string name, bool canBeEmpty = false) => $"({MergeScriptHelper.XPathNode(name, canBeEmpty)})[1]";
 
         return string.Join(",", columns.Select(c =>
         {
@@ -236,10 +240,10 @@ internal static class DeferredMergeBuilder
             if (c.IsGeometry)
                 return $"{c.DataType.ToLowerInvariant()}::STGeomFromText(Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)'), COALESCE(Src.n.value(N'{Node(c.Name + ".STSrid")}','INT'), {MergeScriptHelper.DefaultSridSqlServer(c.DataType)})) AS {SqlQuote(c.Name)}";
             if (c.IsBinary)
-                return $"Src.n.value(N'xs:base64Binary({Node(c.Name)})','{c.JsonParseType}') AS {SqlQuote(c.Name)}";
+                return $"Src.n.value(N'xs:base64Binary({Node(c.Name, true)})','{c.JsonParseType}') AS {SqlQuote(c.Name)}";
             if (c.IsXml)
                 return $"Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)') AS {SqlQuote(c.Name)}";
-            return $"{MergeScriptHelper.InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}')", c)} AS {SqlQuote(c.Name)}";
+            return $"{MergeScriptHelper.InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name, MergeScriptHelper.IsSqlServerCharacterType(c.DataType))}','{c.JsonParseType}')", c)} AS {SqlQuote(c.Name)}";
         }));
     }
 
@@ -251,7 +255,7 @@ internal static class DeferredMergeBuilder
         string schemaOrDb, string tableName, string tableData, string keyColumns,
         bool disableTriggers, List<string> deferredColumns,
         bool disableRules, bool updateDescendents, int pgServerVersionNum = 0, bool isXml = false,
-        string addedRows = null, bool fill = false)
+        string addedRows = null, bool fill = false, string declaredColumns = null)
     {
         var schema = Identifier.Unwrap(schemaOrDb.Trim(), Platform.PostgreSQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.PostgreSQL);
@@ -259,12 +263,15 @@ internal static class DeferredMergeBuilder
         var deferredSet = new HashSet<string>(deferredColumns.Select(c => Identifier.Unwrap(c.Trim(), Platform.PostgreSQL)), StringComparer.InvariantCultureIgnoreCase);
 
         var matchColumns = helper.GetMatchColumns(keyColumns);
-        var insertColumns = helper.GetInsertColumns(cmd, schemaOrDb, tableName);
         var identAndSeq = fill ? null : helper.GetIdentitySequence(cmd, schemaOrDb, tableName);
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
-        var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName);
-        tableData = ContentKeys.Align(tableData, isXml, columns?.Select(c => c.Name).ToList(), tableName);
+        var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName) ?? [];
+        (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, isXml, false, declaredColumns, false, Platform.PostgreSQL, tableName, columns.Select(c => c.Name).ToList());
+        if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
+        deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
+        if (fill && deferredSet.Count == 0) return "";
+        var insertColumns = helper.GetInsertColumns(cmd, schemaOrDb, tableName, dataKeys);
         MergeScriptHelper.RefuseSridClash(Platform.PostgreSQL, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
         // B1: the row source is the only thing that differs by encoding — see BuildDeferredXmlColumnsPostgreSql.
         var jsonSelectColumns = isXml ? null : BuildDeferredJsonColumnsPostgreSql(columns, asNull);
@@ -436,8 +443,8 @@ internal static class DeferredMergeBuilder
             deferredSet.Contains(c.Name)
                 ? $"{MergeScriptHelper.PgQuote(c.Name)} {c.JsonParseType} PATH 'NULL'"
                 : MergeScriptHelper.RequiresXmlColumnTransformPostgreSql(c)
-                    ? $"{MergeScriptHelper.PgQuote(c.Name)} text PATH '{MergeScriptHelper.XPathNode(c.Name)}'"
-                    : $"{MergeScriptHelper.PgQuote(c.Name)} {c.JsonParseType} PATH '{MergeScriptHelper.XPathNode(c.Name)}'"));
+                    ? $"{MergeScriptHelper.PgQuote(c.Name)} text PATH '{MergeScriptHelper.XPathNode(c.Name, MergeScriptHelper.CanBeEmptyPostgreSql(c))}'"
+                    : $"{MergeScriptHelper.PgQuote(c.Name)} {c.JsonParseType} PATH '{MergeScriptHelper.XPathNode(c.Name, MergeScriptHelper.CanBeEmptyPostgreSql(c))}'"));
     }
 
     // B1: the outer SELECT list wrapping xmltable() for the deferred pass. A deferred column is already
@@ -464,7 +471,7 @@ internal static class DeferredMergeBuilder
     // read DATETIME/TIME without their fraction, passed BIT as text, dropped a geometry's SRID and did not
     // escape backslashes in the payload.
     private static string BuildMySql(IDbCommand cmd, string schemaOrDb, string tableName, string tableData,
-        List<string> deferredColumns, string keyColumns, string addedRows = null, bool fill = false)
+        List<string> deferredColumns, string keyColumns, string addedRows = null, bool fill = false, string declaredColumns = null)
     {
         var db = Identifier.Unwrap(schemaOrDb.Trim(), Platform.MySQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
@@ -481,7 +488,10 @@ internal static class DeferredMergeBuilder
         var columns = MergeScriptHelper.GetColumnInfoMySql(cmd, db, table, excludeAutoIncrement: false);
         if (columns.Count == 0)
             throw new InvalidOperationException($"No columns found for table `{db}`.`{table}`.");
-        tableData = ContentKeys.Align(tableData, false, columns.Select(c => c.Name).ToList(), tableName);
+        (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, false, false, declaredColumns, false, Platform.MySQL, tableName, columns.Select(c => c.Name).ToList());
+        if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
+        deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
+        if (fill && deferredSet.Count == 0) return "";
         MergeScriptHelper.RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList(), MergeScriptHelper.GetJsonDataKeys(tableData));
 
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));

@@ -2041,6 +2041,8 @@ Error delivering dbo.Rate: String or binary data would be truncated ... The refu
 
 To find the row, delivery tries parts of the content again and takes each try back. It stops looking after a minute, and the message then carries the engine's error alone.
 
+Two rows in the content file with the same match key are refused as well when an update would change the table's row from both: the file does not say which one it should hold. A `MatchColumns` entry that is no column of the table fails the delivery too.
+
 **One delivery, one transaction.** A refused row leaves none of that delivery's rows behind, on every engine. Tables delivered before it keep their rows. Two exceptions say so in the message:
 
 - A MySQL or MariaDB table whose engine has no transactions (MyISAM, for one) keeps the rows written before the refused one.

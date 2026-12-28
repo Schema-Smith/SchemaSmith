@@ -38,7 +38,7 @@ internal static class DataDeliveryHelper
     }
 
     internal static (HashSet<string> RequiredDeps, List<string> DeferredColumns) ClassifyFKEdges(
-        IDeliverableTable table, Func<string, string> tableNamed, string platform)
+        IDeliverableTable table, Func<string, string> tableNamed, string platform, IReadOnlyCollection<string> keyColumns = null)
     {
         var requiredDeps = new HashSet<string>(StringComparer.Ordinal);
         var deferredColumns = new List<string>();
@@ -54,7 +54,8 @@ internal static class DataDeliveryHelper
 
             var fkColumnNames = ParseFKColumnNames(fk.Columns, platform);
 
-            var allNullable = true;
+            // A match column written as NULL first would match no row, so the row would be added again by every deploy.
+            var allNullable = !fkColumnNames.Any(c => IsKeyColumn(c, keyColumns));
             var columnFound = true;
             foreach (var fkColName in fkColumnNames)
             {
@@ -91,6 +92,9 @@ internal static class DataDeliveryHelper
 
         return (requiredDeps, deferredColumns);
     }
+
+    private static bool IsKeyColumn(string column, IReadOnlyCollection<string> keyColumns) =>
+        keyColumns != null && keyColumns.Contains(column, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Builds the set of table keys from the list of deliverable tables.
@@ -134,7 +138,7 @@ internal static class DataDeliveryHelper
     // InnoDB checks a foreign key row by row, so a MySQL or MariaDB table referencing itself fails on a child listed
     // before its parent; SQL Server and PostgreSQL check at the end of the statement. A nullable self-reference is
     // deferred there like a cycle edge. A NOT NULL one has nothing to defer to and is left to the engine.
-    internal static List<string> SelfReferencingNullableColumns(IDeliverableTable table, string platform)
+    internal static List<string> SelfReferencingNullableColumns(IDeliverableTable table, string platform, IReadOnlyCollection<string> keyColumns = null)
     {
         var columns = new List<string>();
         if (!IsMySQL(platform)) return columns;
@@ -145,7 +149,7 @@ internal static class DataDeliveryHelper
             var fkColumns = ParseFKColumnNames(fk.Columns, platform);
             var allNullable = fkColumns.All(name => table.DeliverableColumns.Any(c =>
                 TrimIdentifierQuotes(c.Name, platform).Equals(name, StringComparison.OrdinalIgnoreCase) && c.Nullable));
-            if (!allNullable) continue;
+            if (!allNullable || fkColumns.Any(c => IsKeyColumn(c, keyColumns))) continue;
             columns.AddRange(fkColumns.Where(name => !columns.Contains(name, StringComparer.OrdinalIgnoreCase)));
         }
         return columns;

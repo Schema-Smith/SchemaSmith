@@ -185,8 +185,9 @@ public class DataDeliveryProcessor : IDataDelivery
 
         foreach (var table in tablesToDeliver.ToList())
         {
-            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, tableNamed, platform);
-            deferred.AddRange(DataDeliveryHelper.SelfReferencingNullableColumns(table, platform)
+            var matchedBy = MatchColumnNames(context, table, appliedByTable[table].Select(a => a.Delivery));
+            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, tableNamed, platform, matchedBy);
+            deferred.AddRange(DataDeliveryHelper.SelfReferencingNullableColumns(table, platform, matchedBy)
                 .Where(c => !deferred.Contains(c, StringComparer.OrdinalIgnoreCase)));
             tableEdges[table] = (requiredDeps, deferred);
             var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
@@ -214,11 +215,18 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file not found: '{contentPath}'");
                         continue;
                     }
+                    if (string.IsNullOrWhiteSpace(content.TrimStart('\uFEFF')))
+                    {
+                        contentFileErrors.Add($"{tableKey}: Content file is blank: '{contentPath}'. A table without rows is written as {(IsXml(delivery) ? "<rows></rows>" : "[]")}.");
+                        continue;
+                    }
                     if (isPostgreSql && table.DeliverableColumns.Any(c => Encoding.UTF8.GetByteCount(c.Name) >= PostgreSqlStoredNames.MaxBytes))
                         content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey);
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
-                        ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})")
+                        ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})",
+                            string.Join(",", MergeScriptHelper.DeclaredColumnNames(delivery.Columns ?? "", Platform.SqlServer).Union(MergeScriptHelper.GetJsonDataKeys(content) ?? [])
+                                .Select(c => $"[{Identifier.EscapeDelimited(c, Platform.SqlServer)}]")))
                         : new DeliveryContent(content, delivery.ContentEncoding ?? "Json");
                 }
                 catch (XmlCannotHoldCharacterException ex)
@@ -354,13 +362,14 @@ public class DataDeliveryProcessor : IDataDelivery
                     : helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
                     content.Data, keyColumns, update, delete, delivery.MergeDisableTriggers, false, mergeFilter,
                     delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
-                    content.Encoding, delivery.Columns);
+                    content.Encoding, content.Columns ?? delivery.Columns);
 
                 if (!context.WhatIf)
                 {
                     try
                     {
-                        ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                        // Empty when the data carries none of the deferred columns: nothing is left to fill.
+                        if (mergeScript.Length > 0) ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                         // Recorded here, not after pass 1: until pass 2 lands, the deferred columns are still NULL.
                         if (insertOnly) filled.Add($"{tableKey}{VariantSuffix(delivery)}");
                         else context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
@@ -401,6 +410,18 @@ public class DataDeliveryProcessor : IDataDelivery
             throw new DataDeliveryFailedException(
                 $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}", firstRoot);
         }
+    }
+
+    // Only a table with references needs them; a key read from the server costs a query.
+    private static List<string> MatchColumnNames(DataDeliveryContext context, IDeliverableTable table, IEnumerable<DataDelivery> deliveries)
+    {
+        if (!table.DeliverableForeignKeys.Any()) return [];
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        return deliveries.Select(d => !string.IsNullOrWhiteSpace(d.MatchColumns) ? d.MatchColumns
+                : context.WhatIf || context.Command == null ? ""
+                : context.ScriptHelper.GetKeyColumns(context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name))
+            .SelectMany(keys => Identifier.SplitDelimitedList(keys ?? "", platform))
+            .Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), platform)).ToList();
     }
 
     private void DeliverTable(DataDeliveryContext context, IDeliverableTable table,
@@ -476,7 +497,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 var mergeScript = helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
                     content.Data, keyColumns, update, delete, delivery.MergeDisableTriggers, false, mergeFilter,
                     delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
-                    content.Encoding, delivery.Columns);
+                    content.Encoding, content.Columns ?? delivery.Columns);
 
                 try
                 {
@@ -585,7 +606,7 @@ public class DataDeliveryProcessor : IDataDelivery
             context.ScriptHelper.BuildMergeScript(context.Command, failed.SchemaOrDb, failed.TableName,
                 isXml ? MergeScriptHelper.JsonPayloadToXml(rows) : rows, failed.KeyColumns, update, false, delivery.MergeDisableTriggers, false, null,
                 delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
-                failed.Content.Encoding, delivery.Columns), errors);
+                failed.Content.Encoding, failed.Content.Columns ?? delivery.Columns), errors);
         try
         {
             var json = isXml ? MergeScriptHelper.XmlPayloadToJson(failed.Content.Data) : JsonText.Minify(failed.Content.Data);
@@ -621,7 +642,8 @@ public class DataDeliveryProcessor : IDataDelivery
 
     // A delivery's content as read, and the encoding it is delivered in, which differs from the declared one when a JSON
     // delivery was converted to XML for a target below compatibility level 130.
-    internal readonly record struct DeliveryContent(string Data, string Encoding, string Note = "");
+    // Xml leaves out a NULL, so there Columns names every column the JSON held.
+    internal readonly record struct DeliveryContent(string Data, string Encoding, string Note = "", string Columns = null);
 
     private static bool IsXml(DataDelivery delivery) =>
         string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
@@ -649,7 +671,7 @@ public class DataDeliveryProcessor : IDataDelivery
             schemaOrDb, table.Name, content.Data, keyColumns,
             delivery.MergeDisableTriggers, deferredColumns,
             delivery.MergeDisableRules, delivery.MergeUpdateDescendents,
-            context.PostgreSqlServerVersionNum, content.Encoding, addedRows, fill);
+            context.PostgreSqlServerVersionNum, content.Encoding, addedRows, fill, content.Columns ?? delivery.Columns);
     }
 
     private static bool IsInsertOnly(DataDelivery delivery) =>

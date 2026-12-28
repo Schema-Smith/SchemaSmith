@@ -127,7 +127,7 @@ public static class MergeScriptHelper
     // The content with its keys spelled as the table's columns are, and the columns it delivers: those a row carries, and
     // those a declared column list names, which every row holds as NULL. No list for a tokenized script, whose data comes
     // when it runs and may hold any column, or for content without rows: every column is delivered.
-    private static (string Data, HashSet<string> Keys) AlignContent(string tableData, bool isXml, bool tokenizeScripts, string declaredColumns, bool declaredColumnsOnly,
+    internal static (string Data, HashSet<string> Keys) AlignContent(string tableData, bool isXml, bool tokenizeScripts, string declaredColumns, bool declaredColumnsOnly,
         Platform platform, string tableName, IReadOnlyCollection<string> columnNames)
     {
         if (tokenizeScripts && !declaredColumnsOnly) return (tableData, null);
@@ -138,6 +138,21 @@ public static class MergeScriptHelper
         ContentKeys.RefuseNoColumn(platform, keys, columnNames, tableName);
         return (tableData, keys);
     }
+
+    /// <summary>
+    /// The data's literal for a script DataTongs writes. SchemaQuench replaces tokens anywhere in a script, so a pair of
+    /// braces in the data is written apart, and the server puts it together again.
+    /// </summary>
+    internal static string DataLiteral(string literal, string prefix, bool inScriptFile)
+    {
+        if (!inScriptFile || !literal.Contains("{{", StringComparison.Ordinal)) return literal;
+        var apart = "~";
+        while (literal.Contains("{" + apart, StringComparison.Ordinal)) apart += "~";
+        return $"REPLACE({BracePair.Replace(literal, "{" + apart)}, {prefix}'{{{apart}', {prefix}'{{')";
+    }
+
+    // Each brace that another follows, so that three in a row leave no pair either.
+    private static readonly Regex BracePair = new(@"\{(?=\{)", RegexOptions.CultureInvariant);
 
     internal static string ContentMark(string contentFileToken, bool tokenized, string tableData, bool isXml, string declaredColumns, Platform platform, IEnumerable<string> columns)
     {
@@ -201,7 +216,7 @@ public static class MergeScriptHelper
     internal static string XmlPayloadToJson(string tableData, ISet<string> jsonColumns = null)
     {
         if (string.IsNullOrWhiteSpace(tableData)) return "[]";
-        var doc = System.Xml.Linq.XDocument.Parse(tableData);
+        var doc = System.Xml.Linq.XDocument.Parse(tableData, System.Xml.Linq.LoadOptions.PreserveWhitespace);
         var rows = new JArray();
         foreach (var row in doc.Descendants("row"))
         {
@@ -257,7 +272,7 @@ public static class MergeScriptHelper
             }
             rows.Add(row);
         }
-        return rows.ToString(System.Xml.Linq.SaveOptions.DisableFormatting);
+        return ContentKeys.Written(new System.Xml.Linq.XDocument(rows));
     }
 
     private const char LoneHalfMark = '\uFFFF';
@@ -1149,6 +1164,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
             ? $"{{{{{contentToken}}}}}"
             : SqlServerDataLiteralBody(tableData, isXml);
         var mark = ContentMark(contentFileToken, tokenizeScripts, tableData, isXml, declaredColumns, Platform.SqlServer, columns.Select(c => c.Name));
+        var dataLiteral = DataLiteral($"{mark}N'{contentValue}'", "N", contentFileToken != null && !tokenizeScripts);
 
         // B1: the row source is the only thing that differs by encoding. XML shreds the payload with
         // .nodes()/.value() (works at every compat level); JSON uses OPENJSON (compat 130+). The MERGE
@@ -1156,10 +1172,10 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var (declareLine, sourceSelect) = isXml
             // XML data type methods (.nodes()/.value()) require QUOTED_IDENTIFIER ON; emit it so the script
             // is self-sufficient regardless of the executing session's setting (verified on SQL Server 2008 R2).
-            ? ($"SET QUOTED_IDENTIFIER ON;\r\n\r\nDECLARE @v_xml XML = {mark}N'{contentValue}';",
+            ? ($"SET QUOTED_IDENTIFIER ON;\r\n\r\nDECLARE @v_xml XML = {XmlLiteralSqlServer(dataLiteral)};",
                $@"  SELECT {selectColumns}
     FROM @v_xml.nodes('/rows/row') AS Src(n)")
-            : ($"DECLARE @v_json NVARCHAR(MAX) = {mark}N'{contentValue}';",
+            : ($"DECLARE @v_json NVARCHAR(MAX) = {dataLiteral};",
                $@"  SELECT {selectColumns}
     FROM OPENJSON(@v_json)
     WITH (
@@ -1190,7 +1206,7 @@ ON {matchColumns}
         {
             mergeSQL += $"""
 
-WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
+WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
   UPDATE SET
 {BuildUpdateAssignmentsSqlServer(updateColumns)}
 """;
@@ -1254,18 +1270,30 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
     // A type with no = operator is compared through a type that has one: spatial as its text, xml, json, ntext and vector as
     // NVARCHAR(MAX), text as VARCHAR(MAX), image as VARBINARY(MAX), and datetimeoffset as its text so a change of offset
     // that names the same instant is still a change.
-    internal static string BuildUpdateCompareSqlServer(IEnumerable<MergeColumnInfo> updateColumns)
+    // Text is compared as its bytes: = calls 'a' and 'A' the same in most collations, and 'a' and 'a ' in all. A column the
+    // rows are matched by has been compared already, and a spatial value's text does not hold its SRID.
+    internal static string BuildUpdateCompareSqlServer(IEnumerable<MergeColumnInfo> updateColumns, string keyColumns = null)
     {
+        var keys = Identifier.SplitDelimitedList(keyColumns ?? "", Platform.SqlServer).Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.SqlServer)).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        static string Bytes(string text) => $"CAST({text} AS VARBINARY(MAX))";
+        static string Padded(string side, string column, MergeColumnInfo c) => side == "Target" || c.MaxLength <= 0 ? column
+            : $"CAST({column} AS {c.DataType.ToUpperInvariant()}({c.MaxLength.ToString(CultureInfo.InvariantCulture)}))";
         static string NullSafeNotEqual(string tExpr, string sExpr) =>
             $"((({tExpr}) IS NULL AND ({sExpr}) IS NOT NULL) OR (({tExpr}) IS NOT NULL AND ({sExpr}) IS NULL) OR ({tExpr}) <> ({sExpr}))";
-        static string Compared(string side, MergeColumnInfo c)
+        string Compared(string side, MergeColumnInfo c)
         {
             var column = $"{side}.{SqlServerBracket(c.Name)}";
+            if (keys.Contains(c.Name)) return column;
             return c.DataType.ToLowerInvariant() switch
             {
-                "geography" or "geometry" => $"{column}.ToString()",
-                "xml" or "json" or "ntext" or "vector" => $"CAST({column} AS NVARCHAR(MAX))",
-                "text" => $"CAST({column} AS VARCHAR(MAX))",
+                "geography" or "geometry" => $"CAST({column}.STSrid AS NVARCHAR(10)) + N';' + {column}.ToString()",
+                "vector" => $"CAST({column} AS NVARCHAR(MAX))",
+                "xml" or "json" or "ntext" => Bytes($"CAST({column} AS NVARCHAR(MAX))"),
+                "text" => Bytes($"CAST({column} AS VARCHAR(MAX))"),
+                // The source can arrive as NVARCHAR, whose bytes are others.
+                "varchar" => Bytes($"CAST({column} AS VARCHAR(MAX))"),
+                "nvarchar" => Bytes($"CAST({column} AS NVARCHAR(MAX))"),
+                "char" or "nchar" => Bytes(Padded(side, column, c)),
                 "image" => $"CAST({column} AS VARBINARY(MAX))",
                 "datetimeoffset" => $"CAST({column} AS NVARCHAR(50))",
                 _ => column
@@ -1311,7 +1339,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             var updateColumns = UpdatableColumnsSqlServer(columns).Where(c => !keys.Contains(c.Name)).ToList();
             if (updateColumns.Count > 0)
             {
-                var compare = BuildUpdateCompareSqlServer(updateColumns);
+                var compare = BuildUpdateCompareSqlServer(updateColumns, keyColumns);
                 sb.Append(appendOnlyLedger
                     ? $"DECLARE @v_ss_Differ INT = (SELECT COUNT(*) FROM #v_ss_Source AS Source JOIN {target} AS Target ON {matchColumns} WHERE ({compare}));\r\n" +
                       $"IF @v_ss_Differ > 0 RAISERROR('%d delivered rows differ from rows already in the append-only ledger table {target.Replace("'", "''").Replace("%", "%%")}, which cannot be updated; they were left as they are.', 10, 100, @v_ss_Differ) WITH NOWAIT;\r\n\r\n"
@@ -1427,7 +1455,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
         if (ifNew.Count > 0)
             always.Add($"(({string.Join(" OR ", ifNew)})\r\n        AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {BuildSqlServerMatchColumns(keyColumns)}))");
 
-        var raw = string.Join(",", texts.Select(t => (isXml ? $"Src.n.value(N'({XPathNode(t.Column.Name)})[1]','NVARCHAR(MAX)')"
+        var raw = string.Join(",", texts.Select(t => (isXml ? $"Src.n.value(N'({XPathNode(t.Column.Name, canBeEmpty: true)})[1]','NVARCHAR(MAX)')"
             : $"COALESCE({SqlServerBracket(t.Column.Name)}, {AsJsonNameSqlServer(read, t.Column)})") + $" AS {t.Alias}"));
         var rows = isXml
             ? $"SELECT {XmlShredSelectColumnsSqlServer(read)},{raw}\r\n    FROM @v_xml.nodes('/rows/row') AS Src(n)"
@@ -1441,13 +1469,16 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
 
     private static bool IsSqlServerCodePageType(string dataType) => dataType?.ToLowerInvariant() is "char" or "varchar" or "text";
 
+    // Style 1 keeps a value that is white space alone; without it the parser drops one.
+    internal static string XmlLiteralSqlServer(string literal) => $"CONVERT(XML, {literal}, 1)";
+
     // B1: the XML-shred select list. The delivery XML shape is <rows><row><c n="ColName">value</c>…</row></rows>; each
     // column is shredded with Src.n.value(N'(c[@n="ColName"]/text())[1]', <type>). NULL = absent <c>.
     internal static string XmlShredSelectColumnsSqlServer(IReadOnlyList<MergeColumnInfo> columns)
     {
         if (columns.Count == 0) return "*";
 
-        static string Node(string name) => $"({XPathNode(name)})[1]";
+        static string Node(string name, bool canBeEmpty = false) => $"({XPathNode(name, canBeEmpty)})[1]";
 
         return string.Join(",", columns.Select(c =>
         {
@@ -1461,12 +1492,12 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
             if (c.IsBinary)
                 // Delivery stores binary as base64 text; xs:base64Binary decodes it in-shred (a straight
                 // CAST to VARBINARY would hex-interpret the text, corrupting the bytes).
-                return $"Src.n.value(N'xs:base64Binary({Node(c.Name)})','{c.JsonParseType}') AS {alias}";
+                return $"Src.n.value(N'xs:base64Binary({Node(c.Name, true)})','{c.JsonParseType}') AS {alias}";
             if (c.IsXml)
                 // .value() cannot return the xml type; shred as NVARCHAR(MAX) and let the INSERT implicitly
                 // convert the text into the xml column.
                 return $"Src.n.value(N'{Node(c.Name)}','NVARCHAR(MAX)') AS {alias}";
-            return $"{InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name)}','{c.JsonParseType}')", c)} AS {alias}";
+            return $"{InColumnCollationSqlServer($"Src.n.value(N'{Node(c.Name, IsSqlServerCharacterType(c.DataType))}','{c.JsonParseType}')", c)} AS {alias}";
         }));
     }
 
@@ -1488,11 +1519,13 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns)}) THEN
 
     // The <c n="name"> element's text, as an XPath written inside a SQL string literal. XPath has no escape for the quote
     // that delimits a string, so a name holding a double quote is a concat() of its pieces; the literal doubles the quote.
-    internal static string XPathNode(string name)
+    // An empty element has no text node, so a column that can hold an empty string or no bytes is read by the element itself.
+    // For any other type an empty element is no value, as it always was.
+    internal static string XPathNode(string name, bool canBeEmpty = false)
     {
         var test = !name.Contains('"') ? $"\"{name}\""
             : "concat(" + string.Join(",'\"',", name.Split('"').Select(part => $"\"{part}\"")) + ")";
-        return $"c[@n={test}]/text()".Replace("'", "''");
+        return $"c[@n={test}]{(canBeEmpty ? "" : "/text()")}".Replace("'", "''");
     }
 
     internal static string MyQuote(string name) => $"`{Identifier.EscapeDelimited(name, Platform.MySQL)}`";
@@ -1670,7 +1703,9 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             ? $"{{{{{contentToken}}}}}"
             : tableData?.Replace("'", "''");
         var tag = PostgreSqlDataBlockTag(jsonValue);
-        var dataLiteral = ContentMark(contentFileToken, tokenizeScripts, tableData, isXml, declaredColumns, Platform.PostgreSQL, shape.Columns.Select(c => c.Name)) + $"'{jsonValue}'";
+        var dataLiteral = DataLiteral(ContentMark(contentFileToken, tokenizeScripts, tableData, isXml, declaredColumns, Platform.PostgreSQL, shape.Columns.Select(c => c.Name)) + $"'{jsonValue}'",
+            "", contentFileToken != null && !tokenizeScripts);
+        if (!isXml && dataLiteral.StartsWith("REPLACE(", StringComparison.Ordinal)) dataLiteral += "::JSON";
 
         var modernDelete = pgServerVersionNum == 0 || pgServerVersionNum >= 17;
         // PostgreSQL MERGE is a v15 feature; below 15 the upsert is emitted as an UPDATE then an INSERT ... WHERE
@@ -1863,7 +1898,11 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         {
             var setClause = string.Join(",\n", updateColumns.Select(c => $"    {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"));
             var whereChanged = UpdateComparePostgreSql(shape, updateColumns);
+            var target = $"{only}{PgObjectName(destSchema, tableName)} AS \"Target\"";
             updateSql = $@"
+IF EXISTS (SELECT 1 FROM {target} JOIN {source} ON {matchColumns} WHERE {whereChanged} GROUP BY ""Target"".tableoid, ""Target"".ctid HAVING COUNT(*) > 1) THEN
+  RAISE EXCEPTION 'two rows of the data would change the same row of {PgObjectName(destSchema, tableName).Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
+END IF;
 UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
    SET
 {setClause}
@@ -2017,14 +2056,14 @@ ORDER BY rulename;";
     private static string BuildXmlColumnsPostgreSql(List<MergeColumnInfo> columns) =>
         string.Join(",\n         ", columns.SelectMany(c =>
             !RequiresXmlColumnTransformPostgreSql(c)
-                ? new[] { $"{PgQuote(c.Name)} {c.JsonParseType} PATH '{XPathNode(c.Name)}'" }
+                ? new[] { $"{PgQuote(c.Name)} {c.JsonParseType} PATH '{XPathNode(c.Name, CanBeEmptyPostgreSql(c))}'" }
                 : c.IsGeometry
                     ? new[]
                       {
                           $"{PgQuote(c.Name)} text PATH '{XPathNode(c.Name)}'",
                           $"{PgQuote(c.Name + ".STSrid")} text PATH '{XPathNode(c.Name + ".STSrid")}'"
                       }
-                    : new[] { $"{PgQuote(c.Name)} text PATH '{XPathNode(c.Name)}'" }));
+                    : new[] { $"{PgQuote(c.Name)} text PATH '{XPathNode(c.Name, CanBeEmptyPostgreSql(c))}'" }));
 
     // B1: same udt_name test GetJsonColumnDefinitionsPostgreSql uses for the array case
     // (LEFT(udt_name,1)='_' — PostgreSQL's own array-of-type naming convention), ported to C# rather than
@@ -2043,7 +2082,9 @@ ORDER BY rulename;";
     }
 
     internal static bool RequiresXmlColumnTransformPostgreSql(MergeColumnInfo c) =>
-        c.IsGeometry || c.IsBinary || c.DataType.StartsWith("_", StringComparison.Ordinal) || c.DataType == "char";
+        c.IsGeometry || c.IsBinary || c.DataType.StartsWith("_", StringComparison.Ordinal) || c.DataType is "char" or "xml";
+
+    internal static bool CanBeEmptyPostgreSql(MergeColumnInfo c) => c.IsBinary || c.DataType is "text" or "varchar" or "bpchar" or "char" or "name" or "citext";
 
     // B1: the per-type expression GetJsonColumnDefinitionsPostgreSql applies to `elem ->> 'col'`,
     // reapplied here to xmltable()'s text output for the same three cases — ST_GeomFromText, decode(...,
@@ -2061,6 +2102,8 @@ ORDER BY rulename;";
                    $"ELSE STRING_TO_ARRAY({raw}, '*,*', '*NULL_VALUE_REPRESENTATION*')::{c.JsonParseType} END";
         if (c.DataType == "char")
             return $"CASE WHEN {raw} ~ '^-[0-9]+$' THEN ({raw}::int)::\"char\" ELSE {raw}::\"char\" END";
+        // xmltable reads a node into an xml column as markup, so the text would arrive with its < as &lt;.
+        if (c.DataType == "xml") return $"XMLPARSE(CONTENT {raw})";
         return raw;
     }
 
@@ -2261,12 +2304,17 @@ ORDER BY rulename;";
             KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
             portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText);
         var mark = ContentMark(contentFileToken, tokenizeScripts, tableData, false, declaredColumns, Platform.MySQL, columns.Select(c => c.Name));
+        // A delivery is one transaction of SchemaQuench's own; a script of DataTongs' brings one.
+        var (begin, end) = contentFileToken == null ? ("", "") : (ScriptTransactionMySql + "\n", "COMMIT;\n");
         if (chunked)
-            return start + BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter, mark);
+            return start + begin + BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter, mark) + end;
 
         var statements = (mergeUpdate ? merge.Update() : "") + merge.Insert() + (mergeDelete ? "\n" + merge.Delete(mergeFilter) : "");
-        return start + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken, mark);
+        return start + begin + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken, mark) + end;
     }
+
+    /// <summary>Opens the transaction of a MySQL or MariaDB merge script, whose update, insert and delete are statements of their own. SchemaQuench rolls it back when the script fails.</summary>
+    internal const string ScriptTransactionMySql = "START TRANSACTION; -- a row the table refuses leaves no other change behind";
 
     /// <summary>The session variable in which a MariaDB merge counts the rows left because the file holds their JSON value as a string of its text.</summary>
     internal const string HeldAsTextRows = "@_ss_json_held_as_text";
@@ -2290,6 +2338,10 @@ ORDER BY rulename;";
         bool InData(string name) => columns.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
         var keys = ParseKeyColumnsMySql(keyColumns);
         if (keys.Count > 0 && keys.All(InData)) return keyColumns;
+        var known = keys.Count == 0 ? [] : ContentKeys.ColumnNames(Platform.MySQL, cmd, databaseName, tableName);
+        var unknown = known.Count == 0 ? [] : keys.Where(k => !known.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
+        if (unknown.Count > 0)
+            throw new InvalidOperationException($"The rows cannot be matched by {string.Join(", ", unknown.Select(MyQuote))}: table {MyQuote(tableName)} has no such column.");
 
         BindIdentifierParameters(cmd, ("@db", databaseName), ("@table", tableName));
         cmd.CommandText = $"""
@@ -2362,25 +2414,30 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
 
         private static string AndReadWhole(MySqlColumnInfo c) => MisreadMySql(c) is { } misread ? $" AND NOT {misread}" : "";
 
+        // An UPDATE takes any one of the delivered rows that match a row; the other engines' MERGE refuses to change it twice.
+        // The CAST is an error in an UPDATE under strict mode, and the server's message quotes the text.
+        private const string OnlyRowOfItsKey = "IF(jt.`_ss_same_key` > 1, CAST('two rows of the data have the same key' AS DECIMAL), 1)";
+
         /// <summary>Updates the rows whose key is in the data and whose values differ from it.</summary>
         public string Update()
         {
             var updatable = _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
             if (_keys.Count == 0 || updatable.Count == 0) return "";
+            var source = $"(\n  SELECT jt.*, COUNT(*) OVER (PARTITION BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "jt").Delivered))}) AS `_ss_same_key`\n  FROM {_source}) AS jt";
             // STRAIGHT_JOIN reads the delivered rows first and finds each by its key. A script for another server compares a
             // text key under a collation that server's column may not have, which no index answers and an UPDATE cannot hash,
             // so its delivered rows are paired with the stored keys first; the LIMIT keeps the pairing a step of its own.
             var paired = _portableCollation && _keys.Any(k => MySqlCharacterTypes.Contains(Column(k).DataType));
             var rows = !paired
-                ? _source
-                : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"K.{MyQuote(k)} AS `_ss_key_{i}`"))}\n  FROM {_source}\n" +
+                ? source
+                : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"K.{MyQuote(k)} AS `_ss_key_{i}`"))}\n  FROM {source}\n" +
                   $"  JOIN {_table} K ON {Match("jt", "K")}\n  LIMIT 18446744073709551615) AS jt";
             var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
             var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
             var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
             return count + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
-                   $"WHERE NOT ({string.Join("\n      AND ", updatable.Select(Unchanged))});\n";
+                   $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey});\n";
         }
 
         // JSON_EXTRACT(x, '$') normalises a document, so one that differs only in form keeps the stored text. It works on
@@ -2397,13 +2454,13 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private string Unchanged(MySqlColumnInfo c) =>
             SameValueMySql(c, $"Target.{MyQuote(c.Name)}", _isMariaDb, IsHeldAsText(c)) + (_hasTextTwins ? AndReadWhole(c) : "");
 
-        /// <summary>Inserts the rows whose key is not in the table, with <paramref name="asNull"/> columns as NULL.</summary>
+        /// <summary>Inserts the rows whose key is not in the table, or without a key the rows it does not hold as they are, with <paramref name="asNull"/> columns as NULL.</summary>
         public string Insert(ISet<string> asNull = null)
         {
             var values = _columns.Select(c => asNull?.Contains(c.Name) == true ? "NULL" : Value(c));
-            return $"INSERT INTO {_table} ({string.Join(", ", _columns.Select(c => MyQuote(c.Name)))})\n" +
-                   $"SELECT {string.Join(", ", values)}\nFROM {_source}" +
-                   (_keys.Count == 0 ? "" : $"\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")})") + ";\n";
+            var held = _keys.Count > 0 ? Match("jt") : string.Join(" AND ", _columns.Select(Unchanged));
+            var names = string.Join(", ", _columns.Select(c => MyQuote(c.Name)));
+            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {_source}\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {held});\n";
         }
 
         /// <summary>Deletes the rows whose key the data does not hold.</summary>
@@ -3074,7 +3131,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
-            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {mark}'{EscapeMySqlPayload(chunk)}';\n");
+            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {DataLiteral($"{mark}'{EscapeMySqlPayload(chunk)}'", "", mark.Length > 0)};\n");
             if (mergeUpdate) sb.Append(merge.Update());
             sb.Append(merge.Insert());
             if (mergeDelete) sb.Append(merge.KeepKeys());
@@ -3103,7 +3160,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             // interpretation of \n, \t, \', etc. in JSON data containing XML, file paths,
             // or other content with backslashes.
             var escapedData = (tableData ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = {mark}'{escapedData}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = {DataLiteral($"{mark}'{escapedData}'", "", contentFileToken != null)};");
         }
         sb.AppendLine();
         sb.Append(sqlStatement);

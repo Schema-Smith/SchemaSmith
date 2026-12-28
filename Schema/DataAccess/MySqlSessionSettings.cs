@@ -119,11 +119,14 @@ public static class MySqlSessionSettings
     public static string WithTimeZone(string script, string offset)
     {
         RequireOffset(offset);
-        return "SET @ss_saved_time_zone = @@SESSION.time_zone;\n" +
+        return $"SET {SavedTimeZone} = @@SESSION.time_zone;\n" +
                $"SET SESSION time_zone = '{offset}';\n" +
                script.TrimEnd() + "\n" +
-               "SET SESSION time_zone = @ss_saved_time_zone;\n";
+               $"SET SESSION time_zone = {SavedTimeZone};\n";
     }
+
+    /// <summary>The session variable that holds the zone a script puts back at its end.</summary>
+    internal const string SavedTimeZone = "@ss_saved_time_zone";
 
     private static void RequireOffset(string offset)
     {

@@ -3,6 +3,41 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL before 15, MySQL and MariaDB: two rows of a content file that would change the same row are refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: `SelectColumns` applies to `Xml` extraction too",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "An empty element in `Xml` content is an empty string",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL" ],
+      "where": "content file",
+      "properties": [ "DataDelivery" ],
+      "fingerprint": "An empty <c> element for a text column in an Xml content file. 2026.12.0 delivered it as NULL.",
+      "rewrite": "Leave the element out of the row to deliver NULL."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A blank content file stops the delivery",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: data delivery sees a change of only case, a space at the end, or an SRID",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a name in `SelectColumns` or `MatchColumns` that is no column is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "`{{SchemaName}}` in a table's file is replaced in any letter case",
       "packageFormat": true,
       "platforms": [ "SqlServer", "PostgreSQL" ],

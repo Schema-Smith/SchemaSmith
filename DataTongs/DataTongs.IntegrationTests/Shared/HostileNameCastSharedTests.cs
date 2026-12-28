@@ -169,7 +169,6 @@ public abstract class HostileNameCastSharedTests
         using (var probe = _connection.CreateCommand())
             if (Platform == Platform.MySQL && TargetVersionDetector.Detect(probe, Platform, Database).ServerComparable is > 0 and < 800)
                 Assert.Ignore("DataTongs writes no merge script below MySQL 8.0, by design.");
-        if (encoding == "Xml" && Platform == Platform.SqlServer) Assert.Ignore("SQL Server's Xml extraction does not use SelectColumns.");
         if (encoding == "Xml" && tokenized && Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("DataTongs refuses a tokenized Xml script here.");
         var table = Qualified("narrow");
         File.WriteAllText(Path.Join(_outputDir, "Template.json"), "{ \"Name\": \"Main\" }");
@@ -242,7 +241,7 @@ public abstract class HostileNameCastSharedTests
 
     protected (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables) => Cast(encoding, _ => { }, tables);
 
-    private (List<string> Errors, List<string> Progress) Cast(string encoding, Action<IConfiguration> configure, params string[] tables)
+    protected (List<string> Errors, List<string> Progress) Cast(string encoding, Action<IConfiguration> configure, params string[] tables)
     {
         var errors = new List<string>();
         var progress = new List<string>();
@@ -299,6 +298,8 @@ public abstract class HostileNameCastSharedTests
         while (reader.Read()) rows.Add(string.Join(":", Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetValue(i))));
         return string.Join("|", rows);
     }
+
+    protected string Contents() => File.ReadAllText(Directory.GetFiles(_outputDir, "*.tabledata").Single());
 
     protected object Scalar(string sql)
     {

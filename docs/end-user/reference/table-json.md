@@ -823,6 +823,8 @@ The XML row shape is a documented, stable contract -- one `<c>` element per colu
 ```
 
 - An **absent `<c>`** is `NULL` (row `B002` above has no `price`).
+- An **empty `<c>`** in a text or binary column is an empty value: `<c n="name"></c>` stores an empty string. Spaces are kept. Write a carriage return as `&#xD;`, because XML turns a plain one into a line feed.
+- A **table without rows** is `<rows></rows>` (`[]` in `Json`). A blank file stops the delivery with exit code `2`, so a file that was emptied by mistake deletes nothing.
 - **Binary** columns are base64; **geometry/geography** is WKT with a companion `<c n="Column.STSrid">` carrying the SRID, which every engine's extraction produces; **dates** are ISO-8601.
 - A **JSON** column's value is its JSON text, so a string keeps its quotes: `<c n="Doc">"open"</c>`, `<c n="Doc">{"a": 1}</c>`, `<c n="Doc">true</c>`. On MySQL and MariaDB, text there that is not JSON arrives as a string; PostgreSQL refuses it.
 

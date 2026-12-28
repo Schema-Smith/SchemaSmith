@@ -3,11 +3,13 @@
 using System;
 using System.Collections.Generic;
 using System.Data;
+using System.Data.Common;
 using System.IO;
 using System.Linq;
 using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
+using Schema.DataAccess;
 using Schema.Domain;
 
 namespace Schema.Utility;
@@ -45,6 +47,25 @@ internal static class GeneratedScriptContent
                 ContentKeys.RefuseMisspelled(content, content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<'), mark.Columns, mark.OtherKeys,
                     mark.File ?? Path.GetFileName(scriptPath));
             }
+    }
+
+    /// <summary>
+    /// Ends what a merge script for MySQL or MariaDB left open when it failed: its transaction, and the time zone it runs in.
+    /// The scripts after it run in the same session.
+    /// </summary>
+    internal static void EndFailedMerge(IDbCommand command, Platform platform, IReadOnlyCollection<string> batches)
+    {
+        if (platform.GetBasePlatform() != Platform.MySQL) return;
+        if (batches.Any(b => b.Contains(MergeScriptHelper.ScriptTransactionMySql, StringComparison.Ordinal))) Run("ROLLBACK");
+        if (batches.Any(b => b.Contains(MySqlSessionSettings.SavedTimeZone, StringComparison.Ordinal)))
+            Run($"SET SESSION time_zone = IFNULL({MySqlSessionSettings.SavedTimeZone}, @@SESSION.time_zone)");
+
+        void Run(string sql)
+        {
+            command.CommandText = sql;
+            try { command.ExecuteNonQuery(); }
+            catch (DbException) { /* The session is gone, and both went with it. The script's own error is the one to report. */ }
+        }
     }
 
     private static string Literal(string sql, int from, bool backslashEscapes)

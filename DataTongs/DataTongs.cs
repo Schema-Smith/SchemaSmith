@@ -549,7 +549,9 @@ public class DataTongs
 
         if (noRows)
         {
-            _progressLog.Info($"    No rows found for {displayName}. Skipping merge script.");
+            var oldScript = Path.Join(run.ScriptPath, $"Populate {encodedDisplayName}.sql");
+            var holdsOldRows = run is { OutputScripts: true, TokenizeScripts: false } && FileWrapper.GetFromFactory().Exists(oldScript);
+            _progressLog.Info($"    No rows found for {displayName}.{(holdsOldRows ? "" : " Skipping merge script.")}");
 
             if (run.OutputContents)
             {
@@ -557,6 +559,13 @@ public class DataTongs
                 var emptyContentFilePath = Path.Join(run.ContentsPath, contentFileToken);
                 _progressLog.Info($"    Writing contents to : {emptyContentFilePath}");
                 FileWrapper.GetFromFactory().WriteAllText(emptyContentFilePath, run.ExtractAsXml ? "<rows></rows>" : "[]");
+            }
+
+            if (holdsOldRows)
+            {
+                _progressLog.Warn($"    {displayName} has no rows any more. The merge script an earlier run wrote for it holds rows, so it is written again without them.");
+                WriteMergeScript(cmd, table, run, querySchema, tableName, run.ExtractAsXml ? "<rows></rows>" : "[]", keyColumns, null,
+                    encodedDisplayName, contentFileToken, null);
             }
 
             return true;
@@ -610,12 +619,18 @@ public class DataTongs
     private (string TableData, string Columns) ExtractTableData(IDbCommand cmd, TableConfig table, CastRun run,
         string tableSchema, string querySchema, string tableName, string orderColumns, string displayName)
     {
-        RefuseSridClash(cmd, table, run, querySchema, tableName);
+        RefuseSridClash(cmd, table, querySchema, tableName);
 
         // Native producer on SQL Server: the delivery XML shape the legacy-tier shred consumes directly.
         if (run.ExtractAsXml && _platform.GetBasePlatform() == Platform.SqlServer)
-            return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter),
-                SelectListNames(GetSelectColumns(cmd, querySchema, tableName), _platform));
+        {
+            if (string.IsNullOrWhiteSpace(table.SelectColumns))
+                return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter),
+                    SelectListNames(GetSelectColumns(cmd, querySchema, tableName), _platform));
+            var selected = ResultColumnsSqlServer(cmd, table.SelectColumns, tableSchema, tableName);
+            return (GetSelectedDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter, table.SelectColumns, selected),
+                NameList(selected.Where(IsDeliverableSqlServer).Select(c => c.Name)));
+        }
 
         // Every other engine has no native XML producer: the Json extraction is converted into the delivery XML shape,
         // so the file deploys through the SQL Server shred.
@@ -638,7 +653,7 @@ public class DataTongs
             return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, KeysOf(tableData, table, run));
         var names = string.IsNullOrWhiteSpace(table.SelectColumns)
             ? SelectListNames(selectColumns, _platform)
-            : ResultNamesSqlServer(cmd, selectColumns, tableSchema, tableName);
+            : NameList(ResultColumnsSqlServer(cmd, selectColumns, tableSchema, tableName).Where(c => c.Name.Length > 0).Select(c => c.Name));
         return (tableData, names);
     }
 
@@ -650,23 +665,23 @@ public class DataTongs
 
     private string NameList(IEnumerable<string> names) => names == null ? null : string.Join(",", names.Select(n => n.IndexOfAny([',', '[', ']', '"', '`']) < 0 ? n : Delimited(n, _platform)));
 
-    // A hand-written SelectColumns can hold any expression, so the server names what it selects.
-    private string ResultNamesSqlServer(IDbCommand cmd, string selectColumns, string tableSchema, string tableName)
+    // A hand-written SelectColumns can hold any expression, so the server names what it selects, and gives its type.
+    private List<ColumnInfo> ResultColumnsSqlServer(IDbCommand cmd, string selectColumns, string tableSchema, string tableName)
     {
         cmd.CommandText = $"SELECT {selectColumns} FROM [{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}] WITH (NOLOCK) WHERE 1 = 0";
-        List<string> names;
+        List<(string Name, string Type)> columns;
         using (var reader = cmd.ExecuteReader())
-            names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).Where(n => n.Length > 0).ToList();
-        return NameList(ContentKeys.Align(names, ContentKeys.ColumnNames(_platform, cmd, tableSchema, tableName), tableName));
+            // A CLR type comes back as database.sys.geography.
+            columns = Enumerable.Range(0, reader.FieldCount).Select(i => (reader.GetName(i), reader.GetDataTypeName(i).Split('.')[^1])).ToList();
+        var names = ContentKeys.Align(columns.Select(c => c.Name).ToList(), ContentKeys.ColumnNames(_platform, cmd, tableSchema, tableName), tableName);
+        return names.Zip(columns, (name, column) => new ColumnInfo { Name = name, DataType = column.Type }).ToList();
     }
 
-    // A hand-written SelectColumns can give the columns any name, but SQL Server's Xml extraction does not use it. MySQL
-    // checks the columns it is about to read.
-    private void RefuseSridClash(IDbCommand cmd, TableConfig table, CastRun run, string querySchema, string tableName)
+    // A hand-written SelectColumns can give the columns any name. MySQL checks the columns it is about to read.
+    private void RefuseSridClash(IDbCommand cmd, TableConfig table, string querySchema, string tableName)
     {
         var platform = _platform.GetBasePlatform();
-        var ownNames = !string.IsNullOrWhiteSpace(table.SelectColumns) && !(run.ExtractAsXml && platform == Platform.SqlServer);
-        if (platform == Platform.MySQL || ownNames) return;
+        if (platform == Platform.MySQL || !string.IsNullOrWhiteSpace(table.SelectColumns)) return;
         MergeScriptHelper.RefuseSridClash(_platform, MergeScriptHelper.GetColumnMetadata(_platform, cmd, querySchema, tableName));
     }
 
@@ -1165,6 +1180,25 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         return FormatJsonResult(cmd.ExecuteScalar()?.ToString() ?? "");
     }
 
+    // Each column is read in the form its type needs, so an entry has to be a column: with its name as an alias at most.
+    private static readonly Regex AliasedColumnMySql = new(@"^(?<column>`(?:[^`]|``)+`|[^\s`]+)(?:\s+AS)?\s+(?<alias>`(?:[^`]|``)+`|[^\s`]+)$",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    internal static HashSet<string> SelectedColumnsMySql(string selectColumns, IReadOnlyCollection<string> columns, string tableName)
+    {
+        var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in Identifier.SplitDelimitedList(selectColumns, Platform.MySQL).Select(e => e.Trim()).Where(e => e.Length > 0))
+        {
+            var aliased = AliasedColumnMySql.Match(entry);
+            var name = Identifier.Unwrap(aliased.Success ? aliased.Groups["column"].Value : entry, Platform.MySQL);
+            var renamed = aliased.Success && !name.Equals(Identifier.Unwrap(aliased.Groups["alias"].Value, Platform.MySQL), StringComparison.OrdinalIgnoreCase);
+            if (renamed || !columns.Contains(name, StringComparer.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"SelectColumns entry '{entry}' is not a column of `{tableName}` that can be extracted. On MySQL and MariaDB each entry is the name of one; an expression is not read.");
+            selected.Add(name);
+        }
+        return selected;
+    }
+
     internal string GetTableDataJsonMySql(IDbCommand cmd, string databaseName,
         string tableName, string orderColumns, string filter, string configSelectColumns, bool? isMariaDb = null)
     {
@@ -1177,10 +1211,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         var columns = GetMySqlColumnInfo(cmd, databaseName, tableName);
         if (!string.IsNullOrWhiteSpace(configSelectColumns))
         {
-            var selected = configSelectColumns.Split(',')
-                .Select(c => c.Trim().Trim('`'))
-                .Where(c => !string.IsNullOrWhiteSpace(c))
-                .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            var selected = SelectedColumnsMySql(configSelectColumns, columns.Select(c => c.Name).ToList(), tableName);
             columns = columns.Where(c => selected.Contains(c.Name)).ToList();
         }
         MergeScriptHelper.RefuseSridClash(_platform, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList());
@@ -1255,6 +1286,37 @@ ORDER BY {orderColumns};";
         string orderColumns, string filter)
     {
         var columns = GetSqlServerColumnInfo(cmd, tableSchema, tableName);
+        var where = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
+        var source = $"[{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}] AS t WITH (NOLOCK)\r\n  {where}";
+        return ReadXmlSqlServer(cmd, tableSchema, tableName, columns, source, orderColumns);
+    }
+
+    // The configured list read as a derived table whose columns are named here, by position, so any expression, TOP or
+    // DISTINCT in it goes through the same value forms as a whole table does.
+    private string GetSelectedDataXmlSqlServer(IDbCommand cmd, string tableSchema, string tableName, string orderColumns, string filter,
+        string selectColumns, List<ColumnInfo> selected)
+    {
+        var unnamed = selected.FindIndex(c => c.Name.Length == 0);
+        if (unnamed >= 0) throw new DataException($"column {unnamed + 1} of SelectColumns has no name; give the expression one with AS");
+
+        var where = string.IsNullOrWhiteSpace(filter) ? "" : $" WHERE {filter}";
+        // An ORDER BY is allowed inside only with a TOP, whose rows it chooses.
+        var innerOrder = TopSelect.IsMatch(selectColumns) ? $" ORDER BY {orderColumns}" : "";
+        var names = string.Join(", ", selected.Select(c => $"[{Identifier.EscapeDelimited(c.Name, Platform.SqlServer)}]"));
+        var source = $"(SELECT {selectColumns} FROM [{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}] WITH (NOLOCK)"
+                     + $"{where}{innerOrder}) AS t({names})";
+        var keys = Identifier.SplitDelimitedList(orderColumns, Platform.SqlServer).Select(k => Identifier.Unwrap(k, Platform.SqlServer))
+            .Select(k => selected.Find(c => c.Name == k) ?? selected.Find(c => c.Name.Equals(k, StringComparison.OrdinalIgnoreCase)))
+            .Where(c => c != null).Select(c => $"t.[{Identifier.EscapeDelimited(c.Name, Platform.SqlServer)}]");
+        return ReadXmlSqlServer(cmd, tableSchema, tableName, selected.Where(IsDeliverableSqlServer).ToList(), source, string.Join(", ", keys));
+    }
+
+    private static readonly Regex TopSelect = new(@"^\s*(?:(?:ALL|DISTINCT)\s+)?TOP\b", RegexOptions.CultureInvariant | RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
+    private static bool IsDeliverableSqlServer(ColumnInfo column) => column.DataType.ToLowerInvariant() is not ("sql_variant" or "rowversion" or "timestamp");
+
+    private static string ReadXmlSqlServer(IDbCommand cmd, string tableSchema, string tableName, List<ColumnInfo> columns, string source, string orderColumns)
+    {
         if (columns.Count == 0) return "";
 
         // Style 3 (17 significant digits, lossless) is SQL Server 2016+, and an unknown style is an error, so it is
@@ -1262,7 +1324,6 @@ ORDER BY {orderColumns};";
         cmd.CommandText = "SELECT CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), 4) AS INT)";
         var floatStyle = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) >= 13 ? 3 : 2;
         var fragments = string.Join(",\r\n        ", columns.Select(c => BuildSqlServerXmlValueFragment(c, floatStyle)));
-        var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
         // QUOTED_IDENTIFIER ON is required for the XML data-type methods used below.
         cmd.CommandText = $@"
@@ -1276,9 +1337,8 @@ SELECT CAST((
      WHERE x.v IS NOT NULL
        FOR XML PATH('c'), TYPE
   )
-    FROM [{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}] AS t WITH (NOLOCK)
-  {whereClause}
-   ORDER BY {orderColumns}
+    FROM {source}
+   {(orderColumns.Length == 0 ? "" : $"ORDER BY {orderColumns}")}
      FOR XML PATH('row'), ROOT('rows')
 ) AS NVARCHAR(MAX))
 ";
@@ -1288,7 +1348,7 @@ SELECT CAST((
         }
         catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == XmlCannotHoldCharacter)
         {
-            throw new DataException(XmlCannotHoldMessage(cmd, columns, floatStyle, tableSchema, tableName, whereClause, e.Message), e);
+            throw new DataException(XmlCannotHoldMessage(cmd, columns, floatStyle, tableSchema, tableName, source, e.Message), e);
         }
     }
 
@@ -1297,7 +1357,7 @@ SELECT CAST((
 
     // SQL Server names no column in the refusal, so each column is tried alone to find the ones that hold such a character.
     private static string XmlCannotHoldMessage(IDbCommand cmd, IEnumerable<ColumnInfo> columns, int floatStyle, string tableSchema,
-        string tableName, string whereClause, string serverMessage)
+        string tableName, string source, string serverMessage)
     {
         var table = $"[{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}]";
         var offending = new List<string>();
@@ -1307,8 +1367,7 @@ SELECT CAST((
 SET QUOTED_IDENTIFIER ON;
 SELECT CAST((
   SELECT (SELECT x.v AS [*] FROM (VALUES {BuildSqlServerXmlValueFragment(column, floatStyle)}) AS x(n, v) WHERE x.v IS NOT NULL FOR XML PATH('c'), TYPE)
-    FROM {table} AS t WITH (NOLOCK)
-  {whereClause}
+    FROM {source}
      FOR XML PATH('row'), ROOT('rows')
 ) AS NVARCHAR(MAX))";
             try

@@ -96,7 +96,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 |-------|------|---------|-------------|
 | `Name` | string | _(required)_ | Table name in `schema.table` format. If no schema prefix is given, the platform default is assumed (`dbo` on SQL Server, `public` on PostgreSQL, the connection database on MySQL). On MySQL and MariaDB a prefix names a database, and must be `Source:Database`: a table of another one is refused, exit code `2`, before anything is written. |
 | `KeyColumns` | string | _(auto-detected)_ | Comma-separated column names for the row-matching key. When blank, auto-detected from the table's primary key or, on SQL Server and PostgreSQL, a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. Prefix a column with `*` for NULL-safe comparison on nullable keys. |
-| `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. A generated merge script then writes the selected columns and no others. SQL Server with `DeliveryEncoding` `Xml` does not use this setting: every column is extracted. |
+| `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. A generated merge script then writes the selected columns and no others. Include the key columns, or the rows cannot be matched. On SQL Server and PostgreSQL an entry can be an expression with an alias. On MySQL and MariaDB each entry is the name of a column, and any other stops the table with exit code `2`. |
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
 | `MergeType` | string | _(derived)_ | Per-table override for the `DataDelivery:MergeType` default. Values: `None`, `Insert`, `Insert/Update`, `Insert/Update/Delete`. When blank, derived from global `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete`. |
 
@@ -239,6 +239,7 @@ MySQL and MariaDB have no `MERGE` statement. The rows go into a `@json_data` ses
 ```sql
 SET @ss_saved_time_zone = @@SESSION.time_zone;
 SET SESSION time_zone = '+00:00';
+START TRANSACTION;
 SET @json_data = '[{"shipper_id":1,"company_name":"Speedy Express","phone":"(503) 555-9831"},
 {"shipper_id":2,"company_name":"United Package","phone":"(503) 555-3199"}]';
 
@@ -265,11 +266,12 @@ DELETE Target FROM `shippers` Target                   -- if MergeDelete
 WHERE NOT EXISTS (
   SELECT 1 FROM JSON_TABLE(<as above>) AS jt
   WHERE Target.`shipper_id` = jt.`shipper_id`);
+COMMIT;
 
 SET SESSION time_zone = @ss_saved_time_zone;
 ```
 
-Text is read whole and a value its type cannot hold is an error, so the table refuses what does not fit instead of storing part of it. On MariaDB, whose `JSON_TABLE` changes some values to fit without an error, a script also reads each such value as text and stores that. The script is not one transaction: a refused `INSERT` leaves the `UPDATE` before it in place. A [`DataDelivery` block](table-json.md#datadelivery) delivers the same rows in one.
+Text is read whole and a value its type cannot hold is an error, so the table refuses what does not fit instead of storing part of it. On MariaDB, whose `JSON_TABLE` changes some values to fit without an error, a script also reads each such value as text and stores that. The script is one transaction, and when a statement in it fails, SchemaQuench rolls all of it back. If you run it by hand and it fails, run `ROLLBACK`.
 
 > **Scripts from an earlier version:** a script that DataTongs 2026.12.0 or earlier generated keeps its old statements, and what they did wrong, until you generate it again. Generate it again if the table has a `BINARY` or `VARBINARY` key and deletes are on: the old one removes every row of such a table.
 

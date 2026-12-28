@@ -946,19 +946,33 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
     }
 
     [Test]
-    public void BuildMergeScript_InsertUpdate_WithNoKey_InsertsEveryRow()
+    public void BuildMergeScript_InsertUpdate_WithNoKey_InsertsTheRowsTheTableDoesNotHold()
     {
-        // Arrange
         using var command = _connection.CreateCommand();
-        var tableData = @"[{""country"":""Updated Country"",""last_update"":""2024-01-01 00:00:00""}]";
+        var table = $"_test_no_key_{Guid.NewGuid():N}".Substring(0, 40);
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{table}` (country VARCHAR(50), n INT); INSERT INTO `{_testDb}`.`{table}` VALUES ('A', 1), ('A', 2)";
+        command.ExecuteNonQuery();
+        try
+        {
+            for (var run = 1; run <= 2; run++)
+            {
+                var script = BuildMergeScript(command, _testDb, table, @"[{""country"":""A"",""n"":1},{""country"":""A"",""n"":3},{""country"":null,""n"":4}]",
+                    "", true, false, false, false, null!);
+                foreach (var batch in script.Split(new[] { ";\r\n", ";\n" }, StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+                {
+                    command.CommandText = batch;
+                    command.ExecuteNonQuery();
+                }
 
-        // Act
-        var script = BuildMergeScript(command, _testDb, "country",
-            tableData, "", true, false, false, false, null!);
-
-        // Assert
-        Assert.That(script, Does.Contain($"INSERT INTO `{_testDb}`.`country`"));
-        Assert.That(script, Does.Not.Contain("UPDATE").And.Not.Contain("NOT EXISTS"));
+                command.CommandText = $"SELECT GROUP_CONCAT(IFNULL(country, '-'), n ORDER BY n) FROM `{_testDb}`.`{table}`";
+                Assert.That(command.ExecuteScalar(), Is.EqualTo("A1,A2,A3,-4"), $"run {run}");
+            }
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE `{_testDb}`.`{table}`";
+            command.ExecuteNonQuery();
+        }
     }
 
     [Test]

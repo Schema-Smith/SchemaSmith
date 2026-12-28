@@ -3467,6 +3467,7 @@ ORDER BY po.ObjectName"
             if (destCmd.Connection is { State: not ConnectionState.Open } connection) newSession = Reopen(connection);
             // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
             else if (ex is ScriptTimeoutException) newSession = true;
+            else GeneratedScriptContent.EndFailedMerge(destCmd, _product.Platform, script.Batches);
         }
         finally
         {
