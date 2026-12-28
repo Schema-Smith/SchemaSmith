@@ -8,10 +8,7 @@ namespace Schema.Utility;
 
 public static class InternalExtendedProperties
 {
-    public static readonly HashSet<string> Names =
-        new(StringComparer.OrdinalIgnoreCase) { "ProductName" };
-
-    public static bool IsInternal(string name) => Names.Contains(name);
+    public static readonly HashSet<string> Names = new(StringComparer.Ordinal) { "ProductName" };
 
     public static string SqlExclusionFilter =>
         string.Join(",", Names.Select(n => $"N'{n}'"));

@@ -246,6 +246,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **MySQL and MariaDB: `--Drift` accepts a helper database whose name differs from the target's only in case — #1007.** This holds where `lower_case_table_names` is `0`. With `1` or `2` both are one database, and the check still refuses it.
 - **A token that names one table or view holds that one, not another whose name differs only in case — #1008.** `<*SpecificTable*>items` could hold the definition of `Items`, exit code `0`. This also goes for the indexed view and materialized view tokens and their Xml forms.
 - **PostgreSQL: a column moved to a type whose name differs only in case is changed — #1009.** A column that went from `"Status"` to `"STATUS"` stayed as it was on every deploy, exit code `0`. The same goes for a domain's base type.
+- **SchemaTongs extracts a user's own objects whose names resemble SchemaSmith's — #1010.** On MySQL and MariaDB a database named `SchemaSmith` had none of its tables extracted. On PostgreSQL the files of a schema `schemasmith` were never handled as orphans. In a case-sensitive SQL Server database an extended property `productname` was left out.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

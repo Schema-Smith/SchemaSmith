@@ -240,6 +240,11 @@ public class OrphanHandlerTests
         _file.Received().WriteAllText(Arg.Any<string>(), Arg.Is<string>(s => s.Contains($"DROP VIEW IF EXISTS {dropped};")));
     }
 
+    [TestCase("SchemaSmith.hook.sql", true)]
+    [TestCase("schemasmith.v.sql", false)]
+    public void OnPostgreSql_OnlySchemaSmithAsWritten_IsTheToolsOwnSchema(string file, bool excluded) =>
+        Assert.That(OrphanHandler.IsInExcludedNamespace(file, Platform.PostgreSQL), Is.EqualTo(excluded));
+
     [Test]
     public void ANumberedFileWhoseObjectIsStillThere_IsKept()
     {

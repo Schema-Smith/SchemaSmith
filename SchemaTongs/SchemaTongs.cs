@@ -1654,6 +1654,7 @@ SELECT s.name, s.schema_id
         command.CommandText = $@"
 SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
   FROM sys.fn_listextendedproperty(NULL, N'{level0Type}', N'{EscapeSql(level0Name)}', {fnLevel1Type}, {fnLevel1Name}, {fnLevel2Type}, {fnLevel2Name})
+ WHERE name COLLATE DATABASE_DEFAULT NOT IN ({InternalExtendedProperties.SqlExclusionFilter})
  ORDER BY name";
 
         var properties = new List<(string Name, string Value)>();
@@ -1662,9 +1663,7 @@ SELECT name, CAST(value AS NVARCHAR(MAX)) AS value
             using var reader = command.ExecuteReader();
             while (reader.Read())
             {
-                var name = reader.GetString(0);
-                if (!InternalExtendedProperties.IsInternal(name))
-                    properties.Add((name, reader.GetString(1)));
+                properties.Add((reader.GetString(0), reader.GetString(1)));
             }
         }
         catch (System.Data.Common.DbException)
@@ -5018,7 +5017,6 @@ SELECT TABLE_SCHEMA, TABLE_NAME
   FROM INFORMATION_SCHEMA.TABLES t
   WHERE TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
     AND TABLE_SCHEMA = {MySqlLiteral(targetSchema)}
-    AND TABLE_SCHEMA <> 'SchemaSmith'
     AND TABLE_NAME NOT LIKE 'SchemaSmith\_%'
   ORDER BY TABLE_NAME
 ";

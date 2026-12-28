@@ -49,6 +49,8 @@ public class SchemaApartOnlyInCaseExtractionTests
             Run(cmd, "CREATE TABLE [acme].t (theirs INT NOT NULL)");
             Run(cmd, "CREATE TABLE [acme].only_theirs (id INT NOT NULL)");
             Run(cmd, "CREATE VIEW [Acme].v AS SELECT a.mine, b.theirs FROM [Acme].t a CROSS JOIN [acme].t b");
+            foreach (var (property, value) in new[] { ("productname", "the user''s own"), ("ProductName", "the tool''s") })
+                Run(cmd, $"EXEC sp_addextendedproperty '{property}', '{value}', 'SCHEMA', 'Acme', 'VIEW', 'v'");
         });
     }
 
@@ -131,6 +133,7 @@ public class SchemaApartOnlyInCaseExtractionTests
             Assert.That(Directory.GetFiles(TemplateDir("Tables"), "*.json").Select(Path.GetFileName), Is.EquivalentTo(new[] { "only_mine.json", "t.json" }));
             Assert.That(File.ReadAllText(Path.Join(TemplateDir("Tables"), "t.json")), Does.Contain("mine").And.Not.Contain("theirs"));
             Assert.That(view, Does.Contain("[{{SchemaName}}].t a").And.Contain("[acme].t b"));
+            Assert.That(view, Does.Contain("the user''s own").And.Not.Contain("the tool''s"), "only ProductName, spelled so, is SchemaSmith's own property");
         });
     }
 

@@ -2377,42 +2377,7 @@ public class SchemaTongsTests
     #region Extended Property Filter Tests
 
     [Test]
-    public void GetExtendedProperties_FiltersOutInternalEPs()
-    {
-        lock (FactoryContainer.SharedLockObject)
-        {
-            SetUpMocks();
-            RegisterConfig(Platform.SqlServer);
-            RegisterConnectionFactory(Platform.SqlServer);
-
-            var reader = Substitute.For<IDataReader>();
-            var readCount = 0;
-            reader.Read().Returns(_ =>
-            {
-                readCount++;
-                return readCount <= 2;
-            });
-            reader.GetString(0).Returns("ProductName", "MS_Description");
-            reader.GetString(1).Returns("TestProduct", "A test description");
-
-            _command.StubReaders(reader);
-
-            var tongs = new global::SchemaTongs.SchemaTongs(Platform.SqlServer);
-            var result = tongs.GetExtendedProperties(_command, "SCHEMA", "dbo");
-
-            Assert.Multiple(() =>
-            {
-                Assert.That(result, Does.Contain("MS_Description"));
-                Assert.That(result, Does.Not.Contain("ProductName"));
-            });
-
-            FactoryContainer.Clear();
-            LogFactory.Clear();
-        }
-    }
-
-    [Test]
-    public void GetExtendedProperties_AllInternalEPs_ReturnsEmpty()
+    public void GetExtendedProperties_AsksTheServerToLeaveOutTheToolsOwn_ByItsOwnRuleForCase()
     {
         lock (FactoryContainer.SharedLockObject)
         {
@@ -2427,15 +2392,19 @@ public class SchemaTongsTests
                 readCount++;
                 return readCount <= 1;
             });
-            reader.GetString(0).Returns("ProductName");
-            reader.GetString(1).Returns("TestProduct");
+            reader.GetString(0).Returns("MS_Description");
+            reader.GetString(1).Returns("A test description");
 
             _command.StubReaders(reader);
 
             var tongs = new global::SchemaTongs.SchemaTongs(Platform.SqlServer);
             var result = tongs.GetExtendedProperties(_command, "SCHEMA", "dbo");
 
-            Assert.That(result, Is.EqualTo(""));
+            Assert.Multiple(() =>
+            {
+                Assert.That(result, Does.Contain("MS_Description"));
+                Assert.That(_command.CommandText, Does.Contain("WHERE name COLLATE DATABASE_DEFAULT NOT IN (N'ProductName')"));
+            });
 
             FactoryContainer.Clear();
             LogFactory.Clear();

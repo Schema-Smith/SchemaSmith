@@ -180,7 +180,8 @@ public class OrphanHandler
     internal static bool IsInExcludedNamespace(string path, Platform platform)
     {
         var prefix = platform.GetBasePlatform() == Platform.MySQL ? "SchemaSmith_" : "SchemaSmith.";
-        return Path.GetFileName(path).StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
+        // PostgreSQL's schemasmith is a user's schema, which extraction reads.
+        return Path.GetFileName(path).StartsWith(prefix, platform == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
     }
 
     private static bool IsGatedTableFile(string path, Platform platform)

@@ -32,6 +32,7 @@ public abstract class HostileNameExtractionSharedTests
     private string _extractedTable = Table;
     private string _serverConnection = "";
     private string _productPath = "";
+    private readonly List<string> _warnings = [];
 
     private static string B(string name) => "`" + name.Replace("`", "``") + "`";
 
@@ -57,14 +58,80 @@ public abstract class HostileNameExtractionSharedTests
         LogFactory.Clear();
     }
 
+    // SchemaSmith keeps its own objects in a schema of that name on the other engines; here it is a database like any other.
+    [Test]
+    public void ADatabaseNamedSchemaSmith_HasItsTablesExtracted() => InADatabase("SchemaSmith", database =>
+    {
+        Run($"CREATE TABLE {B(database)}.orders (id INT NOT NULL PRIMARY KEY)");
+        var (errors, tables) = ExtractTables(database);
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Is.Empty);
+            Assert.That(tables, Has.Count.EqualTo(1).And.Some.Contains("orders"));
+        });
+    });
+
+    // The table is still there, so its file is not a removed table's, and the message says why it was not written.
+    [Test]
+    public void ATableExtractionRefuses_KeepsItsFile_AndIsNamedAsNotExtracted() => InADatabase(_db + "r", database =>
+    {
+        Run($"CREATE TABLE {B(database)}.refused (id INT NOT NULL PRIMARY KEY)");
+        ExtractTables(database);
+        Run($"DROP TABLE {B(database)}.refused");
+        Run($"CREATE TABLE {B(database)}.refused (id INT NOT NULL, y INT NOT NULL, PRIMARY KEY (id, y)) PARTITION BY LIST (y) SUBPARTITION BY KEY (id) "
+            + "(PARTITION p0 VALUES IN (1) (SUBPARTITION a0, SUBPARTITION a1))");
+
+        var (errors, tables) = ExtractTables(database, again: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Has.Some.Contains("names its subpartitions"), "setup: the table is refused");
+            Assert.That(tables, Has.Count.EqualTo(1).And.Some.Contains("refused"), "its file is kept");
+            Assert.That(_warnings, Has.Some.Contains("Retained 1 file(s) in Tables for objects this run could not extract").And.Contains("refused.json"), string.Join(" | ", _warnings));
+            Assert.That(_warnings, Has.None.Contains("cannot see its definition"));
+        });
+    });
+
+    private void InADatabase(string database, Action<string> test)
+    {
+        Run($"DROP DATABASE IF EXISTS {B(database)}");
+        Run($"CREATE DATABASE {B(database)}");
+        try
+        {
+            test(database);
+        }
+        finally
+        {
+            Run($"DROP DATABASE IF EXISTS {B(database)}");
+        }
+    }
+
     [Test]
     public void TheTable_IsExtractedUnderItsExactName_WithItsColumn()
     {
-        _productPath = Path.Join(Path.GetTempPath(), $"TongsHostile_{Guid.NewGuid():N}");
-        Directory.CreateDirectory(_productPath);
+        var (errors, tables) = ExtractTables(_db);
+        var table = tables.SingleOrDefault(t => t.Contains("\"Name\": \"" + B(_extractedTable).Replace("\\", "\\\\")));
+        Assert.Multiple(() =>
+        {
+            Assert.That(errors, Is.Empty, "the extraction reported errors");
+            Assert.That(table, Is.Not.Null, $"no table file holds the name; written: {string.Join(" || ", tables)}");
+            Assert.That(table ?? "", Does.Contain("\"Name\": \"" + B(Column).Replace("\\", "\\\\")), "the column");
+        });
+    }
+
+    private (List<string> Errors, List<string> Tables) ExtractTables(string database, bool again = false)
+    {
+        if (!again)
+        {
+            if (Directory.Exists(_productPath)) Directory.Delete(_productPath, true);
+            _productPath = Path.Join(Path.GetTempPath(), $"TongsHostile_{Guid.NewGuid():N}");
+            Directory.CreateDirectory(_productPath);
+        }
         var errors = new List<string>();
-        var errorLog = Substitute.For<ILog>();
-        errorLog.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        _warnings.Clear();
+        var log = Substitute.For<ILog>();
+        log.When(l => l.Error(Arg.Any<object>())).Do(ci => errors.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
+        log.When(l => l.Warn(Arg.Any<object>())).Do(ci => _warnings.Add(ci.ArgAt<object>(0)?.ToString() ?? ""));
 
         lock (FactoryContainer.SharedLockObject)
         {
@@ -77,7 +144,7 @@ public abstract class HostileNameExtractionSharedTests
                 ["Source:Port"] = root[$"{ConfigPrefix}:Port"],
                 ["Source:User"] = root[$"{ConfigPrefix}:User"],
                 ["Source:Password"] = root[$"{ConfigPrefix}:Password"],
-                ["Source:Database"] = _db,
+                ["Source:Database"] = database,
                 ["Product:Path"] = _productPath,
                 ["Product:Name"] = "HostileProduct",
                 ["Template:Name"] = "Main",
@@ -89,21 +156,14 @@ public abstract class HostileNameExtractionSharedTests
                 values[$"Source:ConnectionProperties:{kv.Key}"] = kv.Value;
             FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder().AddInMemoryCollection(values).Build());
             FactoryContainer.Register(Substitute.For<IEnvironment>());
-            LogFactory.Register("ErrorLog", errorLog);
-            LogFactory.Register("ProgressLog", Substitute.For<ILog>());
+            LogFactory.Register("ErrorLog", log);
+            LogFactory.Register("ProgressLog", log);
 
             new global::SchemaTongs.SchemaTongs(Platform).CastTemplate();
         }
 
         var tablesDir = Path.Join(_productPath, "Templates", "Main", "Tables");
-        var tables = Directory.Exists(tablesDir) ? Directory.GetFiles(tablesDir, "*.json").Select(File.ReadAllText).ToList() : [];
-        var table = tables.SingleOrDefault(t => t.Contains("\"Name\": \"" + B(_extractedTable).Replace("\\", "\\\\")));
-        Assert.Multiple(() =>
-        {
-            Assert.That(errors, Is.Empty, "the extraction reported errors");
-            Assert.That(table, Is.Not.Null, $"no table file holds the name; written: {string.Join(" || ", tables)}");
-            Assert.That(table ?? "", Does.Contain("\"Name\": \"" + B(Column).Replace("\\", "\\\\")), "the column");
-        });
+        return (errors, Directory.Exists(tablesDir) ? Directory.GetFiles(tablesDir, "*.json").Select(File.ReadAllText).ToList() : []);
     }
 
     private string Scalar(string sql)
