@@ -379,7 +379,7 @@ The advanced tags:
 | `<*SpecificIndexedViewXml*>schema.viewname` | XML twin of `<*SpecificIndexedView*>` |
 | `<*SpecificMaterializedViewXml*>schema.viewname` | XML twin of `<*SpecificMaterializedView*>` |
 
-All resolution happens automatically. Your SQL scripts just see `{{TokenName}}` and the right value lands there at deployment time. The specific-object tags need a template: `--Validate` warns about one used in a script of a product-level folder, or in the product's own validation and version-stamp scripts (`SS-TOK-009`).
+All resolution happens automatically. Your SQL scripts just see `{{TokenName}}` and the right value lands there at deployment time. A specific-object tag matches the name in any case; where two objects differ only in case, spell the name exactly as the one you mean. The specific-object tags need a template: `--Validate` warns about one used in a script of a product-level folder, or in the product's own validation and version-stamp scripts (`SS-TOK-009`).
 
 ### Example — embed a file's contents
 

@@ -181,68 +181,35 @@ public static class TokenHelper
         throw new Schema.Domain.PackageException(string.Join("\r\n", tokenErrors));
     }
 
-    private static SqlServerIndexedView FindIndexedView(
-        IList<SqlServerIndexedView> views, string viewRef)
+    private static SqlServerIndexedView FindIndexedView(IList<SqlServerIndexedView> views, string viewRef) =>
+        FindNamed(views, v => $"{v.Schema}.{v.Name}", viewRef, "dbo", "[", "]");
+
+    private static PostgreSqlMaterializedView FindMaterializedView(IList<PostgreSqlMaterializedView> views, string viewRef) =>
+        FindNamed(views, v => $"{v.Schema}.{v.Name}", viewRef, "public", "\"");
+
+    // Two names apart only in case are two objects where the server keeps case, so the one spelled as asked for comes first.
+    // Whole names are compared, so a dot in a name needs no splitting.
+    private static T FindNamed<T>(IList<T> items, Func<T, string> nameOf, string reference, string defaultSchema, params string[] delimiters) where T : class
     {
-        var parts = viewRef.Replace("[", "").Replace("]", "").Split('.');
-        if (parts.Length == 2)
-        {
-            return views.FirstOrDefault(v =>
-                v.Schema.Replace("[", "").Replace("]", "").Equals(parts[0], StringComparison.OrdinalIgnoreCase) &&
-                v.Name.Replace("[", "").Replace("]", "").Equals(parts[1], StringComparison.OrdinalIgnoreCase));
-        }
-        return views.FirstOrDefault(v =>
-            v.Schema.Replace("[", "").Replace("]", "").Equals("dbo", StringComparison.OrdinalIgnoreCase) &&
-            v.Name.Replace("[", "").Replace("]", "").Equals(viewRef.Replace("[", "").Replace("]", ""), StringComparison.OrdinalIgnoreCase));
+        string Bare(string name) => delimiters.Aggregate(name, (text, delimiter) => text.Replace(delimiter, ""));
+        var asked = Bare(reference);
+        string[] names = defaultSchema == null ? [asked] : [asked, $"{defaultSchema}.{asked}"];
+        return new[] { StringComparison.Ordinal, StringComparison.OrdinalIgnoreCase }
+            .SelectMany(comparison => names.Select(name => items.FirstOrDefault(item => Bare(nameOf(item)).Equals(name, comparison))))
+            .FirstOrDefault(item => item != null);
     }
 
-    private static PostgreSqlMaterializedView FindMaterializedView(
-        IList<PostgreSqlMaterializedView> views, string viewRef)
+    internal static Table FindTable(IList<Table> tables, string tableRef, Platform platform) => platform.GetBasePlatform() switch
     {
-        var parts = viewRef.Replace("\"", "").Split('.');
-        if (parts.Length == 2)
-        {
-            return views.FirstOrDefault(v =>
-                v.Schema.Equals(parts[0], StringComparison.OrdinalIgnoreCase) &&
-                v.Name.Equals(parts[1], StringComparison.OrdinalIgnoreCase));
-        }
-        return views.FirstOrDefault(v =>
-            v.Schema.Equals("public", StringComparison.OrdinalIgnoreCase) &&
-            v.Name.Equals(viewRef, StringComparison.OrdinalIgnoreCase));
-    }
-
-    internal static Table FindTable(IList<Table> tables, string tableRef, Platform platform)
-    {
-        return platform.GetBasePlatform() switch
-        {
-            Platform.SqlServer => FindTableSqlServer(tables, tableRef),
-            Platform.PostgreSQL => FindTablePostgreSQL(tables, tableRef),
-            Platform.MySQL => FindTableMySQL(tables, tableRef),
-            _ => FindTableSqlServer(tables, tableRef)
-        };
-    }
+        Platform.PostgreSQL => FindNamed(tables, t => $"{GetTableSchema(t)}.{t.Name}", tableRef, "public", "\""),
+        Platform.MySQL => FindNamed(tables, t => $"{t.Name}", tableRef, null, "\"", "`"),
+        _ => FindNamed(tables, t => $"{GetTableSchema(t)}.{t.Name}", tableRef, "dbo", "[", "]")
+    };
 
     private static string GetTableSchema(Table table)
     {
         var prop = table.GetType().GetProperty("Schema");
         return prop?.GetValue(table) as string ?? (table.Extensions as JObject)?["Schema"]?.ToString() ?? "";
-    }
-
-    private static Table FindTableSqlServer(IList<Table> tables, string tableRef)
-    {
-        return tables.FirstOrDefault(t => $"{GetTableSchema(t)}.{t.Name}".Replace("[", "").Replace("]", "").EqualsIgnoringCase(tableRef.Replace("[", "").Replace("]", "")))
-            ?? tables.FirstOrDefault(t => $"{GetTableSchema(t)}.{t.Name}".Replace("[", "").Replace("]", "").EqualsIgnoringCase($"dbo.{tableRef}".Replace("[", "").Replace("]", "")));
-    }
-
-    private static Table FindTablePostgreSQL(IList<Table> tables, string tableRef)
-    {
-        return tables.FirstOrDefault(t => $"{GetTableSchema(t)}.{t.Name}".Replace("\"", "").EqualsIgnoringCase(tableRef.Replace("\"", "")))
-            ?? tables.FirstOrDefault(t => $"{GetTableSchema(t)}.{t.Name}".Replace("\"", "").EqualsIgnoringCase($"public.{tableRef}".Replace("\"", "")));
-    }
-
-    private static Table FindTableMySQL(IList<Table> tables, string tableRef)
-    {
-        return tables.FirstOrDefault(t => $"{t.Name}".Replace("\"", "").Replace("`", "").EqualsIgnoringCase(tableRef.Replace("\"", "").Replace("`", "")));
     }
 
     private static void ResolveFileTokensByTag(Dictionary<string, string> tokens, string basePath, List<string> tokenErrors, string tag, string contentPrefix, string contentSuffix, Func<string, string> readFile)

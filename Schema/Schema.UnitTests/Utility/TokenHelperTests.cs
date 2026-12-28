@@ -866,6 +866,46 @@ public class TokenHelperTests
         Assert.That(jObj["Name"]?.ToString(), Is.EqualTo("users"));
     }
 
+    // Two names apart only in case are two objects on most servers, so the one written as asked for wins.
+    [TestCase("orders", "in_b")]
+    [TestCase("public.orders", "in_b")]
+    [TestCase("public.\"Orders\"", "in_a")]
+    [TestCase("public.ORDERS", "in_a")]
+    public void ASpecificTableToken_TakesTheTableSpelledAsItIsNamed(string reference, string expected)
+    {
+        var tokens = new Dictionary<string, string> { ["T"] = $"<*SpecificTable*>{reference}" };
+        TokenHelper.ResolveSpecificTableTokens(tokens, [
+            new PostgreSqlTable { Name = "Orders", Schema = "public", Columns = [new PostgreSqlColumn { Name = "in_a" }] },
+            new PostgreSqlTable { Name = "orders", Schema = "public", Columns = [new PostgreSqlColumn { Name = "in_b" }] }], Platform.PostgreSQL);
+        Assert.That(tokens["T"], Does.Contain(expected));
+    }
+
+    [TestCase("public.orders", "SELECT 2")]
+    [TestCase("\"orders\"", "SELECT 2")]
+    [TestCase("public.\"by.day\"", "SELECT 3")]
+    public void ASpecificMaterializedViewToken_TakesTheViewSpelledAsItIsNamed(string reference, string expected)
+    {
+        var tokens = new Dictionary<string, string> { ["V"] = $"<*SpecificMaterializedView*>{reference}" };
+        TokenHelper.ResolveSpecificMaterializedViewTokens(tokens, [
+            new() { Schema = "public", Name = "Orders", Definition = "SELECT 1" },
+            new() { Schema = "public", Name = "orders", Definition = "SELECT 2" },
+            new() { Schema = "public", Name = "by.day", Definition = "SELECT 3" }]);
+        Assert.That(tokens["V"], Does.Contain(expected));
+    }
+
+    [TestCase("dbo.orders", "SELECT 2")]
+    [TestCase("[orders]", "SELECT 2")]
+    [TestCase("dbo.[by.day]", "SELECT 3")]
+    public void ASpecificIndexedViewToken_TakesTheViewSpelledAsItIsNamed(string reference, string expected)
+    {
+        var tokens = new Dictionary<string, string> { ["V"] = $"<*SpecificIndexedView*>{reference}" };
+        TokenHelper.ResolveSpecificIndexedViewTokens(tokens, [
+            new() { Schema = "dbo", Name = "Orders", Definition = "SELECT 1" },
+            new() { Schema = "dbo", Name = "orders", Definition = "SELECT 2" },
+            new() { Schema = "dbo", Name = "by.day", Definition = "SELECT 3" }]);
+        Assert.That(tokens["V"], Does.Contain(expected));
+    }
+
     private static Table CreateSqlServerTable(string schema, string name)
     {
         return new SqlServerTable { Name = name, Schema = schema };
