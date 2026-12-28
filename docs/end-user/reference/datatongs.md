@@ -96,7 +96,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 |-------|------|---------|-------------|
 | `Name` | string | _(required)_ | Table name in `schema.table` format. If no schema prefix is given, the platform default is assumed (`dbo` on SQL Server, `public` on PostgreSQL, the connection database on MySQL). On MySQL and MariaDB a prefix names a database, and must be `Source:Database`: a table of another one is refused, exit code `2`, before anything is written. |
 | `KeyColumns` | string | _(auto-detected)_ | Comma-separated column names for the row-matching key. When blank, auto-detected from the table's primary key or, on SQL Server and PostgreSQL, a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. Prefix a column with `*` for NULL-safe comparison on nullable keys. |
-| `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. |
+| `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. A generated merge script then writes the selected columns and no others. SQL Server with `DeliveryEncoding` `Xml` does not use this setting: every column is extracted. |
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
 | `MergeType` | string | _(derived)_ | Per-table override for the `DataDelivery:MergeType` default. Values: `None`, `Insert`, `Insert/Update`, `Insert/Update/Delete`. When blank, derived from global `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete`. |
 
@@ -545,7 +545,7 @@ For every table that produces output, DataTongs finds the file anywhere under th
 | `MatchColumns` | The per-table `KeyColumns`, if one was specified. Otherwise `MatchColumns` is left out, and SchemaQuench detects the key on the target at deploy, with the same logic that drives the generated script (see [Key columns](#key-columns)). |
 | `MergeFilter` | The per-table `Filter`, if one was specified. |
 
-| `Columns` | **SQL Server.** The comma-separated columns the content file was extracted with, written when the table's `SelectColumns` is blank and removed when it is set. SQL Server leaves a column that is NULL in every row out of the extracted data, so this list is how delivery knows the column is there. See [Schema Packages -- DataDelivery](table-json.md#datadelivery). |
+| `Columns` | The comma-separated columns the content file was extracted with. Written on SQL Server, and on every engine with `Xml`, where the extracted data leaves out a column that is NULL in every row; this list is how delivery knows the column is there. Removed for Json on PostgreSQL, MySQL and MariaDB, whose data names every column. See [Schema Packages -- DataDelivery](table-json.md#datadelivery). |
 | `MergeDisableTriggers` | Mirrors `ShouldCast:DisableTriggers`. |
 | `MergeDisableRules` | **PostgreSQL.** Mirrors `ShouldCast:DisableRules`. |
 | `MergeUpdateDescendents` | **PostgreSQL.** Mirrors `ShouldCast:UpdateDescendents` (default `true`). |

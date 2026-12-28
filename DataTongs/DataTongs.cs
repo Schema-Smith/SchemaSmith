@@ -543,16 +543,9 @@ public class DataTongs
 
         LogUnsupportedColumns(cmd, _platform, querySchema, tableName);
 
-        var (tableData, selectColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns, displayName);
+        var (tableData, extractedColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns, displayName);
         var noRows = string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>";
         var rowCount = noRows ? 0 : run.ExtractAsXml ? CountXmlRows(tableData) : CountRows(tableData, displayName);
-
-        // SQL Server's FOR JSON and FOR XML leave out a column that is NULL in every row, and delivery takes its
-        // columns from the data, so the extracted column list is recorded beside it. Only for the list DataTongs
-        // builds itself: a hand-written SelectColumns can hold any expression.
-        var extractedColumns = _platform.GetBasePlatform() == Platform.SqlServer && string.IsNullOrWhiteSpace(table.SelectColumns)
-            ? SelectListNames(selectColumns ?? GetSelectColumns(cmd, querySchema, tableName), _platform)
-            : null;
 
         if (noRows)
         {
@@ -589,7 +582,7 @@ public class DataTongs
                 TableName = tableName,
                 ContentFilePath = contentFilePath,
                 KeyColumns = keyColumns,
-                Columns = extractedColumns,
+                Columns = _platform.GetBasePlatform() == Platform.SqlServer || run.ExtractAsXml ? extractedColumns : null,
                 DefaultMergeType = run.MergeDelete ? "Insert/Update/Delete" : run.MergeUpdate ? "Insert/Update" : "Insert",
                 ContentEncoding = run.ExtractAsXml ? "Xml" : "Json",
                 TimeZone = run.ExtractionTimeZone,
@@ -612,21 +605,24 @@ public class DataTongs
         return true;
     }
 
-    private (string TableData, string SelectColumns) ExtractTableData(IDbCommand cmd, TableConfig table, CastRun run,
+    // The data, and the names of the columns it was read from: delivery takes its columns from the data, and FOR JSON and every
+    // Xml form leave out a column that is NULL in every row. No names where the data itself has them all.
+    private (string TableData, string Columns) ExtractTableData(IDbCommand cmd, TableConfig table, CastRun run,
         string tableSchema, string querySchema, string tableName, string orderColumns, string displayName)
     {
         RefuseSridClash(cmd, table, run, querySchema, tableName);
 
         // Native producer on SQL Server: the delivery XML shape the legacy-tier shred consumes directly.
         if (run.ExtractAsXml && _platform.GetBasePlatform() == Platform.SqlServer)
-            return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter), null);
+            return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter),
+                SelectListNames(GetSelectColumns(cmd, querySchema, tableName), _platform));
 
         // Every other engine has no native XML producer: the Json extraction is converted into the delivery XML shape,
         // so the file deploys through the SQL Server shred.
         if (_platform.GetBasePlatform() == Platform.MySQL)
         {
             var json = GetTableDataJsonMySql(cmd, querySchema, tableName, orderColumns, table.Filter, table.SelectColumns, run.SourceIsMariaDb);
-            return (run.ExtractAsXml ? ToDeliveryXml(cmd, json, querySchema, tableName) : json, null);
+            return (run.ExtractAsXml ? ToDeliveryXml(cmd, json, querySchema, tableName) : json, KeysOf(json, table, run));
         }
 
         var selectColumns = string.IsNullOrWhiteSpace(table.SelectColumns)
@@ -638,7 +634,30 @@ public class DataTongs
         // conversion to Xml finds a JSON column by its key too.
         if (!string.IsNullOrEmpty(tableData) && !string.IsNullOrWhiteSpace(table.SelectColumns))
             tableData = ContentKeys.Align(tableData, false, ContentKeys.ColumnNames(_platform, cmd, querySchema, tableName), displayName);
-        return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, selectColumns);
+        if (_platform.GetBasePlatform() != Platform.SqlServer)
+            return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, KeysOf(tableData, table, run));
+        var names = string.IsNullOrWhiteSpace(table.SelectColumns)
+            ? SelectListNames(selectColumns, _platform)
+            : ResultNamesSqlServer(cmd, selectColumns, tableSchema, tableName);
+        return (tableData, names);
+    }
+
+    private string KeysOf(string json, TableConfig table, CastRun run)
+    {
+        if (!run.ExtractAsXml && (!run.OutputScripts || string.IsNullOrWhiteSpace(table.SelectColumns))) return null;
+        return NameList(MergeScriptHelper.GetJsonDataKeys(json));
+    }
+
+    private string NameList(IEnumerable<string> names) => names == null ? null : string.Join(",", names.Select(n => n.IndexOfAny([',', '[', ']', '"', '`']) < 0 ? n : Delimited(n, _platform)));
+
+    // A hand-written SelectColumns can hold any expression, so the server names what it selects.
+    private string ResultNamesSqlServer(IDbCommand cmd, string selectColumns, string tableSchema, string tableName)
+    {
+        cmd.CommandText = $"SELECT {selectColumns} FROM [{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}] WITH (NOLOCK) WHERE 1 = 0";
+        List<string> names;
+        using (var reader = cmd.ExecuteReader())
+            names = Enumerable.Range(0, reader.FieldCount).Select(reader.GetName).Where(n => n.Length > 0).ToList();
+        return NameList(ContentKeys.Align(names, ContentKeys.ColumnNames(_platform, cmd, tableSchema, tableName), tableName));
     }
 
     // A hand-written SelectColumns can give the columns any name, but SQL Server's Xml extraction does not use it. MySQL
@@ -715,7 +734,8 @@ public class DataTongs
         var mergeSQL = MergeScriptHelper.BuildMergeScript(_platform, cmd, querySchema, tableName, tableData,
             keyColumns, run.MergeUpdate, run.MergeDelete, run.DisableTriggers, run.TokenizeScripts, table.Filter,
             run.DisableRules, run.UpdateDescendents, destSchemaOverride, run.PgServerVersionNum, run.MySqlServerVersionNum,
-            run.ExtractAsXml ? "Xml" : "Json", contentFileToken, declaredColumns: extractedColumns);
+            run.ExtractAsXml ? "Xml" : "Json", contentFileToken, declaredColumns: extractedColumns,
+            declaredColumnsOnly: !string.IsNullOrWhiteSpace(table.SelectColumns));
 
         if (run.ExtractionTimeZone != null)
             mergeSQL = MySqlSessionSettings.WithTimeZone(mergeSQL, run.ExtractionTimeZone);

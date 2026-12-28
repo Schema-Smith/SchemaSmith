@@ -7,7 +7,9 @@ using System.IO;
 using System.Linq;
 using DataTongs.IntegrationTests.Support;
 using log4net;
+using Microsoft.Extensions.Configuration;
 using NSubstitute;
+using Newtonsoft.Json.Linq;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -160,9 +162,87 @@ public abstract class HostileNameCastSharedTests
         }
     }
 
+    // The tokenized script wrote every column of the table, so a deploy set those the data never held to NULL.
+    [Test]
+    public void AScriptMadeWithSelectColumns_WritesThoseColumnsAlone([Values("Json", "Xml")] string encoding, [Values] bool tokenized)
+    {
+        using (var probe = _connection.CreateCommand())
+            if (Platform == Platform.MySQL && TargetVersionDetector.Detect(probe, Platform, Database).ServerComparable is > 0 and < 800)
+                Assert.Ignore("DataTongs writes no merge script below MySQL 8.0, by design.");
+        if (encoding == "Xml" && Platform == Platform.SqlServer) Assert.Ignore("SQL Server's Xml extraction does not use SelectColumns.");
+        if (encoding == "Xml" && tokenized && Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("DataTongs refuses a tokenized Xml script here.");
+        var table = Qualified("narrow");
+        File.WriteAllText(Path.Join(_outputDir, "Template.json"), "{ \"Name\": \"Main\" }");
+        try
+        {
+            Exec($"CREATE TABLE {table} (id INT NOT NULL PRIMARY KEY, n INT NULL, blank INT NULL, kept INT NULL DEFAULT 7)");
+            Exec($"INSERT INTO {table} (id, n, blank, kept) VALUES (1, 5, NULL, 100), (2, 6, NULL, 200)");
+            var (errors, _) = Cast(encoding, config =>
+            {
+                config["Tables:0:SelectColumns"] = "id, n, blank";
+                config["ShouldCast:TokenizeScripts"] = tokenized ? "true" : "false";
+                config["TemplatePath"] = _outputDir;
+            }, table);
+            Assert.That(errors, Is.Empty);
+            var data = Directory.GetFiles(_outputDir, "*.tabledata").Single();
+            var script = File.ReadAllText(Directory.GetFiles(_outputDir, "*.sql").Single());
+            var token = "{{" + Path.GetFileName(data) + "}}";
+            Assert.That(script.Contains(token), Is.EqualTo(tokenized));
+
+            Exec($"DELETE FROM {table} WHERE id = 2");
+            Exec($"UPDATE {table} SET n = 0, blank = 3 WHERE id = 1");
+            foreach (var batch in Batches(script.Replace(token, File.ReadAllText(data)))) Exec(batch);
+
+            Assert.That(Rows($"SELECT id, n, blank, kept FROM {table} ORDER BY id"), Is.EqualTo("1:5::100|2:6::7"));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS {table}");
+        }
+    }
+
+    // FOR JSON and every Xml form leave out a column that is NULL in every row, so a delivery kept the target's old values in it.
+    [TestCase("Json", false)]
+    [TestCase("Json", true)]
+    [TestCase("Xml", false)]
+    [TestCase("Xml", true)]
+    public void ADeliveryEntry_NamesTheColumnsTheContentFileLeavesOut(string encoding, bool selectColumns)
+    {
+        var table = Qualified("narrow");
+        var tables = Path.Join(_outputDir, "Tables");
+        Directory.CreateDirectory(tables);
+        File.WriteAllText(Path.Join(_outputDir, "Template.json"), "{ \"Name\": \"Main\" }");
+        File.WriteAllText(Path.Join(tables, "narrow.json"), new JObject { ["Schema"] = string.IsNullOrEmpty(Schema) ? null : Quote(Schema), ["Name"] = Quote("narrow") }.ToString());
+        try
+        {
+            Exec($"CREATE TABLE {table} (id INT NOT NULL PRIMARY KEY, n INT NULL, blank INT NULL)");
+            Exec($"INSERT INTO {table} (id, n) VALUES (1, 5)");
+            var (errors, progress) = Cast(encoding, config =>
+            {
+                if (selectColumns) config["Tables:0:SelectColumns"] = Platform == Platform.SqlServer ? "DISTINCT id, n, blank" : "id, n, blank";
+                config["ShouldCast:OutputScripts"] = "false";
+                config["ShouldCast:ConfigureDataDelivery"] = "true";
+                config["TemplatePath"] = _outputDir;
+            }, table);
+            Assert.That(errors, Is.Empty);
+
+            var delivery = JObject.Parse(File.ReadAllText(Path.Join(tables, "narrow.json")))["DataDelivery"];
+            Assert.That(delivery, Is.Not.Null, string.Join("\n", progress));
+            var columns = ((string)delivery["Columns"])?.Split(',').Order().ToArray();
+            // Json holds every key on the other engines, so there the data says it all.
+            Assert.That(columns, encoding == "Json" && Platform != Platform.SqlServer ? Is.Null : Is.EqualTo(new[] { "blank", "id", "n" }));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS {table}");
+        }
+    }
+
     private string Qualified(string table) => string.IsNullOrEmpty(Schema) ? Quote(table) : $"{Quote(Schema)}.{Quote(table)}";
 
-    protected (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables)
+    protected (List<string> Errors, List<string> Progress) Cast(string encoding, params string[] tables) => Cast(encoding, _ => { }, tables);
+
+    private (List<string> Errors, List<string> Progress) Cast(string encoding, Action<IConfiguration> configure, params string[] tables)
     {
         var errors = new List<string>();
         var progress = new List<string>();
@@ -195,6 +275,7 @@ public abstract class HostileNameCastSharedTests
             config["ShouldCast:DeliveryEncoding"] = encoding;
             config["ContentPath"] = _outputDir;
             config["ScriptPath"] = _outputDir;
+            configure(config);
             try
             {
                 new global::DataTongs.DataTongs(Platform).CastData();
@@ -207,13 +288,15 @@ public abstract class HostileNameCastSharedTests
         return (errors, progress);
     }
 
-    private string Rows()
+    private string Rows() => Rows($"SELECT {Quote(Key)}, {Quote(Value)} FROM {Target} ORDER BY {Quote(Key)}");
+
+    private string Rows(string sql)
     {
         using var command = _connection.CreateCommand();
-        command.CommandText = $"SELECT {Quote(Key)}, {Quote(Value)} FROM {Target} ORDER BY {Quote(Key)}";
+        command.CommandText = sql;
         using var reader = command.ExecuteReader();
         var rows = new List<string>();
-        while (reader.Read()) rows.Add($"{reader.GetValue(0)}:{reader.GetValue(1)}");
+        while (reader.Read()) rows.Add(string.Join(":", Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetValue(i))));
         return string.Join("|", rows);
     }
 

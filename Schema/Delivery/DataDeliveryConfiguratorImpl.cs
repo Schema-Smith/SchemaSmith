@@ -6,6 +6,7 @@ using System.IO;
 using System.Linq;
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
+using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
 
@@ -163,7 +164,14 @@ public class DataDeliveryConfiguratorImpl : IDataDeliveryConfigurator
 
     private static Declares WhatItDeclares(IFile file, string path, DataDeliveryConfiguratorContext context)
     {
-        static string Bare(JToken name) => ((string)name)?.Trim().Trim('[', ']', '"', '`');
+        // A name written in its engine's quotes has a quote inside it doubled.
+        string Bare(JToken token)
+        {
+            var written = ((string)token)?.Trim();
+            var name = Enum.TryParse<Platform>(context.Platform, true, out var platform) ? Identifier.Unwrap(written, platform) : written;
+            return name != written ? name : written?.Trim('[', ']', '"', '`');
+        }
+
         JObject declared;
         try
         {
