@@ -28,6 +28,30 @@ public class DatabaseSettingsTests : DatabaseSettingsSharedTests
     [OneTimeSetUp]
     public void RememberTheCollation() => _original = ReadCurrent();
 
+    // A session keeps the collation its database had when it entered it, so one from the pool went on creating tables in
+    // the changed collation, and a later fixture's foreign key was refused with errno 150.
+    [TearDown]
+    public void EndTheSessionsThatEnteredTheChangedDatabase() => MySqlConnector.MySqlConnection.ClearAllPools();
+
+    [Test]
+    public void ATableTheSameDeployCreates_HasTheCollationTheDeployGaveTheDatabase()
+    {
+        Package(One(ValueB, fix: true, "Warn"), withObject: true);
+        WriteFile("Objects", "01-probe.sql", "CREATE TABLE settings_probe (v VARCHAR(10))");
+        WriteFile("Tables", "settings_table.json", """{ "Name": "settings_table", "Columns": [ { "Name": "v", "DataType": "VARCHAR(10)", "Nullable": true } ] }""");
+        try
+        {
+            Deploy();
+
+            Assert.That(Scalar($"SELECT GROUP_CONCAT(COLLATION_NAME ORDER BY TABLE_NAME) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME IN ('settings_probe', 'settings_table')"),
+                Is.EqualTo($"{ValueB},{ValueB}"));
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS settings_table");
+        }
+    }
+
     protected override string ReadCurrent() =>
         Scalar($"SELECT DEFAULT_COLLATION_NAME FROM information_schema.SCHEMATA WHERE SCHEMA_NAME = '{MainDb}'")?.ToString();
 
