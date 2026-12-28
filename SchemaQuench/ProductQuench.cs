@@ -2680,6 +2680,7 @@ public class ProductQuench
             try
             {
                 script.CheckForUnresolvedTokens(initDb, serverMsg, _progressLog.Warn);
+                GeneratedScriptContent.RefuseMisspelledKeys(_product.Platform, script.LogPath, script.Batches);
                 for (var i = 0; i < (_runScriptsTwice ? 2 : 1); i++)
                 {
                     for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)

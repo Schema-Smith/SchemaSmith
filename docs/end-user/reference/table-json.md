@@ -789,7 +789,7 @@ Tables without a `DataDelivery` block are left alone. Tables that declare one ar
 
 A row value that is a JSON object or array, delivered into a text column, arrives as its compact JSON text (`{"a":1,"b":[1,2.50]}`, numbers exactly as written), on every engine and every SQL Server compatibility level; a JSON column receives it as a document. A string value arrives as the string.
 
-**Keys and columns.** Each key in the content file is matched to the column spelled exactly the same, and otherwise to the one column that differs only in upper and lower case. This holds on every engine and for both encodings. A file is refused, in a preview too, when a key fits two columns and neither exactly, or when one row has two keys for the same column. A merge script DataTongs generates reads its `.tabledata` file itself and needs the exact spelling.
+**Keys and columns.** Each key in the content file is matched to the column spelled exactly the same, and otherwise to the one column that differs only in upper and lower case. This holds on every engine and for both encodings. A file is refused, in a preview too, when a key fits two columns and neither exactly, or when one row has two keys for the same column. A merge script DataTongs generates needs the exact spelling: see [Keys in the data](datatongs.md#keys-in-the-data).
 
 ### MergeType
 

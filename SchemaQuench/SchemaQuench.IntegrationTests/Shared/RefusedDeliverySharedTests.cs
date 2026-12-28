@@ -3,11 +3,14 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using NUnit.Framework;
 using NUnit.Framework.Interfaces;
 using Schema.DataAccess;
+using Schema.Domain;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -215,6 +218,60 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             Assert.That(string.Join("\n", refused.Log), Does.Contain("more than one key for column 'u'"));
             Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
         });
+    }
+
+    // The merge script DataTongs writes for the table, deployed with its data changed by hand after it was written.
+    private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit)
+    {
+        const string token = Prefix + "row.tabledata";
+        var basePlatform = Platform.GetBasePlatform();
+        if (basePlatform == Platform.MySQL && tokenized && isXml) Assert.Ignore("DataTongs writes no such script for MySQL and MariaDB.");
+        WritePackageWith($", \"ScriptTokens\": {{ \"{token}\": \"<*File*>{token}\" }}", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteTables(null, null);
+        var data = isXml ? rows.Xml : rows.Json;
+        WriteFile("", token, tokenized ? edit(data) : data);
+        Deploy();
+        Exec(OneRow);
+
+        using var cmd = Connection.CreateCommand();
+        var script = MergeScriptHelper.BuildMergeScript(Platform, cmd,
+            basePlatform switch { Platform.SqlServer => "dbo", Platform.PostgreSQL => "public", _ => MainDb }, Prefix + "row", data,
+            basePlatform switch { Platform.SqlServer => "[id]", Platform.PostgreSQL => "\"id\"", _ => "`id`" },
+            mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: tokenized, mergeFilter: null,
+            pgServerVersionNum: basePlatform == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0,
+            mySqlServerVersionNum: basePlatform == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
+            contentEncoding: isXml ? "Xml" : "Json", contentFileToken: token);
+        WriteFile("After Scripts", "Populate row.sql", tokenized ? script : edit(script));
+        return Deploy(expectSuccess: expectSuccess);
+    }
+
+    private static readonly (string, string) TwoRows = ("[{\"id\":1,\"u\":5,\"n\":9},{\"id\":2,\"u\":6,\"n\":2}]",
+        "<rows><row><c n=\"id\">1</c><c n=\"u\">5</c><c n=\"n\">9</c></row><row><c n=\"id\">2</c><c n=\"u\">6</c><c n=\"n\">2</c></row></rows>");
+
+    // The engines read a key exactly, so the column was set to NULL at exit 0.
+    [Test]
+    public void AGeneratedScriptWhoseDataSpellsAKeyInAnotherCase_IsRefusedBeforeAnyRowChanges([Values] bool tokenized, [Values] bool isXml)
+    {
+        var refused = DeployGeneratedScript(tokenized, isXml, TwoRows, expectSuccess: false,
+            text => new Regex("(?<=\"|<c n=\")u(?=\":|\">)").Replace(text, "U", 1));   // one row: two NULLs would break the unique index
+
+        var error = refused.Log.FirstOrDefault(l => l != null && l.Contains("has the key 'U'"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+            Assert.That(error, Is.Not.Null, string.Join("\n", refused.Log));
+            Assert.That(error, Does.Contain("column 'u'"));
+            Assert.That(error, Does.Contain(tokenized ? Prefix + "row.tabledata" : "Populate row.sql"));
+        });
+    }
+
+    [Test]
+    public void AGeneratedScriptWhoseRowsLeaveAKeyOutOrHoldOneMore_IsDeployed()
+    {
+        DeployGeneratedScript(tokenized: true, isXml: false, ("[{\"id\":1,\"n\":9,\"note\":\"x\"},{\"id\":2,\"u\":6,\"n\":2}]", null),
+            expectSuccess: true, text => text);
+
+        Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u= n=9"));
     }
 
     // What the engine rounds or trims in a plain INSERT is still stored, and a second delivery finds nothing to change.

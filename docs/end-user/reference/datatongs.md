@@ -128,6 +128,14 @@ For environment variable mapping, see [Configuration Reference -- Environment Va
 
 What DataTongs writes to disk depends on the platform. The data extraction step is the same: query the source table in deterministic key order and serialize each row to JSON (or to XML, with the XML delivery encoding). The substitution into a sync script is platform-specific. The samples below show the inline form (`TokenizeScripts: false`, JSON encoding), with the rows embedded in the script; by default the literal is replaced by the table's `{{<table>.tabledata}}` content token, which SchemaQuench resolves from the template's `ScriptTokens` at deploy.
 
+### Keys in the data
+
+A merge script reads each key exactly as its column is spelled, upper and lower case included. DataTongs writes them that way, so this matters when you edit the data by hand. A key left out of a row means `NULL`, and a key that names no column is ignored.
+
+SchemaQuench checks for a key that differs from a column only in case, such as `Name` for `name`, before it runs the script. It refuses the script with exit code `2`, names the key, the column and the file, and changes no row. It finds the columns in the `/*ss-content-keys:...*/` comment that DataTongs writes before the data, so leave that comment in place.
+
+The check does not reach a script without the comment, which is what earlier versions wrote, or a script you run in another tool. There, a misspelled key sets its column to `NULL` without an error. A preview (`--WhatIf`) does not run scripts, so it does not report one.
+
 ### SQL Server
 
 SQL Server uses `MERGE` with `OPENJSON` to parse the embedded data. XML-encoded content is shredded with the XML data-type methods (`.nodes()` / `.value()`) instead, and a memory-optimized or append-only ledger target, which refuses `MERGE`, gets separate `UPDATE`, `INSERT` and `DELETE` statements (see [Special Type Handling](#special-type-handling)):

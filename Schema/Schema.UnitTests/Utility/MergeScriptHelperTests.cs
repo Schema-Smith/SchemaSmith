@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
 using Schema.Delivery;
@@ -969,6 +970,42 @@ public class MergeScriptHelperTests
             tokenizeScripts: true, mergeFilter: null);
 
         Assert.That(result, Does.Contain("{{public.test_table.tabledata}}"));
+    }
+
+    // SchemaQuench compares the keys of the data that follows a comment, so a copy without one would be read unchecked: the
+    // DELETE before PostgreSQL 17, the UPDATE and INSERT before 15, and each chunk where MariaDB has no JSON_TABLE.
+    [TestCase(Platform.SqlServer, 0, "Json", 1)]
+    [TestCase(Platform.SqlServer, 0, "Xml", 1)]
+    [TestCase(Platform.PostgreSQL, 17, "Json", 1)]
+    [TestCase(Platform.PostgreSQL, 16, "Json", 2)]
+    [TestCase(Platform.PostgreSQL, 16, "Xml", 2)]
+    [TestCase(Platform.PostgreSQL, 13, "Json", 2)]
+    [TestCase(Platform.PostgreSQL, 13, "Xml", 3)]
+    [TestCase(Platform.MySQL, 800, "Json", 1)]
+    [TestCase(Platform.MariaDb, 1005, "Json", 3)]
+    public void BuildMergeScript_ForDataTongs_MarksEveryCopyOfTheData(Platform platform, int version, string encoding, int copies)
+    {
+        var cmd = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => CreateSqlServerShapeCommand([new("id", "int"), new("n", "int")]),
+            Platform.PostgreSQL => CreatePostgreSqlShapeCommand([new("id", "int4", "integer"), new("n", "int4", "integer")]),
+            _ => CreateMySqlMockCommand([new("id", "int", null, 10L, 0L, null, "int", "", null), new("n", "int", null, 10L, 0L, null, "int", "", null)])
+        };
+        var rows = Enumerable.Range(1, platform == Platform.MariaDb ? 2 * MergeScriptHelper.MariaDbShredChunkRows + 1 : 1).ToList();
+        var data = encoding == "Xml" ? "<rows><row><c n=\"id\">1</c><c n=\"n\">1</c></row></rows>" : $"[{string.Join(",", rows.Select(i => $"{{\"id\":{i},\"n\":{i}}}"))}]";
+
+        string Script(string token) => MergeScriptHelper.BuildMergeScript(platform, cmd, "public", "t", data, "id",
+            mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+            pgServerVersionNum: version, mySqlServerVersionNum: version, contentEncoding: encoding, contentFileToken: token);
+
+        var script = Script("t.tabledata");
+        var literals = Regex.Matches(script, "'(\\[\\{|<rows>)").Count;
+        Assert.Multiple(() =>
+        {
+            Assert.That(literals, Is.EqualTo(copies), script);
+            Assert.That(Regex.Matches(script, @"/\*ss-content-keys:[^*]+\*/N?'(\[\{|<rows>)").Count, Is.EqualTo(copies), script);
+            Assert.That(Script(null), Does.Not.Contain("ss-content-keys"), "a script SchemaQuench builds and runs itself");
+        });
     }
 
     [Test]

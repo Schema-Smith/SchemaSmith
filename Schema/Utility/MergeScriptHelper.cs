@@ -139,6 +139,14 @@ public static class MergeScriptHelper
         return (tableData, keys);
     }
 
+    private static string ContentMark(string contentFileToken, bool tokenized, string tableData, bool isXml, string declaredColumns, Platform platform, IEnumerable<string> columns)
+    {
+        if (contentFileToken == null) return "";
+        var written = (isXml ? GetXmlDataKeys(tableData) : GetJsonDataKeys(tableData)) ?? [];
+        if (!string.IsNullOrWhiteSpace(declaredColumns)) written.UnionWith(DeclaredColumnNames(declaredColumns, platform));
+        return GeneratedScriptContent.MarkFor(contentFileToken, tokenized, columns.ToList(), written);
+    }
+
     private static readonly System.Text.RegularExpressions.Regex LeadingXmlDeclaration =
         new(@"^\uFEFF?\s*<\?xml\s[^?]*\?>", System.Text.RegularExpressions.RegexOptions.Compiled);
 
@@ -1138,6 +1146,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var contentValue = tokenizeScripts
             ? $"{{{{{contentToken}}}}}"
             : SqlServerDataLiteralBody(tableData, isXml);
+        var mark = ContentMark(contentFileToken, tokenizeScripts, tableData, isXml, declaredColumns, Platform.SqlServer, columns.Select(c => c.Name));
 
         // B1: the row source is the only thing that differs by encoding. XML shreds the payload with
         // .nodes()/.value() (works at every compat level); JSON uses OPENJSON (compat 130+). The MERGE
@@ -1145,10 +1154,10 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var (declareLine, sourceSelect) = isXml
             // XML data type methods (.nodes()/.value()) require QUOTED_IDENTIFIER ON; emit it so the script
             // is self-sufficient regardless of the executing session's setting (verified on SQL Server 2008 R2).
-            ? ($"SET QUOTED_IDENTIFIER ON;\r\n\r\nDECLARE @v_xml XML = N'{contentValue}';",
+            ? ($"SET QUOTED_IDENTIFIER ON;\r\n\r\nDECLARE @v_xml XML = {mark}N'{contentValue}';",
                $@"  SELECT {selectColumns}
     FROM @v_xml.nodes('/rows/row') AS Src(n)")
-            : ($"DECLARE @v_json NVARCHAR(MAX) = N'{contentValue}';",
+            : ($"DECLARE @v_json NVARCHAR(MAX) = {mark}N'{contentValue}';",
                $@"  SELECT {selectColumns}
     FROM OPENJSON(@v_json)
     WITH (
@@ -1659,6 +1668,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             ? $"{{{{{contentToken}}}}}"
             : tableData?.Replace("'", "''");
         var tag = PostgreSqlDataBlockTag(jsonValue);
+        var dataLiteral = ContentMark(contentFileToken, tokenizeScripts, tableData, isXml, declaredColumns, Platform.PostgreSQL, shape.Columns.Select(c => c.Name)) + $"'{jsonValue}'";
 
         var modernDelete = pgServerVersionNum == 0 || pgServerVersionNum >= 17;
         // PostgreSQL MERGE is a v15 feature; below 15 the upsert is emitted as an UPDATE then an INSERT ... WHERE
@@ -1670,14 +1680,14 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
         if (legacyUpsert)
         {
             mergeSQL = BuildPostgreSqlLegacyUpsert(shape, tableName, destSchema, updateDescendents,
-                mergeUpdate, disableTriggers, jsonValue, jsonColumns, keyColumns, identAndSeq,
+                mergeUpdate, disableTriggers, dataLiteral, tag, jsonColumns, keyColumns, identAndSeq,
                 unsupportedComments, disableRuleStatements, enableRuleStatements, isXml, xmlColumnList, xmlColumnExprs);
         }
         else
         {
-        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = '{jsonValue}';\n";
+        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = {dataLiteral};\n";
         var rowSource = isXml
-            ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{jsonValue}')
+            ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
              COLUMNS {xmlColumnList}) AS ""x"""
             : $@"WITH my_tables(arr) AS (VALUES(v_json::JSON))
     SELECT {jsonColumns}
@@ -1764,9 +1774,9 @@ END {tag} LANGUAGE plpgsql;
             // payload is embedded as a literal in both encodings — mirrors the JSON reprojection's
             // '{jsonValue}'::JSON literal immediately below.
             var deleteSource = isXml
-                ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{jsonValue}')
+                ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
              COLUMNS {xmlColumnList}) AS ""x"") AS ""DeleteSource"""
-                : $@"(WITH my_tables(arr) AS (VALUES('{jsonValue}'::JSON))
+                : $@"(WITH my_tables(arr) AS (VALUES({dataLiteral}::JSON))
            SELECT {jsonColumns}
              FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS ""DeleteSource""";
 
@@ -1829,7 +1839,7 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
     /// disable/enable wrapping.
     /// </summary>
     private static string BuildPostgreSqlLegacyUpsert(PostgreSqlTableShape shape, string tableName,
-        string destSchema, bool updateDescendents, bool mergeUpdate, bool disableTriggers, string jsonValue,
+        string destSchema, bool updateDescendents, bool mergeUpdate, bool disableTriggers, string dataLiteral, string tag,
         string jsonColumns, string keyColumns, string identAndSeq,
         string unsupportedComments, string disableRuleStatements, string enableRuleStatements,
         bool isXml = false, string xmlColumnList = null, string xmlColumnExprs = null)
@@ -1839,7 +1849,7 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         // needs no unique/exclusion constraint. "Target" is the table, "Source" the reprojected payload.
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
         var source = isXml
-            ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{jsonValue}')
+            ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
              COLUMNS {xmlColumnList}) AS ""x"") AS ""Source"""
             : $@"(WITH my_tables(arr) AS (VALUES(v_json::JSON))
           SELECT {jsonColumns}
@@ -1866,8 +1876,7 @@ UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
             ? ""
             : $"OVERRIDING {identAndSeq.Split("=")[2]} VALUE\n  ";
 
-        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = '{jsonValue}';\n";
-        var tag = PostgreSqlDataBlockTag(jsonValue);
+        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = {dataLiteral};\n";
         return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\n")
             + (string.IsNullOrEmpty(disableRuleStatements) ? "" : disableRuleStatements + "\n") + $@"
 DO {tag}
@@ -2249,11 +2258,12 @@ ORDER BY rulename;";
         var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,
             KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
             portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText);
+        var mark = ContentMark(contentFileToken, tokenizeScripts, tableData, false, declaredColumns, Platform.MySQL, columns.Select(c => c.Name));
         if (chunked)
-            return start + BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter);
+            return start + BuildChunkedMergeMySql(merge, mergeUpdate, mergeDelete, payloadRows, mergeFilter, mark);
 
         var statements = (mergeUpdate ? merge.Update() : "") + merge.Insert() + (mergeDelete ? "\n" + merge.Delete(mergeFilter) : "");
-        return start + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken);
+        return start + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken, mark);
     }
 
     /// <summary>The session variable in which a MariaDB merge counts the rows left because the file holds their JSON value as a string of its text.</summary>
@@ -3052,7 +3062,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // each chunk also appends its keys to a temp table and a single DELETE runs against the
     // completed set afterwards -- see MySqlDeleteKeyTable for why that cannot be chunked.
     internal static string BuildChunkedMergeMySql(RowMergeMySql merge, bool mergeUpdate, bool mergeDelete,
-        IReadOnlyList<string> payloadRows, string mergeFilter)
+        IReadOnlyList<string> payloadRows, string mergeFilter, string mark = "")
     {
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:\n");
@@ -3062,7 +3072,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
-            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = '{EscapeMySqlPayload(chunk)}';\n");
+            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {mark}'{EscapeMySqlPayload(chunk)}';\n");
             if (mergeUpdate) sb.Append(merge.Update());
             sb.Append(merge.Insert());
             if (mergeDelete) sb.Append(merge.KeepKeys());
@@ -3074,7 +3084,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     }
 
     private static string BuildWithJsonVariableMySql(string tableName, string tableData, string sqlStatement,
-        bool tokenizeScripts, string contentFileToken = null)
+        bool tokenizeScripts, string contentFileToken = null, string mark = "")
     {
         var sb = new StringBuilder();
         if (tokenizeScripts)
@@ -3083,7 +3093,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             // below (the same shared derivation, always unqualified — MySQL has no schema concept)
             // only serves non-DataTongs callers.
             var tokenKey = contentFileToken ?? BuildContentFileToken(null, tableName, forceUnqualified: true);
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{{{{{tokenKey}}}}}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = {mark}'{{{{{tokenKey}}}}}';");
         }
         else
         {
@@ -3091,7 +3101,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
             // interpretation of \n, \t, \', etc. in JSON data containing XML, file paths,
             // or other content with backslashes.
             var escapedData = (tableData ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{escapedData}';");
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = {mark}'{escapedData}';");
         }
         sb.AppendLine();
         sb.Append(sqlStatement);

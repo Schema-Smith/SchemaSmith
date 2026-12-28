@@ -50,6 +50,40 @@ public static class ContentKeys
         return isXml ? AlignXml(content, resolver) : AlignJson(content, resolver);
     }
 
+    /// <summary>Refuses content that a script reads by exact key, where a key differs from a column only in case.</summary>
+    /// <param name="otherKeys">Keys that name something else, whatever column they resemble.</param>
+    /// <exception cref="DataException">Names the first such key.</exception>
+    internal static void RefuseMisspelled(string content, bool isXml, IReadOnlyCollection<string> columns, IReadOnlyCollection<string> otherKeys, string file)
+    {
+        if (string.IsNullOrWhiteSpace(content)) return;
+        var spelled = columns.Concat(columns.Select(c => c + SridSuffix)).ToList();
+        var known = spelled.Concat(otherKeys).ToHashSet(StringComparer.Ordinal);
+        var byName = spelled.ToLookup(c => c, StringComparer.InvariantCultureIgnoreCase);
+        var rows = isXml ? XmlRowKeys(content) : RowKeys(content)?.Select(row => row.Select(k => k.Name));
+        var number = 0;
+        foreach (var row in rows ?? [])
+        {
+            number++;
+            if (row.FirstOrDefault(k => !known.Contains(k) && byName.Contains(k)) is not { } key) continue;
+            var column = byName[key].First();
+            throw new DataException($"{file} has the key '{key}' in row {number}, and the table's column is spelled '{column}'. This merge script reads a key only " +
+                                    $"as its column is spelled, and would store NULL in column '{column}'. No row was changed. Spell the key '{column}'.");
+        }
+    }
+
+    private static IEnumerable<IEnumerable<string>> XmlRowKeys(string content)
+    {
+        try
+        {
+            return XDocument.Parse(content.TrimStart('\uFEFF')).Descendants("row")
+                .Select(row => row.Elements("c").Select(c => c.Attribute("n")?.Value).Where(n => !string.IsNullOrEmpty(n)));
+        }
+        catch (XmlException)
+        {
+            return null;   // the server names what is wrong with it
+        }
+    }
+
     /// <summary>Refuses a delivery that would write no column, where the server's own error names neither the table nor the cause.</summary>
     /// <param name="keys">The keys the content's rows carry; null where they are not known.</param>
     /// <exception cref="DataException">The table has no column to write, or no key names one.</exception>

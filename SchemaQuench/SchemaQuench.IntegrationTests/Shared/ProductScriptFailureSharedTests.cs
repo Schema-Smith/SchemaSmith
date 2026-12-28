@@ -110,6 +110,21 @@ public abstract class ProductScriptFailureSharedTests
         });
     }
 
+    [Test]
+    public void AGeneratedMergeScriptWithAMisspelledKey_IsRefusedAsAProductScriptToo()
+    {
+        var mark = GeneratedScriptContent.MarkFor("t.tabledata", tokenized: true, ["name"], []);
+        File.WriteAllText(Path.Join(_package, "Before", "06_populate.sql"), $"SELECT {mark}'[{{\"Name\":1}}]';");
+
+        var log = Run(new Dictionary<string, string>());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_exitCode, Is.EqualTo(2), string.Join(" | ", log));
+            Assert.That(string.Join(" | ", log), Does.Contain("t.tabledata has the key 'Name'"));
+        });
+    }
+
     // The progress log's ERROR lines from one whole run.
     private List<string> Run(IReadOnlyDictionary<string, string> settings)
     {

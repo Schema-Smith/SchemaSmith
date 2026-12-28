@@ -3422,6 +3422,7 @@ ORDER BY po.ObjectName"
             if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
                 && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
                 throw new InvalidOperationException(refusal);
+            GeneratedScriptContent.RefuseMisspelledKeys(_product.Platform, script.LogPath, script.Batches);
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
