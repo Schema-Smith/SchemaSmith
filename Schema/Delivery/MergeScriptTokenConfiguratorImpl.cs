@@ -47,8 +47,16 @@ public class MergeScriptTokenConfiguratorImpl : IMergeScriptTokenConfigurator
         var relativePath = Path.GetRelativePath(context.TemplateRootPath, Path.GetFullPath(context.ContentFilePath)).Replace('\\', '/');
         var newValue = $"{TokenHelper.FileTag}{relativePath}";
 
-        var existing = scriptTokens[context.TokenKey]?.ToString();
-        if (string.Equals(existing, newValue, StringComparison.OrdinalIgnoreCase))
+        var property = scriptTokens.Property(context.TokenKey) ?? scriptTokens.Property(context.TokenKey, StringComparison.OrdinalIgnoreCase);
+        if (property == null)
+        {
+            scriptTokens[context.TokenKey] = newValue;
+            Write();
+            return;
+        }
+
+        var existing = property.Value.ToString();
+        if (existing == newValue && property.Name == context.TokenKey)
         {
             context.ProgressLog?.Invoke($"    ScriptTokens['{context.TokenKey}'] is already up to date.");
             return;
@@ -56,14 +64,29 @@ public class MergeScriptTokenConfiguratorImpl : IMergeScriptTokenConfigurator
 
         // A pre-existing value of the shape DataTongs itself writes (a <*File*> token) is safe to
         // refresh. Anything else is a deliberate user override and must not be silently discarded.
-        if (existing != null && !existing.StartsWith(TokenHelper.FileTag, StringComparison.OrdinalIgnoreCase))
+        if (!existing.StartsWith(TokenHelper.FileTag, StringComparison.OrdinalIgnoreCase))
         {
             context.WarningLog?.Invoke($"    ScriptTokens['{context.TokenKey}'] is set to '{existing}', not a DataTongs-managed file token. Leaving it unchanged.");
             return;
         }
 
-        scriptTokens[context.TokenKey] = newValue;
-        file.WriteAllText(templateJsonFile, template.ToString(Formatting.Indented));
-        context.ProgressLog?.Invoke($"    Updated ScriptTokens['{context.TokenKey}'] to '{newValue}'.");
+        RefuseAnotherTablesToken(context, property.Name, existing[TokenHelper.FileTag.Length..].Trim(), relativePath);
+        property.Replace(new JProperty(context.TokenKey, newValue));
+        Write();
+
+        void Write()
+        {
+            file.WriteAllText(templateJsonFile, template.ToString(Formatting.Indented));
+            context.ProgressLog?.Invoke($"    Updated ScriptTokens['{context.TokenKey}'] to '{newValue}'.");
+        }
+    }
+
+    // Two tables apart only in case would share one token, and each script would deliver whichever file it names.
+    private static void RefuseAnotherTablesToken(MergeScriptTokenConfiguratorContext context, string key, string file, string newFile)
+    {
+        if (key == context.TokenKey || !FileWrapper.GetFromFactory().Exists(Path.Join(context.TemplateRootPath, file))) return;
+        if (string.Equals(file, newFile, StringComparison.OrdinalIgnoreCase) && FileSystemCase.IsIgnoredIn(context.TemplateRootPath)) return;
+        throw new RunFailedException($"Template.json already has a script token '{key}' for '{file}', and '{context.TokenKey}' differs from it only in case. Token names are matched " +
+                                     "without case, so one template cannot hold both. Set ShouldCast:TokenizeScripts to false for one of the two tables, or remove the token if its table is gone.");
     }
 }

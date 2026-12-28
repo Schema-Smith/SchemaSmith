@@ -241,10 +241,10 @@ public class DataTongs
     }
 
     // Two tables whose names come to one file name are written to one file, and the second replaces the first's rows: a dot in a
-    // name makes two such tables ([a].[b.c] and [a.b].[c]), and where the file system ignores case so does case alone. A name listed in two spellings that the source reads as one table is left alone.
+    // name makes two such tables ([a].[b.c] and [a.b].[c]), and where the file system ignores case, or the scripts name their files by token, so does case alone. A name listed in two spellings that the source reads as one table is left alone.
     private void RefuseTablesThatShareAFile(IDbCommand cmd, List<TableConfig> tables, CastRun run)
     {
-        var names = FileSystemCase.IsIgnoredIn(run.OutputContents ? run.ContentsPath : run.ScriptPath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
+        var names = run is { OutputScripts: true, TokenizeScripts: true } || FileSystemCase.IsIgnoredIn(run.OutputContents ? run.ContentsPath : run.ScriptPath) ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal;
         var clashes = tables
             .Select(t => ParseTableName(t.TableName, run.SourceDb))
             .Select(t => (Schema: run.SchemaTemplateMode ? run.SourceSchema : t.Schema, t.Name))
@@ -262,7 +262,7 @@ public class DataTongs
             .ToList();
         if (refused.Count > 0)
             throw new RunFailedException("Tables whose names come to one file name cannot each have a data file of their own here: "
-                                         + string.Join("; ", refused) + ". Nothing was extracted. Extract them in separate runs, each with a ContentPath and ScriptPath of its own.");
+                                         + string.Join("; ", refused) + ". Nothing was extracted. Extract them in separate runs, each with a ContentPath and ScriptPath of its own, and with ShouldCast:TokenizeScripts false if the names differ only in case.");
     }
 
     // Every table as the source spells it.

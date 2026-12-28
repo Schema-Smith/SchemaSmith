@@ -144,6 +144,32 @@ public class MergeScriptTokenConfiguratorImplTests
             w.ContainsIgnoringCase("Widget.tabledata") && w.ContainsIgnoringCase("not a DataTongs-managed file token")));
     }
 
+    // Token names are matched without case, so a package cannot hold both spellings.
+    [Test]
+    public void Configure_TheKeyInAnotherCase_WhoseFileIsGone_IsReplaced()
+    {
+        _file.ReadAllText(TemplateJsonPath).Returns("""{ "Name": "Main", "ScriptTokens": { "Before": "1", "widget.tabledata": "<*File*>data/widget_old.tabledata", "After": "2" } }""");
+
+        MergeScriptTokenConfiguratorImpl.GetFromFactory().Configure(MakeContext());
+
+        _file.Received(1).WriteAllText(TemplateJsonPath, Arg.Is<string>(s =>
+            s.Contains("\"Widget.tabledata\": \"<*File*>data/Widget.tabledata\"") && !s.Contains("widget") && s.IndexOf("Before") < s.IndexOf("Widget") && s.IndexOf("Widget") < s.IndexOf("After")));
+    }
+
+    [Test]
+    public void Configure_TheKeyOfAnotherTable_ApartOnlyInCase_IsRefused()
+    {
+        _file.ReadAllText(TemplateJsonPath).Returns("""{ "Name": "Main", "ScriptTokens": { "widget.tabledata": "<*File*>other/widget.tabledata" } }""");
+        _file.Exists(Path.Join(TemplateRoot, "other/widget.tabledata")).Returns(true);
+
+        var refusal = Assert.Throws<RunFailedException>(() => MergeScriptTokenConfiguratorImpl.GetFromFactory().Configure(MakeContext()));
+        Assert.Multiple(() =>
+        {
+            Assert.That(refusal.Message, Does.Contain("'Widget.tabledata'").And.Contain("'widget.tabledata'").And.Contain("ShouldCast:TokenizeScripts"));
+            _file.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+        });
+    }
+
     [Test]
     public void Configure_TemplateJsonMissing_WarnsAndDoesNothing()
     {
