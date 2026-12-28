@@ -9,7 +9,7 @@ using Schema.DataAccess;
 namespace SchemaQuench.IntegrationTests.Shared;
 
 /// <summary>
-/// SQL Server and PostgreSQL: a foreign key a table rebuild set aside is left to the deploy that set it aside while that
+/// A foreign key a table rebuild set aside is left to the deploy that set it aside while that
 /// deploy is still running, and the run that leaves it lists it as waiting, with the reason, in its own capture of the
 /// change rows (the summary reads it from there). A run that restores a key itself takes the set-aside lock for it and
 /// releases it, so no session keeps it once the run is over.
@@ -25,10 +25,10 @@ public abstract class SetAsideKeyWaitingSharedTests : ObjectScriptDeployFixture
     protected abstract string ProductTableFileName(string table);
     protected abstract string CreateParentAndChild { get; }
     protected abstract string DropParentAndChild { get; }
-    /// <summary>A record of the key, as a rebuild in an earlier run wrote it.</summary>
+    /// <summary>A record of the key, as a rebuild wrote it. Run on the session of the deploy that is to have set it aside.</summary>
     protected abstract string PlantRecord { get; }
     protected abstract string DeleteRecord { get; }
-    /// <summary>Takes the set-aside lock in shared mode, as a deploy that has set keys aside holds it.</summary>
+    /// <summary>Takes the lock a deploy that has set keys aside holds until its foreign-key pass.</summary>
     protected abstract string HoldLock { get; }
     /// <summary>1 when no session holds the set-aside lock in any mode.</summary>
     protected abstract string LockIsFree { get; }
@@ -56,8 +56,13 @@ public abstract class SetAsideKeyWaitingSharedTests : ObjectScriptDeployFixture
         try
         {
             Deploy(); // kindles the record table, so the record can be planted
-            using (var cmd = holder.CreateCommand()) { cmd.CommandText = HoldLock; cmd.ExecuteNonQuery(); }
-            Exec(PlantRecord);
+            using (var cmd = holder.CreateCommand())
+            {
+                cmd.CommandText = HoldLock;
+                cmd.ExecuteNonQuery();
+                cmd.CommandText = PlantRecord;
+                cmd.ExecuteNonQuery();
+            }
 
             var result = Deploy();
 

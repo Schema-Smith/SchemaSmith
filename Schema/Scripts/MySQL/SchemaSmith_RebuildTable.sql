@@ -1094,10 +1094,14 @@ BEGIN
             DO RELEASE_LOCK(@ss_rebuild_fk_lock);
             RESIGNAL;
         END;
+        -- Held until this deploy's foreign-key pass ends, so another deploy's pass leaves the keys to it (SchemaSmith_SetAsideRunIsLive).
+        IF COALESCE(IS_USED_LOCK(CONCAT('ss_rbrun_', CONNECTION_ID())), 0) <> CONNECTION_ID() THEN
+            DO GET_LOCK(CONCAT('ss_rbrun_', CONNECTION_ID()), 0);
+        END IF;
         REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
-                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
+                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, SessionId)
         SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,
-               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule, f.Declared
+               f.ChildColumnNames, f.ReferencedColumnNames, f.DeleteRule, f.UpdateRule, f.Declared, CONNECTION_ID()
           FROM _SchemaSmith_RebuildInboundFks f;
         -- This session's own copy: the foreign-key pass restores these from here, read from the catalog by this run,
         -- and checks any other row in the table before it restores it. Same definition as in SchemaSmith_ForeignKeyQuench.

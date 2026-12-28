@@ -71,6 +71,11 @@
       "DataType": "DATETIME",
       "Nullable": false,
       "Default": "CURRENT_TIMESTAMP"
+    },
+    {
+      "Name": "SessionId",
+      "DataType": "BIGINT",
+      "Nullable": true
     }
   ],
   "Indexes": [

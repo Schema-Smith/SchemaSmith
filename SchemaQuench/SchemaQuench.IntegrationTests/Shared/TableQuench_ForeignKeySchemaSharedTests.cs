@@ -55,6 +55,54 @@ public abstract class TableQuench_ForeignKeySchemaSharedTests : BaseTableQuenchT
         }
     }
 
+    // Two products can deploy to one database at once. The second found the first one's record of a key it had off to widen
+    // both columns, tried to put it back while one side was widened, and failed on a key that was not its own.
+    [Test]
+    public void AKeyAnotherDeployHasOffForAColumnChange_IsLeftToIt_AndThisDeployGoesOn()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        using var running = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        using var other = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(_connectionString);
+        running.Open();
+        running.ChangeDatabase(_mainDb);
+        other.Open();
+        other.ChangeDatabase(_mainDb);
+        using var cmd = running.CreateCommand();
+        using var otherCmd = other.CreateCommand();
+        void Run(string sql)
+        {
+            cmd.CommandText = sql;
+            TransientRetry.Run(() => cmd.ExecuteNonQuery());
+        }
+        long Count(string sql)
+        {
+            cmd.CommandText = sql;
+            return Convert.ToInt64(cmd.ExecuteScalar());
+        }
+        string OtherTable() => $$"""[{ "Name": "hoth_{{uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] }]""";
+        long Keys() => Count($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS WHERE CONSTRAINT_SCHEMA = DATABASE() AND CONSTRAINT_NAME = 'fkh_{uid}'");
+        try
+        {
+            Run($"CREATE TABLE `hpar_{uid}` (Id INT NOT NULL PRIMARY KEY)");
+            Run($"CREATE TABLE `hchd_{uid}` (Id INT NOT NULL PRIMARY KEY, ParentId INT NULL, CONSTRAINT `fkh_{uid}` FOREIGN KEY (ParentId) REFERENCES `hpar_{uid}` (Id))");
+            Run($"CALL SchemaSmith_SetAsideForeignKey('{_mainDb}', 'hchd_{uid}', 'fkh_{uid}', 'ALTER TABLE `hchd_{uid}` DROP FOREIGN KEY `fkh_{uid}`')");
+            Run($"ALTER TABLE `hpar_{uid}` MODIFY Id BIGINT NOT NULL");
+            Assert.That(Keys(), Is.Zero, "setup: the first deploy has the key off, with one side widened");
+
+            Assert.DoesNotThrow(() => RunTableQuenchProc(otherCmd, OtherTable(), productName: $"Other_{uid}"));
+            Assert.That(Count($"SELECT COUNT(*) FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE KeyName = 'fkh_{uid}'"), Is.EqualTo(1), "the key's record is left to the deploy that wrote it");
+
+            Run($"ALTER TABLE `hchd_{uid}` MODIFY ParentId BIGINT NULL");
+            RunTableQuenchProc(cmd, OtherTable(), productName: $"Other_{uid}");
+            Assert.That(Keys(), Is.EqualTo(1), "and that deploy puts the key back");
+        }
+        finally
+        {
+            Run($"DROP TABLE IF EXISTS `hchd_{uid}`; DROP TABLE IF EXISTS `hpar_{uid}`; DROP TABLE IF EXISTS `hoth_{uid}`; " +
+                $"DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE KeyName = 'fkh_{uid}'; DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectName LIKE '%{uid}%'");
+        }
+    }
+
     // A key declared ON DELETE / ON UPDATE SET NULL deploys with both actions, nulls the child when its parent goes, and a
     // redeploy of the same declaration leaves it as it is.
     [Test]

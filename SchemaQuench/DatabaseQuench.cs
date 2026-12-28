@@ -985,7 +985,7 @@ public partial class DatabaseQuench
                     if (_product.Platform.GetBasePlatform() == Platform.MySQL)
                         CleanupMySqlTempTables(command);
                     // The foreign-key pass releases it; a unit that ended before that pass must not leave it on a pooled session.
-                    if (tableConnection != null && !_whatIfOnly) ReleaseRebuildSetAsideLock(tableCommand);
+                    if (!_whatIfOnly && (tableConnection != null || _product.Platform.GetBasePlatform() == Platform.MySQL)) ReleaseRebuildSetAsideLock(tableCommand ?? command);
                     LeaveDeployWork();
                     if (deployLockHeld) ReleaseDeployLock(mainCommand);
                     connection.Close();

@@ -714,6 +714,14 @@ BEGIN
         WHILE @v_fkone_id IS NOT NULL DO
             SELECT Stmt, TableKey, KeyNameKey, AuditName INTO @exec_sql, @v_fkone_table, @v_fkone_key, @v_fkone_audit
               FROM _SchemaSmith_FKCreateOne WHERE RowId = @v_fkone_id;
+            IF EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys sa
+                        WHERE SchemaSmith_IdentifierKey(sa.ChildSchema) = v_DbKey AND SchemaSmith_IdentifierKey(sa.ChildTable) = @v_fkone_table
+                          AND SchemaSmith_NameKeyCI(sa.KeyName) = @v_fkone_key AND SchemaSmith_SetAsideRunIsLive(sa.SessionId) = 1) THEN
+                -- Left to the deploy that has it off; STEP 2b names it.
+                DELETE FROM SchemaSmith_ChangeAudit
+                 WHERE SessionId = CONNECTION_ID() AND ObjectType = 'foreignKey' AND ActionType = 'created'
+                   AND CONVERT(ObjectName USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(@v_fkone_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci;
+            ELSE
             BEGIN
                 DECLARE v_OneErrno INT DEFAULT 0;
                 DECLARE v_OneError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -749,6 +757,7 @@ BEGIN
                     END IF;
                 END IF;
             END;
+            END IF;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateOne WHERE RowId > @v_fkone_id) INTO @v_fkone_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKCreateOne;

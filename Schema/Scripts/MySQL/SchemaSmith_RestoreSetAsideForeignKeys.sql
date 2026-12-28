@@ -35,6 +35,7 @@ BEGIN
     DECLARE v_SaStatement TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaProblem VARCHAR(300) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaThisRun INT DEFAULT 0;
+    DECLARE v_SaSession BIGINT;
     DECLARE v_SaUnreadable VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaLabel VARCHAR(200) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_SaError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -71,9 +72,9 @@ BEGIN
         SET v_SavedChecks = @@SESSION.foreign_key_checks;
         SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys);
         WHILE v_SaId IS NOT NULL DO
-            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule
+            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, SessionId
               INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaChildNames, v_SaRefNames,
-                   v_SaDeleteRule, v_SaUpdateRule
+                   v_SaDeleteRule, v_SaUpdateRule, v_SaSession
               FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
             -- A key this run set aside is restored from this session's own copy, read from the catalog. Any other row -- left
             -- by a run that stopped, or written by someone else -- is only ever rebuilt from checked parts, below.
@@ -96,7 +97,12 @@ BEGIN
             -- drops them under this lock, so a key read as still there by a pass that only checked the lock afterwards had
             -- been dropped in between, and clearing its record lost it. Another pass holds it only for one key, so it waits.
             SET v_SaLock = CONCAT('ss_rbfk_', LEFT(SHA2(CONCAT(v_SaParentSchema, '.', v_SaParentTable), 256), 32));
-            IF COALESCE(GET_LOCK(v_SaLock, 10), 0) <> 1 THEN
+            IF v_SaThisRun = 0 AND SchemaSmith_SetAsideRunIsLive(v_SaSession) = 1 THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', v_SaLabel, ' waits: the deploy that set it aside is still running, and puts it back itself; if that deploy stops first, the next deploy does'));
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                VALUES (CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'waiting');
+            ELSEIF COALESCE(GET_LOCK(v_SaLock, 10), 0) <> 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', v_SaLabel, ' waits: another deploy is still rebuilding ', v_SaParentSchema, '.', v_SaParentTable));
             ELSE
@@ -274,6 +280,9 @@ BEGIN
             END IF;
             SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id > v_SaId);
         END WHILE;
+        IF p_WhatIf = 0 THEN
+            DO RELEASE_LOCK(CONCAT('ss_rbrun_', CONNECTION_ID()));
+        END IF;
         IF v_SaFailed IS NOT NULL THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT('  Foreign keys set aside by a table rebuild could not be restored, and stay recorded for the next run: ', v_SaFailed,

@@ -168,8 +168,9 @@ proc_body: BEGIN
         END IF;
         UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1
          WHERE EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys s
-                        WHERE ((LOWER(CONVERT(s.ChildSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ChildTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))
-                           OR ((LOWER(CONVERT(s.ParentSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ParentTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME)));
+                        WHERE SchemaSmith_SetAsideRunIsLive(s.SessionId) = 0
+                          AND (((LOWER(CONVERT(s.ChildSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ChildTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))
+                           OR ((LOWER(CONVERT(s.ParentSchema USING utf8mb4)) COLLATE utf8mb4_bin) = v_Db AND (LOWER(CONVERT(s.ParentTable USING utf8mb4)) COLLATE utf8mb4_bin) = LOWER(c.TABLE_NAME))));
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
     END dict_block;
     -- A table deferred by an earlier read (before the declared keys were parsed) that matters now is waited for, not deferred.

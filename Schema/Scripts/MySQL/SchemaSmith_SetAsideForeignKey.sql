@@ -69,9 +69,13 @@ BEGIN
             DO RELEASE_LOCK(v_Lock);
             RESIGNAL;
         END;
+        -- Held until this deploy's foreign-key pass ends, so another deploy's pass leaves the keys to it (SchemaSmith_SetAsideRunIsLive).
+        IF COALESCE(IS_USED_LOCK(CONCAT('ss_rbrun_', CONNECTION_ID())), 0) <> CONNECTION_ID() THEN
+            DO GET_LOCK(CONCAT('ss_rbrun_', CONNECTION_ID()), 0);
+        END IF;
         REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
-                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared)
-        SELECT m.ChildSchema, m.ChildTable, m.KeyName, m.ParentSchema, m.ParentTable, m.ChildColumnNames, m.ReferencedColumnNames, m.DeleteRule, m.UpdateRule, 1
+                                                             ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, SessionId)
+        SELECT m.ChildSchema, m.ChildTable, m.KeyName, m.ParentSchema, m.ParentTable, m.ChildColumnNames, m.ReferencedColumnNames, m.DeleteRule, m.UpdateRule, 1, CONNECTION_ID()
           FROM _SchemaSmith_SetAsideThisRun m
          WHERE SchemaSmith_IdentifierKey(m.ChildTable) = v_TableKey AND SchemaSmith_NameKeyCI(m.KeyName) = v_NameKey;
         SET @exec_sql = p_DropSql;

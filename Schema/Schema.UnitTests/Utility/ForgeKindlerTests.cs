@@ -608,7 +608,8 @@ public class ForgeKindlerTests
         // +1 = Kindling_PendingIndexSwaps_Table (the indexes left for the indexes step, kept across a resume, #871).
         // +2 = SchemaSmith_SetAsideForeignKey and SchemaSmith_RestoreSetAsideForeignKeys (a key a column change takes off is recorded, and
         //   put back when the deploy fails before the foreign-key step).
-        Assert.That(mysql.Length, Is.EqualTo(127));
+        // +1 = SchemaSmith_SetAsideRunIsLive (a key another running deploy has off is left to that deploy).
+        Assert.That(mysql.Length, Is.EqualTo(128));
     }
 
     [Test]
