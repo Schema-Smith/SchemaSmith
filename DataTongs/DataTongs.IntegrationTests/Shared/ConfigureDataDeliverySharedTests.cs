@@ -492,8 +492,10 @@ public abstract class ConfigureDataDeliverySharedTests
     // Every generated MySQL/MariaDB script named the SOURCE database (INSERT INTO `src`.`t`), so a package deployed to a
     // database of another name -- dev, test and prod on one server -- wrote its rows back into the source, silently. The
     // script names the table alone now, and runs in whatever database it is deployed to.
-    [Test]
-    public void GeneratedScript_WritesIntoTheDatabaseItIsDeployedTo()
+    [TestCase("name")]
+    [TestCase("customer's name")]
+    [TestCase("the \"name")]
+    public void GeneratedScript_WritesIntoTheDatabaseItIsDeployedTo(string column)
     {
         EnsureDbConnection();
         using var command = _connection.CreateCommand();
@@ -502,9 +504,10 @@ public abstract class ConfigureDataDeliverySharedTests
 
         var tableName = $"qual_{Guid.NewGuid():N}".Substring(0, 20);
         var otherDb = $"qualdst_{Guid.NewGuid():N}".Substring(0, 24);
-        command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, name VARCHAR(20)); " +
+        command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, `{column}` VARCHAR(20)); " +
                               $"INSERT INTO `{_testDb}`.`{tableName}` VALUES (1, 'a'), (2, 'b'); " +
-                              $"CREATE DATABASE `{otherDb}`; CREATE TABLE `{otherDb}`.`{tableName}` (id INT PRIMARY KEY, name VARCHAR(20))";
+                              $"CREATE DATABASE `{otherDb}`; CREATE TABLE `{otherDb}`.`{tableName}` (id INT PRIMARY KEY, `{column}` VARCHAR(20)); " +
+                              $"INSERT INTO `{otherDb}`.`{tableName}` VALUES (1, 'old'), (9, 'z')";
         command.ExecuteNonQuery();
         try
         {
@@ -524,6 +527,8 @@ public abstract class ConfigureDataDeliverySharedTests
                 config["ShouldCast:OutputContentFiles"] = "false";
                 config["ShouldCast:OutputScripts"] = "true";
                 config["ShouldCast:TokenizeScripts"] = "false";
+                config["ShouldCast:MergeUpdate"] = "true";
+                config["ShouldCast:MergeDelete"] = "true";
                 config["ScriptPath"] = scriptDir;
                 _dataTongs.CastData();
             }
@@ -531,7 +536,7 @@ public abstract class ConfigureDataDeliverySharedTests
             var script = File.ReadAllText(Directory.GetFiles(scriptDir).Single());
             Assert.That(script, Does.Not.Contain($"`{_testDb}`"), "the script must not name the source database");
 
-            command.CommandText = $"USE `{otherDb}`";
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` VALUES (3, 'later'); USE `{otherDb}`";
             command.ExecuteNonQuery();
             // Below MariaDB 10.6 the script reads its rows through SchemaSmith's helper functions, which SchemaQuench
             // installs in every database it deploys to; this stands in for that deploy.
@@ -544,8 +549,10 @@ public abstract class ConfigureDataDeliverySharedTests
                 command.ExecuteNonQuery();
             }
 
-            command.CommandText = $"SELECT COUNT(*) FROM `{otherDb}`.`{tableName}`";
-            Assert.That(Convert.ToInt32(command.ExecuteScalar()), Is.EqualTo(2), "the rows land in the database the script runs in");
+            command.CommandText = $"SELECT GROUP_CONCAT(id, `{column}` ORDER BY id) FROM `{otherDb}`.`{tableName}`";
+            Assert.That(command.ExecuteScalar(), Is.EqualTo("1a,2b"), "the rows land in the database the script runs in");
+            command.CommandText = $"SELECT GROUP_CONCAT(id, `{column}` ORDER BY id) FROM `{_testDb}`.`{tableName}`";
+            Assert.That(command.ExecuteScalar(), Is.EqualTo("1a,2b,3later"), "the source keeps its rows");
         }
         finally
         {

@@ -2227,11 +2227,12 @@ ORDER BY rulename;";
         var qualified = MyObjectName(Identifier.Unwrap(databaseName.Trim(), Platform.MySQL), table);
         var target = Identifier.Unwrap(destOverride.Trim(), Platform.MySQL);
         var replacement = target.Length == 0 ? MyQuote(table) : MyObjectName(target, table);
-        return ReplaceOutsideStringLiterals(script, qualified, replacement);
+        return ReplaceNameMySql(script, qualified, replacement);
     }
 
-    // The table's data travels inside the script as string literals, and a value may spell the qualified name too.
-    private static string ReplaceOutsideStringLiterals(string script, string find, string replacement)
+    // The table's data travels inside the script as string literals, and a value may spell the qualified name too. A quote
+    // character in a column's name opens no literal.
+    private static string ReplaceNameMySql(string script, string find, string replacement)
     {
         var result = new System.Text.StringBuilder(script.Length);
         var quote = '\0';
@@ -2246,9 +2247,9 @@ ORDER BY rulename;";
                     i += find.Length - 1;
                     continue;
                 }
-                if (c is '\'' or '"') quote = c;
+                if (c is '\'' or '"' or '`') quote = c;
             }
-            else if (c == '\\' && i + 1 < script.Length)
+            else if (c == '\\' && quote != '`' && i + 1 < script.Length)
             {
                 result.Append(c).Append(script[++i]);
                 continue;
