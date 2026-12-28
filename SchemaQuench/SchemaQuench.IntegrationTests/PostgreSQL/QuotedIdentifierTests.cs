@@ -106,6 +106,35 @@ public class QuotedIdentifierTests : ObjectScriptDeployFixture
         }
     }
 
+    // Below PostgreSQL 14 statistics on an expression are left out, and a parenthesis is what tells an expression.
+    [Test]
+    public void StatisticsOnAColumnWhoseNameHoldsAParenthesis_AreCreated_OnEveryVersion()
+    {
+        const string drop = "DROP TABLE IF EXISTS public.qp_statistics";
+        Exec(drop);
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", "public.qp_statistics.json", """
+                { "Schema": "public", "Name": "qp_statistics",
+                  "Columns": [ { "Name": "Net (EUR)", "DataType": "integer" }, { "Name": "qty", "DataType": "integer" } ],
+                  "Statistics": [ { "Name": "qp_net_qty", "StatisticsColumns": "\"Net (EUR)\", qty" } ] }
+                """);
+            var first = Deploy();
+            var created = Count("SELECT count(*) FROM pg_statistic_ext WHERE stxname = 'qp_net_qty'");
+            var again = Deploy();
+            Assert.Multiple(() =>
+            {
+                Assert.That(created, Is.EqualTo(1), first.DescribeAudit());
+                Assert.That(again.Audit.Where(r => r.Action is "created" or "modified" or "dropped" or "downgraded"), Is.Empty, again.DescribeAudit());
+            });
+        }
+        finally
+        {
+            Exec(drop);
+        }
+    }
+
     [Test]
     public void ATableWhoseNamesHoldADoubleQuote_Deploys_Redeploys_Changes_AndExtracts()
     {

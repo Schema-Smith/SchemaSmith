@@ -461,17 +461,17 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
   -- the NULLS NOT DISTINCT policy above.
   IF "SchemaSmith"."ServerVersionNum"() < 14 THEN
     IF "SchemaSmith"."UnsupportedFeaturePolicy"() = 'fail'
-       AND EXISTS (SELECT 1 FROM temp_statistics WHERE "StatisticsColumns" LIKE '%(%') THEN
+       AND EXISTS (SELECT 1 FROM temp_statistics WHERE REGEXP_REPLACE("StatisticsColumns", '"([^"]|"")*"', '', 'g') LIKE '%(%') THEN
       RAISE EXCEPTION 'Expression statistics require PostgreSQL 14 (detected major %); statistic(s): %',
         "SchemaSmith"."ServerVersionNum"(),
         (SELECT STRING_AGG("TableSchema" || '.' || "TableName" || '.' || "Name", ', ')
-           FROM temp_statistics WHERE "StatisticsColumns" LIKE '%(%');
+           FROM temp_statistics WHERE REGEXP_REPLACE("StatisticsColumns", '"([^"]|"")*"', '', 'g') LIKE '%(%');
     ELSE
       INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
         SELECT pg_backend_pid(), 'expression statistics (PG14)',
                ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name", 'downgraded'
           FROM temp_statistics ts
-          WHERE ts."StatisticsColumns" LIKE '%(%'
+          WHERE REGEXP_REPLACE(ts."StatisticsColumns", '"([^"]|"")*"', '', 'g') LIKE '%(%'
             AND NOT EXISTS (SELECT 1 FROM pg_statistic_ext ste JOIN pg_class rel ON rel.oid = ste.stxrelid
                               JOIN pg_namespace nsp ON nsp.oid = rel.relnamespace AND nsp.nspname = ts."TableSchema" AND rel.relname = ts."TableName"
                               WHERE ste.stxname = ts."Name");
@@ -500,7 +500,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
                                      WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'statistic'
                                        AND a."ObjectName" = ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name")))
       -- Skip expression statistics below PostgreSQL 14 (routed through the unsupported-feature policy above).
-      AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND ts."StatisticsColumns" LIKE '%(%');
+      AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND REGEXP_REPLACE(ts."StatisticsColumns", '"([^"]|"")*"', '', 'g') LIKE '%(%');
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
 
   CALL "SchemaSmith"."StatisticsTargetQuench"(p_WhatIf);
@@ -521,7 +521,7 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
                OR EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
                            WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'statistic'
                              AND a."ObjectName" = ts."TableSchema" || '.' || ts."TableName" || '.' || ts."Name"))
-          AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND ts."StatisticsColumns" LIKE '%(%');
+          AND NOT ("SchemaSmith"."ServerVersionNum"() < 14 AND REGEXP_REPLACE(ts."StatisticsColumns", '"([^"]|"")*"', '', 'g') LIKE '%(%');
   END IF;
 
   RAISE NOTICE 'Add Missing Exclude Constraints';

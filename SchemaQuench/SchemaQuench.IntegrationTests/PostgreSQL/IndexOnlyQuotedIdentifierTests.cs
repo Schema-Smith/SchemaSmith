@@ -28,14 +28,15 @@ public class IndexOnlyQuotedIdentifierTests : BaseTableQuenchTests
             [{ "Schema": "public", "Name": "Io\"t",
                "Indexes": [ { "Name": "ix\"io", "IndexColumns": "\"La\"\"bel\"", "FilterExpression": "{{filter}}" },
                             { "Name": "ux\"io", "Unique": true, "IndexColumns": "\"I\"\"d\"" } ],
-               "Statistics": [ { "Name": "st\"io", "StatisticsColumns": "\"La\"\"bel\", \"I\"\"d\"" } ] }]
+               "Statistics": [ { "Name": "st\"io", "StatisticsColumns": "\"La\"\"bel\", \"I\"\"d\"" },
+                               { "Name": "st(io", "StatisticsColumns": "\"Ne(t\", \"I\"\"d\"" } ] }]
             """;
-        Exec("DROP TABLE IF EXISTS public.\"Io\"\"t\"; CREATE TABLE public.\"Io\"\"t\" (\"I\"\"d\" integer NOT NULL, \"La\"\"bel\" text)");
+        Exec("DROP TABLE IF EXISTS public.\"Io\"\"t\"; CREATE TABLE public.\"Io\"\"t\" (\"I\"\"d\" integer NOT NULL, \"La\"\"bel\" text, \"Ne(t\" integer)");
         try
         {
             RunTableQuenchProc(cmd, Json("\\\"I\\\"\\\"d\\\" > 0"), indexOnly: true);
             Assert.That(Count("SELECT count(*) FROM pg_class WHERE relname IN ('ix\"io', 'ux\"io') AND relkind = 'i'"), Is.EqualTo(2), "both indexes");
-            Assert.That(Count("SELECT count(*) FROM pg_statistic_ext WHERE stxname = 'st\"io'"), Is.EqualTo(1), "and the statistics");
+            Assert.That(Count("SELECT count(*) FROM pg_statistic_ext WHERE stxname IN ('st\"io', 'st(io')"), Is.EqualTo(2), "and the statistics");
             cmd.CommandText = "SELECT oid FROM pg_class WHERE relname = 'ix\"io'";
             var before = cmd.ExecuteScalar();
 
