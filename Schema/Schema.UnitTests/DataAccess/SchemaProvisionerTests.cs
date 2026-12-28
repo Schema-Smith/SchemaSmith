@@ -243,7 +243,7 @@ public class SchemaProvisionerTests
         provisioner.EnsureDatabaseExists(command, "weird]name", Platform.SqlServer, isWhatIf: false, log: _ => { });
 
         Assert.That(executed[0], Does.Contain("CREATE DATABASE [weird]]name]")
-            .And.Contain("name = 'weird]name'"));
+            .And.Contain("name = N'weird]name'"));
     }
 
     [Test]

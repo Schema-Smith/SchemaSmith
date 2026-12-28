@@ -367,7 +367,7 @@ public static class RepositoryHelper
             Platform.SqlServer =>
                 "-- TODO: replace with a query returning the active iteration schemas.\n" +
                 "-- Placeholder uses the seed schema as a single-row example.\n" +
-                $"SELECT '{literal}' AS SchemaName",
+                $"SELECT N'{literal}' AS SchemaName",
             Platform.PostgreSQL =>
                 "-- TODO: replace with a query returning the active iteration schemas.\n" +
                 "-- Placeholder uses the seed schema as a single-row example.\n" +
@@ -805,7 +805,7 @@ public static class RepositoryHelper
 
     internal static string GetDatabaseIdentificationScript(string templateName, Platform platform) => platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => $"SELECT [Name] FROM master.sys.databases WHERE [Name] = '{{{{{templateName}Db}}}}'",
+        Platform.SqlServer => $"SELECT [Name] FROM master.sys.databases WHERE [Name] = N'{{{{{templateName}Db}}}}'",
         Platform.PostgreSQL => $"SELECT datname FROM pg_database WHERE datname = '{{{{{templateName}Db}}}}'",
         Platform.MySQL => $"SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME = '{{{{{templateName}Db}}}}'",
         _ => throw new ArgumentOutOfRangeException(nameof(platform), platform, $"Unsupported platform: {platform}")

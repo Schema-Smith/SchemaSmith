@@ -1747,7 +1747,7 @@ public class SchemaTemplateExtractionTests
                 $"[{SourceSchema}]");
 
             Assert.That(template, Is.Not.Null, "Template.json should have been written");
-            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith($"SELECT '{SourceSchema}' AS SchemaName"));
+            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith($"SELECT N'{SourceSchema}' AS SchemaName"));
         }
     }
 
@@ -1791,7 +1791,7 @@ public class SchemaTemplateExtractionTests
             Assert.DoesNotThrow(() => new SchemaTongs(Platform.SqlServer).CastTemplate());
 
             Assert.That(template, Is.Not.Null, "Template.json should have been written");
-            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith("SELECT '[x]' AS SchemaName"));
+            Assert.That(JObject.Parse(template)["SchemaIdentificationScript"]?.ToString(), Does.EndWith("SELECT N'[x]' AS SchemaName"));
         }
     }
 

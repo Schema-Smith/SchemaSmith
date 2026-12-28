@@ -162,7 +162,7 @@ public class RepositoryHelperTests
     {
         var script = RepositoryHelper.GetDatabaseIdentificationScript("MyTemplate", Platform.SqlServer);
         Assert.That(script, Does.Contain("SELECT"));
-        Assert.That(script, Does.Contain("{{MyTemplateDb}}"));
+        Assert.That(script, Does.Contain("= N'{{MyTemplateDb}}'"), "without the N, a name outside the server's code page finds no database");
     }
 
     [Test]
@@ -211,8 +211,8 @@ public class RepositoryHelperTests
     }
 
     // The row is the schema's name: with its delimiters kept, the deploy quoted it again ([[acme]]) and could not parse it.
-    [TestCase(Platform.SqlServer, "[tenant_seed]", "SELECT 'tenant_seed' AS SchemaName")]
-    [TestCase(Platform.SqlServer, "[o'brien]", "SELECT 'o''brien' AS SchemaName")]
+    [TestCase(Platform.SqlServer, "[tenant_seed]", "SELECT N'tenant_seed' AS SchemaName")]
+    [TestCase(Platform.SqlServer, "[o'brien]", "SELECT N'o''brien' AS SchemaName")]
     [TestCase(Platform.PostgreSQL, "\"TenantSeed\"", "SELECT 'TenantSeed' AS \"SchemaName\"")]
     public void GetSchemaIdentificationStub_ReturnsTheBareName(Platform platform, string setting, string lastLine)
     {

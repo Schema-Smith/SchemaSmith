@@ -969,7 +969,7 @@ When `Source:Schema` is set and no `Template.json` exists yet at the output path
 ```jsonc
 {
   "Name": "TenantBody",
-  "DatabaseIdentificationScript": "SELECT [Name] FROM master.sys.databases WHERE [Name] = '{{TenantBodyDb}}'",
+  "DatabaseIdentificationScript": "SELECT [Name] FROM master.sys.databases WHERE [Name] = N'{{TenantBodyDb}}'",
   "ScriptFolders": [ /* the platform's schema-template folder set */ ],
   "ScriptTokens": {},
   "SchemaIdentificationScript": "-- TODO: replace with a query returning the active iteration schemas.\n-- Placeholder uses the seed schema as a single-row example.\nSELECT 'tenant_acme' AS SchemaName"

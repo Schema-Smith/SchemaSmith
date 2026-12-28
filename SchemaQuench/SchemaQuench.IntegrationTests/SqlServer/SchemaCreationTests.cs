@@ -355,6 +355,36 @@ IF OBJECT_ID('SchemaSmith.ProductOwnership', 'U') IS NOT NULL
         conn.Close();
     }
 
+    // Looked up without the N, a name the code page lacks was not found, and was created again.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ANameOutsideTheCodePage_IsCreatedAsWritten_AndOnlyOnce(bool database)
+    {
+        var name = $"ten_\u9867\u5ba2_{Guid.NewGuid():N}"[..14];
+        using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+        conn.Open();
+        if (!database) conn.ChangeDatabase(_mainDb);
+        using var cmd = conn.CreateCommand();
+        string kind = database ? "DATABASE" : "SCHEMA", catalog = database ? "sys.databases" : "sys.schemas", arrived = name.Replace('\u9867', '?').Replace('\u5ba2', '?');
+        try
+        {
+            foreach (var _ in new[] { 1, 2 })
+                if (database) new SchemaProvisioner().EnsureDatabaseExists(cmd, name, Platform.SqlServer, false, _ => { });
+                else new SchemaProvisioner().EnsureSchemaExists(cmd, name, Platform.SqlServer, false, _ => { });
+
+            cmd.CommandText = $"SELECT STRING_AGG(CAST(name AS NVARCHAR(MAX)), N',') FROM {catalog} WHERE name IN (N'{name}', N'{arrived}')";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(name));
+        }
+        finally
+        {
+            foreach (var made in new[] { name, arrived })
+            {
+                cmd.CommandText = $"IF EXISTS (SELECT 1 FROM {catalog} WHERE name = N'{made}') EXEC(N'DROP {kind} [{made}]')";
+                cmd.ExecuteNonQuery();
+            }
+        }
+    }
+
     private static void DropTenantSchemasInternal(IDbCommand cmd, IEnumerable<string> tenants)
     {
         foreach (var tenant in tenants)

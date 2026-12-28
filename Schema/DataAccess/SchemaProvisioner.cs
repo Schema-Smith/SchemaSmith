@@ -52,8 +52,8 @@ public class SchemaProvisioner
                 // mirrors EscapeSqlLiteral.
                 var quoted = schemaName.Replace("]", "]]");
                 var literal = schemaName.Replace("'", "''");
-                var ddl = $"IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = '{literal}') " +
-                          $"EXEC('CREATE SCHEMA [{quoted}]')";
+                var ddl = $"IF NOT EXISTS (SELECT 1 FROM sys.schemas WHERE name = N'{literal}') " +
+                          $"EXEC(N'CREATE SCHEMA [{quoted}]')";
                 if (isWhatIf)
                 {
                     log($"  [WhatIf] Would create schema [{schemaName}] (CreateIfMissing: true)");
@@ -149,7 +149,7 @@ public class SchemaProvisioner
                     log($"  Creating database [{databaseName}] (CreateIfMissing: true)");
                     adminCommand.Parameters.Clear();
                     adminCommand.CommandText =
-                        $"IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = '{literal}') " +
+                        $"IF NOT EXISTS (SELECT 1 FROM sys.databases WHERE name = N'{literal}') " +
                         $"CREATE DATABASE [{quoted}]";
                     adminCommand.ExecuteNonQuery();
                     break;
