@@ -709,7 +709,7 @@ A prerequisite script is rewritten in full on every extraction. Change the sourc
 
 Each row-level security policy is written to `SecurityPolicies/<schema>.<policy>.sql` with its filter and block predicates, `STATE`, `SCHEMABINDING` and `NOT FOR REPLICATION`. The predicate functions are ordinary functions and extract with them; a schema-bound one goes to `SchemaBound Functions/`, which deploys first.
 
-A policy script compares the live policy with the extracted one when it runs. It creates the policy when it is missing, leaves it alone when it matches, and re-creates it when it differs, inside a transaction, so the table is never unprotected in between. A policy the package does not have is left alone, as with every scripted folder. Below SQL Server 2016 the script skips itself with a message.
+A policy script compares the live policy with the extracted one when it runs. It creates the policy when it is missing, leaves it alone when it matches, and re-creates it when it differs, inside a transaction, so the table is never unprotected in between. SQL Server allows one enabled policy per table, so where a tenant's policy also covers a shared table, the next tenant's policy script fails (error 33264) and that tenant's deploy with it: give the shared table a policy of its own, in a template that is not a schema template. A policy the package does not have is left alone, as with every scripted folder. Below SQL Server 2016 the script skips itself with a message.
 
 ---
 

@@ -62,6 +62,10 @@ public class SchemaBoundDependentsTests(string culture)
     [TestCase("EXEC (N'CREATE SECURITY POLICY dbo.[Sales Filter] ADD FILTER PREDICATE dbo.f(Rep) ON dbo.Sales')", "dbo.Sales Filter")]
     [TestCase("create security policy rls.p1 add filter predicate rls.f(x) on dbo.t", "rls.p1")]
     [TestCase("CREATE SECURITY POLICY p2 ADD FILTER PREDICATE dbo.f(x) ON dbo.t", "dbo.p2")]
+    // As SchemaTongs writes it for a schema template, where the tenant's name is a string literal of its own.
+    [TestCase("DECLARE @v_Create NVARCHAR(MAX) = CONVERT(NVARCHAR(MAX), N'') + N'CREATE SECURITY POLICY ' + QUOTENAME(N'acme') + N'.[p]\r\n  ADD FILTER PREDICATE ' + QUOTENAME(N'acme') + N'.[f](id) ON dbo.t'; EXEC(@v_Create)", "acme.p")]
+    [TestCase("SET @v = N'CREATE SECURITY POLICY ' + QUOTENAME(N'o''brien]s') + N'.[p] ADD FILTER PREDICATE dbo.f(id) ON dbo.t'", "o'brien]s.p")]
+    [TestCase("EXEC(N'CREATE SECURITY POLICY [dbo].[a]]b''c] ADD FILTER PREDICATE dbo.f(id) ON dbo.t')", "dbo.a]b'c")]
     public void SecurityPoliciesCreatedBy_ReadsThePolicyAScriptCreates(string script, string key) =>
         Assert.That(DeclaredObjects.SecurityPoliciesCreatedBy([script]), Is.EqualTo(new[] { key }));
 

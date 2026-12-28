@@ -416,6 +416,21 @@ SELECT OBJECT_SCHEMA_NAME(cl.from_object_id) + '|' + OBJECT_SCHEMA_NAME(cl.to_ob
                         "an unchanged policy is not dropped and created again");
                 });
 
+                // The policy binds its predicate function: a change to the function drops the policy and puts it back, so the
+                // deploy must know the policy from its extracted script.
+                var predicateFile = Directory.GetFiles(templatePath, "*fnRegion.sql", SearchOption.AllDirectories).Single();
+                File.WriteAllText(predicateFile, File.ReadAllText(predicateFile).Replace("SELECT 1 AS ok", "SELECT 2 AS ok"));
+                progressLog.ClearReceivedCalls();
+                SchemaQuench.Program.Main(["SkipKindlingForge"]);
+                progressLog.DidNotReceive().Error(Arg.Any<string>());
+                environment.DidNotReceive().Exit(2);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(ScalarString($"SELECT OBJECT_DEFINITION(OBJECT_ID('[{to}].[fnRegion]'))"), Does.Contain("SELECT 2 AS ok"), "the function changed");
+                    Assert.That(ScalarString($"SELECT CONVERT(NVARCHAR(1), is_enabled) FROM sys.security_policies WHERE [object_id] = OBJECT_ID('[{to}].[OrdersPolicy]')"), Is.EqualTo("1"),
+                        "and the tenant's policy is back and on");
+                });
+
                 // Extracted again from the tenant it deployed to, whose name needs brackets, the template reads the same.
                 FactoryContainer.Clear();
                 LogFactory.Clear();

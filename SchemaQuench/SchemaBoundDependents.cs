@@ -42,10 +42,18 @@ public sealed record DeclaredObjects(ISet<string> Modules, ISet<string> IndexedV
         @"CREATE\s+SECURITY\s+POLICY\s+(?:(?<schema>\[(?:[^\]]|\]\])+\]|\w+)\s*\.\s*)?(?<name>\[(?:[^\]]|\]\])+\]|\w+)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    // An extracted schema template builds the statement around the tenant's name: N'CREATE ... ' + QUOTENAME(N'acme') + N'.[p]'.
+    private static readonly Regex QuotedTenant = new(@"'\s*\+\s*QUOTENAME\(N?'(?<name>(?:[^']|'')*)'\)\s*\+\s*N?'",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     /// <summary>The key of each security policy a script creates.</summary>
     public static IEnumerable<string> SecurityPoliciesCreatedBy(IEnumerable<string> batches) =>
-        batches.SelectMany(b => CreateSecurityPolicy.Matches(b ?? "").Select(m =>
-            Key(m.Groups["schema"].Success ? m.Groups["schema"].Value : "dbo", m.Groups["name"].Value)));
+        batches.Select(b => QuotedTenant.Replace(b ?? "", m => $"[{m.Groups["name"].Value.Replace("]", "]]")}]"))
+            .SelectMany(b => CreateSecurityPolicy.Matches(b).Select(m =>
+                Key(m.Groups["schema"].Success ? Written(m.Groups["schema"].Value) : "dbo", Written(m.Groups["name"].Value))));
+
+    // The name itself: the statement usually stands in a string literal, which doubles a quote, and brackets double a bracket.
+    private static string Written(string name) => (name[0] == '[' ? name[1..^1].Replace("]]", "]") : name).Replace("''", "'");
 }
 
 public sealed record SchemaBoundDrop(SchemaBoundDependent Dependent, IReadOnlyList<string> Statements, string AuditType, string AuditName);
