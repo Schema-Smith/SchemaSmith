@@ -917,10 +917,10 @@ BEGIN
                     -- A kept index the product owns is a declared removal the deploy did not apply: a warning, as on the other
                     -- engines. One it does not own (the index the engine made for a foreign key) is information.
                     SELECT (SELECT COUNT(*) FROM SchemaSmith_ProductOwnership po
-                                            WHERE po.ProductName COLLATE utf8mb4_unicode_ci = CONVERT(p_ProductName USING utf8mb4) COLLATE utf8mb4_unicode_ci
+                                            WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                                               AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                               AND po.ObjectType COLLATE utf8mb4_unicode_ci = 'INDEX' COLLATE utf8mb4_unicode_ci
-                                              AND SchemaSmith_NameKeyCI(po.ObjectName) = SchemaSmith_NameKeyCI(@ss_auditname)) INTO @ss_kept_owned;
+                                              AND SchemaSmith_OwnedNameMatches(po.ObjectName, @ss_tbl, SUBSTRING(@ss_auditname, CHAR_LENGTH(@ss_tbl) + 2)) = 1) INTO @ss_kept_owned;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT(IF(@ss_kept_owned > 0, '  WARNING: Kept index ', '  Kept index '), @ss_auditname, ': a foreign key needs it'));
                     DELETE FROM _SchemaSmith_IndexesToDrop

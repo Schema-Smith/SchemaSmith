@@ -40,6 +40,37 @@ public abstract class EngineAddedIndexSharedTests : ObjectScriptDeployFixture
     private string ChildIndexes() => Scalar(
         $"SELECT GROUP_CONCAT(DISTINCT INDEX_NAME ORDER BY INDEX_NAME) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Child}'")?.ToString();
 
+    // A kept index is a warning only where this product declared it, and a record of a table apart in case is not this one's.
+    [Test]
+    public void AKeptIndexRecordedForATableApartInCase_IsNotReportedAsThisTables()
+    {
+        Deploy();
+        var foldsNames = Convert.ToInt32(Scalar("SELECT @@lower_case_table_names")) > 0;
+        var twin = Child.ToUpperInvariant();
+        void Record(string table) => Exec($"INSERT INTO `{MainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName) VALUES ('{ProductName}', '', '{MainDb}', 'INDEX', '{table}.fk_eai')");
+        void Forget() => Exec($"DELETE FROM `{MainDb}`.SchemaSmith_ProductOwnership WHERE ObjectName IN ('{Child}.fk_eai', '{twin}.fk_eai')");
+        static string Kept(DeployResult r) => r.Log.SingleOrDefault(l => l != null && l.Contains($"Kept index {Child}.fk_eai: a foreign key needs it", StringComparison.Ordinal));
+        try
+        {
+            if (!foldsNames) Exec($"CREATE TABLE `{MainDb}`.`{twin}` (Id INT PRIMARY KEY)");
+            Record(twin);
+            var twins = Kept(Deploy(expectSuccess: false, dropUnknownIndexes: true));
+            Forget();
+            Record(Child);
+            var own = Kept(Deploy(expectSuccess: false, dropUnknownIndexes: true));
+            Assert.Multiple(() =>
+            {
+                Assert.That(twins, foldsNames ? Does.StartWith("WARN ") : Is.Not.Null.And.Not.StartsWith("WARN "), "the record is the other table's");
+                Assert.That(own, Does.StartWith("WARN "), "the control: the record is this table's");
+            });
+        }
+        finally
+        {
+            Forget();
+            if (!foldsNames) Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{twin}`");
+        }
+    }
+
     [TestCase(false, TestName = "Engine-added FK index, default settings")]
     [TestCase(true, TestName = "Engine-added FK index, DropUnknownIndexes")]
     public void TheIndexTheEngineAddsForAForeignKey_IsLeftAlone_ByEveryLaterDeploy(bool dropUnknownIndexes)

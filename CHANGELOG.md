@@ -250,6 +250,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **DataTongs refuses a second table whose script token differs only in case from another's — #1011.** It wrote both tokens, exit code `0`, and the template no longer loaded. The run now ends with exit code `2`, names both, and leaves `Template.json` as it was.
 - **`--Drift` names one plan for tenants with the same drift when a table is named like one of them — #1012.** The table's name was taken for the tenant's schema, so each tenant got a plan of its own.
 - **PostgreSQL below 14: statistics on a column with a parenthesis in its name are created — #1013.** They were taken for statistics on an expression and skipped on every deploy, with a warning and exit code `1`.
+- **MySQL and MariaDB: a kept index no longer warns because of another table's record — #1014.** With `lower_case_table_names` `0` and `DropUnknownIndexes` on, a record for `CHILD.fk_x` made the deploy warn about an index of `child` that the package never declared.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 
