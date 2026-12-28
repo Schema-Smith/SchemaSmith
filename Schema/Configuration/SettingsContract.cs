@@ -257,12 +257,17 @@ public static class SettingsContract
     public static void WarnOnUnreadSwitches(SettingsTool tool, IEnumerable<string> knownArguments, Action<string> warn)
     {
         var flags = CommandLineParser.CommonBareFlags.Concat(knownArguments).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        foreach (var key in CommandLineParser.ConfigOverrides.Keys.Where(k => !ReadsSwitch(tool, k) && !flags.Contains(k) && !IsOpenSection(k)
+        foreach (var key in CommandLineParser.ConfigOverrides.Keys.Where(k => !ReadsSwitch(tool, k) && !flags.Contains(k) && !IsOpenSection(k) && !IsInArray(tool, k)
                      // --ConnectionString:Server=db is one switch, whose value holds the '='.
                      && (ToolKeys[tool].Contains(k.Split(':')[0]) || !ReadsSwitch(tool, k.Split(':')[0]))
                      && !ToolKeys[tool].Any(a => a.StartsWith(k.Split(':')[0] + ":", StringComparison.OrdinalIgnoreCase))))
             warn($"Configuration key '{key}' is not read by {tool} and will have no effect. Check for a typo.");
     }
+
+    // --Tables:0:Name=dbo.a gives a member of an element; without the number it names nothing.
+    private static bool IsInArray(SettingsTool tool, string key) =>
+        key.Split(':') is [var array, var element, ..] && int.TryParse(element, out _)
+        && ToolKeys[tool].Contains(array) && ArrayPrefixes.Contains(array, StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
     /// Stops the run on a switch that gives a value to a whole section: <c>--Target:DestructiveChangePolicy:fail</c>, whose

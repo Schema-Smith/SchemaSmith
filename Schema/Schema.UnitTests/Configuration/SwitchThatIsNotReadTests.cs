@@ -57,7 +57,7 @@ public class SwitchThatIsNotReadTests
 
     [TestCase(SettingsTool.SchemaQuench, "--Target:DestructiveChangePolicy=fail --Target__Server:db --WhatIf --Tables:dbo.a,dbo.b --SchemaPackagePath:C:\\pkg --Target:ConnectionProperties:Encrypt=true --ScriptTokens:Region=a:b --Target:Databases:0=x --Target:TemplateTargets:Secrets:Databases:0=x --LogHygiene:ScrubTokens:0=a --DeploymentHistory:true --LogPath:C:\\logs --verbose:true --report:./r")]
     [TestCase(SettingsTool.SchemaTongs, "--Source__Server:db --ShouldCast:Tables=false --WriteSchemasOnly --FolderMapping:Tables=T --ConnectionString:Server=db;Password=x")]
-    [TestCase(SettingsTool.DataTongs, "--TemplatePath:C:\\t --DeliveryEncoding:Xml --ConfigureDataDelivery --ContentPath:c")]
+    [TestCase(SettingsTool.DataTongs, "--TemplatePath:C:\\t --DeliveryEncoding:Xml --ConfigureDataDelivery --ContentPath:c --Tables:0:Name=dbo.a --Tables:0:SelectColumns=id,n")]
     [TestCase(SettingsTool.SchemaShears, "--Source:C:\\full --Manifest:m --AlwaysInclude:a --Output:o --Zip:true --AllowDrops:true --OutputPath=o")]
     public void ASwitchTheToolReads_IsNeitherRefusedNorWarnedAbout(SettingsTool tool, string typed)
     {
@@ -72,6 +72,7 @@ public class SwitchThatIsNotReadTests
     [TestCase(SettingsTool.SchemaQuench, "--Traget:Server=db", "Traget:Server")]
     [TestCase(SettingsTool.SchemaTongs, "--Tables=x", "Tables")]
     [TestCase(SettingsTool.DataTongs, "--Output=x", "Output")]
+    [TestCase(SettingsTool.DataTongs, "--Tables:Name=dbo.a", "Tables:Name")]
     [TestCase(SettingsTool.SchemaShears, "--SchemaPackagePath=x", "SchemaPackagePath")]
     public void ASwitchNothingReads_IsWarnedAboutLikeAMistypedSetting(SettingsTool tool, string typed, string key)
     {
