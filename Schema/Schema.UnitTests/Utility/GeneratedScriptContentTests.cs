@@ -24,12 +24,15 @@ public class GeneratedScriptContentTests
         var refusal = Assert.Throws<DataException>(() =>
             Check(Platform.SqlServer, "SELECT 1", $"DECLARE @v_json NVARCHAR(MAX) = {Mark(tokenized)}N'[{{\"Id\":1,\"Name\":\"a\"}},{{\"Id\":2,\"NAME\":\"it''s\"}}]';"));
 
-        Assert.That(refusal!.Message, Is.EqualTo($"{file} has the key 'NAME' in row 2, and the table's column is spelled 'Name'. This merge script reads a key only " +
-                                                 "as its column is spelled, and would store NULL in column 'Name'. No row was changed. Spell the key 'Name'."));
+        Assert.That(refusal!.Message, Is.EqualTo($"{file} has the key 'NAME' in row 2, and this merge script reads it only as 'Name', as the column was spelled when " +
+                                                 "DataTongs wrote the script. Its value would not reach the table. No row was changed. Spell the key 'Name', or " +
+                                                 "generate the script again if the column was renamed."));
     }
 
     [TestCase("[{\"Id\":1,\"shape.STSrid\":4326}]", "'shape.STSrid'")]
     [TestCase("[{\"Id\":1,\"Name\":\"a\",\"name\":\"b\"}]", "'name'")]
+    [TestCase("{\"id\":1}", "'id'")]
+    [TestCase("[{\"\\u0069d\":1}]", "'id'")]
     [TestCase("  <rows><row><c n=\"id\">1</c></row></rows>", "'id'")]
     public void EveryKeyTheScriptReads_IsCompared(string data, string key)
     {
@@ -66,6 +69,19 @@ public class GeneratedScriptContentTests
     public void AKeyAfterAnEscapedQuote_IsComparedInAMySqlLiteral(Platform platform) =>
         Assert.That(() => Check(platform, $"SET @json_data = {Mark()}'" + """[{"Name":"say \\"hi\\", it''s","id":1}]';"""),
             Throws.TypeOf<DataException>().With.Message.Contains("'id'"));
+
+    // A generated column beside "Name" that is written, not delivered: its key is no misspelling, but only the data says so.
+    [TestCase(false, "")]
+    [TestCase(false, "Id,Name,name")]
+    [TestCase(true, "")]
+    public void AScriptAsDataTongsWritesIt_AcceptsItsOwnKeys(bool isXml, string declared)
+    {
+        var data = isXml ? "<rows><row><c n=\"Id\">1</c><c n=\"name\">a</c></row></rows>" : "[{\"Id\":1,\"name\":\"a\"}]";
+        var mark = MergeScriptHelper.ContentMark("T1.tabledata", true, data, isXml, declared, Platform.PostgreSQL, Columns);
+
+        Assert.DoesNotThrow(() => Check(Platform.PostgreSQL, $"= {mark}'{data}'"));
+        Assert.That(() => Check(Platform.PostgreSQL, $"= {mark}'{data.Replace("Id", "ID")}'"), Throws.TypeOf<DataException>().With.Message.Contains("'ID'"));
+    }
 
     [Test]
     public void AScriptSchemaQuenchBuildsItself_CarriesNoComment() =>

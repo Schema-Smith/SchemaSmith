@@ -3,6 +3,7 @@
 using System;
 using System.Data;
 using System.Linq;
+using System.Text.RegularExpressions;
 using log4net;
 using NSubstitute;
 using Schema.DataAccess;
@@ -162,9 +163,9 @@ INSERT INTO [dbo].[TestTable] ([Id], [Name], Description)
 
             file.Received(2).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("dbo.TestTable.tabledata")), Arg.Is<string>(s => s.ContainsIgnoringCase("\"Description\":\"This is a test item.\",\"Id\":1,\"Name\":\"Test Item 1\"}")));
-            // Outside a template nothing can declare a content token, so the script holds the rows.
+            // Outside a template nothing can declare a content token, so the script holds the rows, and before them the columns their keys name.
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("Populate dbo.TestTable.sql")),
-                Arg.Is<string>(s => s.Contains("DECLARE @v_json NVARCHAR(MAX) = N'[{") && s.Contains("\"Name\":\"Test Item 3\"}]';") && !s.Contains("{{")));
+                Arg.Is<string>(s => Regex.IsMatch(s, @"DECLARE @v_json NVARCHAR\(MAX\) = /\*ss-content-keys:[A-Za-z0-9+/=]+\*/N'\[\{") && s.Contains("\"Name\":\"Test Item 3\"}]';") && !s.Contains("{{")));
             errorLog.DidNotReceive().Error(Arg.Any<string>());
             progressLog.DidNotReceive().Error(Arg.Is<string>(s => s.ContainsIgnoringCase("No match columns found")));
 

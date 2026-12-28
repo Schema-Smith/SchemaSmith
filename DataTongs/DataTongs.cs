@@ -543,14 +543,9 @@ public class DataTongs
 
         LogUnsupportedColumns(cmd, _platform, querySchema, tableName);
 
-        var (tableData, selectColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns);
+        var (tableData, selectColumns) = ExtractTableData(cmd, table, run, tableSchema, querySchema, tableName, orderColumns, displayName);
         var noRows = string.IsNullOrEmpty(tableData) || tableData == "null" || tableData == "[]" || tableData == "<rows></rows>" || tableData == "<rows/>";
         var rowCount = noRows ? 0 : run.ExtractAsXml ? CountXmlRows(tableData) : CountRows(tableData, displayName);
-        // SQL Server names a result column as the query spells it, and PostgreSQL folds an unquoted alias, so a configured
-        // SelectColumns can give the file another spelling than the column's, which a merge script reads exactly.
-        // MySQL's file is written from the catalog's names.
-        if (!noRows && _platform.GetBasePlatform() != Platform.MySQL && !string.IsNullOrWhiteSpace(table.SelectColumns))
-            tableData = ContentKeys.Align(tableData, run.ExtractAsXml, ContentKeys.ColumnNames(_platform, cmd, querySchema, tableName), displayName);
 
         // SQL Server's FOR JSON and FOR XML leave out a column that is NULL in every row, and delivery takes its
         // columns from the data, so the extracted column list is recorded beside it. Only for the list DataTongs
@@ -618,7 +613,7 @@ public class DataTongs
     }
 
     private (string TableData, string SelectColumns) ExtractTableData(IDbCommand cmd, TableConfig table, CastRun run,
-        string tableSchema, string querySchema, string tableName, string orderColumns)
+        string tableSchema, string querySchema, string tableName, string orderColumns, string displayName)
     {
         RefuseSridClash(cmd, table, run, querySchema, tableName);
 
@@ -638,6 +633,11 @@ public class DataTongs
             ? GetSelectColumns(cmd, querySchema, tableName)
             : table.SelectColumns;
         var tableData = GetTableDataJson(cmd, selectColumns, tableSchema, tableName, orderColumns, table.Filter);
+        // SQL Server names a result column as the query spells it, and PostgreSQL folds an unquoted alias, so a configured
+        // SelectColumns can give the file another spelling than the column's, which a merge script reads exactly. The
+        // conversion to Xml finds a JSON column by its key too.
+        if (!string.IsNullOrEmpty(tableData) && !string.IsNullOrWhiteSpace(table.SelectColumns))
+            tableData = ContentKeys.Align(tableData, false, ContentKeys.ColumnNames(_platform, cmd, querySchema, tableName), displayName);
         return (run.ExtractAsXml ? ToDeliveryXml(cmd, tableData, querySchema, tableName) : tableData, selectColumns);
     }
 

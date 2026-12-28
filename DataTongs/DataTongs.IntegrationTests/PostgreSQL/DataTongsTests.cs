@@ -2,6 +2,7 @@
 
 using System;
 using System.Data;
+using System.Text.RegularExpressions;
 using log4net;
 using NSubstitute;
 using Schema.DataAccess;
@@ -104,8 +105,9 @@ INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b')
     }
 
     // PostgreSQL folds an unquoted alias to lower case, so the file named the column "name"; the script then stored NULL in "Name".
-    [TestCase("Json", "\"Name\":\"A\"", "\"name\"")]
-    [TestCase("Xml", "<c n=\"Name\">A</c>", "n=\"name\"")]
+    // A JSON value is written to Xml as JSON text only where its key is known as the column's, or the string "1" becomes the number 1.
+    [TestCase("Json", "\"Name\":\"A\",\"Doc\":\"1\"", "\"name\"")]
+    [TestCase("Xml", "<c n=\"Name\">A</c><c n=\"Doc\">\"1\"</c>", "n=\"name\"")]
     [NonParallelizable]
     public void ASelectColumnsAliasInAnotherCase_IsWrittenAsItsColumnIsSpelled(string encoding, string written, string misspelled)
     {
@@ -113,8 +115,8 @@ INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b')
         conn.Open();
         conn.ChangeDatabase(_integrationDb);
         using var cmd = conn.CreateCommand();
-        cmd.CommandText = "DROP TABLE IF EXISTS public.\"AliasCase\"; CREATE TABLE public.\"AliasCase\" (\"Id\" INT NOT NULL PRIMARY KEY, \"Name\" VARCHAR(50) NULL); " +
-                          "INSERT INTO public.\"AliasCase\" VALUES (1, 'a')";
+        cmd.CommandText = "DROP TABLE IF EXISTS public.\"AliasCase\"; CREATE TABLE public.\"AliasCase\" (\"Id\" INT NOT NULL PRIMARY KEY, \"Name\" VARCHAR(50) NULL, \"Doc\" JSONB NULL); " +
+                          "INSERT INTO public.\"AliasCase\" VALUES (1, 'a', '\"1\"')";
         cmd.ExecuteNonQuery();
         var content = "";
         var file = Substitute.For<IFile>();
@@ -139,7 +141,7 @@ INSERT INTO public.""XmlControl"" VALUES (1, 'plain'), (2, 'a' || chr(1) || 'b')
                     foreach (var prop in ConnectionString.ReadProperties(config, "PostgreSQL:ConnectionProperties"))
                         config[$"Source:ConnectionProperties:{prop.Key}"] = prop.Value;
                     config["Tables:0:Name"] = "public.AliasCase";
-                    config["Tables:0:SelectColumns"] = "\"Id\", upper(\"Name\") AS Name";
+                    config["Tables:0:SelectColumns"] = "\"Id\", upper(\"Name\") AS Name, \"Doc\" AS Doc";
                     config["ShouldCast:DeliveryEncoding"] = encoding;
 
                     new DataTongs(Platform.PostgreSQL).CastData();
@@ -288,9 +290,9 @@ INSERT INTO public.""TestTable"" (""Id"", ""Name"", ""Description"")
 
             file.Received(2).WriteAllText(Arg.Any<string>(), Arg.Any<string>());
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("public.TestTable.tabledata")), Arg.Is<string>(s => s.ContainsIgnoringCase("\"Description\":\"This is a test item.\",\"Id\":1,\"Name\":\"Test Item 1\"}")));
-            // Outside a template nothing can declare a content token, so the script holds the rows.
+            // Outside a template nothing can declare a content token, so the script holds the rows, and before them the columns their keys name.
             file.Received(1).WriteAllText(Arg.Is<string>(s => s.EndsWithIgnoringCase("Populate public.TestTable.sql")),
-                Arg.Is<string>(s => s.Contains("v_json JSON = '[{") && s.Contains("\"Name\":\"Test Item 3\"}]';") && !s.Contains("{{")));
+                Arg.Is<string>(s => Regex.IsMatch(s, @"v_json JSON = /\*ss-content-keys:[A-Za-z0-9+/=]+\*/'\[\{") && s.Contains("\"Name\":\"Test Item 3\"}]';") && !s.Contains("{{")));
             errorLog.DidNotReceive().Error(Arg.Any<string>());
             progressLog.DidNotReceive().Error(Arg.Is<string>(s => s.ContainsIgnoringCase("No match columns found")));
 

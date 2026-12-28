@@ -139,7 +139,7 @@ public static class MergeScriptHelper
         return (tableData, keys);
     }
 
-    private static string ContentMark(string contentFileToken, bool tokenized, string tableData, bool isXml, string declaredColumns, Platform platform, IEnumerable<string> columns)
+    internal static string ContentMark(string contentFileToken, bool tokenized, string tableData, bool isXml, string declaredColumns, Platform platform, IEnumerable<string> columns)
     {
         if (contentFileToken == null) return "";
         var written = (isXml ? GetXmlDataKeys(tableData) : GetJsonDataKeys(tableData)) ?? [];

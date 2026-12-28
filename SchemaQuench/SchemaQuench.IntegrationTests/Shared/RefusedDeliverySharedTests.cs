@@ -260,7 +260,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         {
             Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
             Assert.That(error, Is.Not.Null, string.Join("\n", refused.Log));
-            Assert.That(error, Does.Contain("column 'u'"));
+            Assert.That(error, Does.Contain("only as 'u'"));
             Assert.That(error, Does.Contain(tokenized ? Prefix + "row.tabledata" : "Populate row.sql"));
         });
     }

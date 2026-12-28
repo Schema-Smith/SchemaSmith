@@ -66,8 +66,9 @@ public static class ContentKeys
             number++;
             if (row.FirstOrDefault(k => !known.Contains(k) && byName.Contains(k)) is not { } key) continue;
             var column = byName[key].First();
-            throw new DataException($"{file} has the key '{key}' in row {number}, and the table's column is spelled '{column}'. This merge script reads a key only " +
-                                    $"as its column is spelled, and would store NULL in column '{column}'. No row was changed. Spell the key '{column}'.");
+            throw new DataException($"{file} has the key '{key}' in row {number}, and this merge script reads it only as '{column}', as the column was spelled when " +
+                                    $"DataTongs wrote the script. Its value would not reach the table. No row was changed. Spell the key '{column}', or " +
+                                    "generate the script again if the column was renamed.");
         }
     }
 
@@ -208,12 +209,13 @@ public static class ContentKeys
         if (rows == null) return content;
         StringBuilder aligned = null;
         var copied = 0;
-        for (var r = 0; r < rows.Count; r++)
+        var number = 0;
+        foreach (var row in rows)
         {
-            var columns = resolver.Row(rows[r].Select(k => k.Name).ToList(), r + 1);
+            var columns = resolver.Row(row.Select(k => k.Name).ToList(), ++number);
             for (var i = 0; i < columns.Count; i++)
             {
-                var (start, end, name) = rows[r][i];
+                var (start, end, name) = row[i];
                 if (name == columns[i]) continue;
                 aligned ??= new StringBuilder(content.Length + 16);
                 aligned.Append(content, copied, start - copied).Append(JsonConvert.ToString(columns[i]));
@@ -224,10 +226,14 @@ public static class ContentKeys
     }
 
     // The keys of each object the outer array holds, with where each stands in the text; null for text that is not JSON.
-    private static List<List<(int Start, int End, string Name)>> RowKeys(string content)
+    // SQL Server reads one object without an array as one row.
+    private static IEnumerable<List<(int Start, int End, string Name)>> RowKeys(string content) =>
+        JsonText.IsJson(content.TrimStart('\uFEFF')) ? RowKeys(content, NextToken(content, content[0] == '\uFEFF' ? 1 : 0) == '{' ? 1 : 2) : null;
+
+    // One row at a time: a file can hold a million.
+    private static IEnumerable<List<(int Start, int End, string Name)>> RowKeys(string content, int depth)
     {
-        if (!JsonText.IsJson(content.TrimStart('\uFEFF'))) return null;
-        var rows = new List<List<(int, int, string)>>();
+        List<(int, int, string)> row = null;
         var open = new Stack<char>();
         for (var i = 0; i < content.Length; i++)
         {
@@ -235,21 +241,26 @@ public static class ContentKeys
             {
                 case '[' or '{':
                     open.Push(content[i]);
-                    if (content[i] == '{' && open.Count == 2) rows.Add([]);
+                    if (content[i] == '{' && open.Count == depth) row = [];
                     break;
                 case ']' or '}':
+                    if (content[i] == '}' && open.Count == depth) yield return row;
                     open.Pop();
                     break;
                 case '"':
                     var start = i++;
                     while (content[i] != '"') i += content[i] == '\\' ? 2 : 1;
-                    if (open.Count == 2 && open.Peek() == '{' && NextToken(content, i + 1) == ':')
-                        rows[^1].Add((start, i + 1, JsonConvert.DeserializeObject<string>(content.Substring(start, i + 1 - start), JsonText.Settings())));
+                    if (open.Count == depth && open.Peek() == '{' && NextToken(content, i + 1) == ':')
+                        row!.Add((start, i + 1, KeyName(content, start, i)));
                     break;
             }
         }
-        return rows;
     }
+
+    private static string KeyName(string content, int start, int end) =>
+        content.IndexOf('\\', start, end - start) < 0
+            ? content.Substring(start + 1, end - start - 1)
+            : JsonConvert.DeserializeObject<string>(content.Substring(start, end + 1 - start), JsonText.Settings());
 
     private static char NextToken(string content, int from)
     {
