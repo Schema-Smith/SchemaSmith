@@ -35,7 +35,11 @@ BEGIN
          '^character varying', 'varchar'), '^character', 'char'), '^double precision', 'float8'),
          '^timestamp(\(\d+\))? with time zone', 'timestamptz\1'), '^timestamp(\(\d+\))? without time zone', 'timestamp\1'),
          '^time(\(\d+\))? with(out)? time zone', 'time\1');
-  IF f = t THEN RETURN 'none'; END IF;
+  -- Two quoted names that differ only in case are two types ("Status", "STATUS"), and a pair this does not know.
+  IF f = t THEN
+    RETURN CASE WHEN f LIKE '%"%' AND "SchemaSmith"."DataTypeKey"(REGEXP_REPLACE(TRIM(p_From), '\s+collate\s+.*$', '', 'i'))
+                                   <> "SchemaSmith"."DataTypeKey"(REGEXP_REPLACE(TRIM(p_To), '\s+collate\s+.*$', '', 'i')) THEN 'loses' ELSE 'none' END;
+  END IF;
   -- An interval with a field restriction or a precision truncates; to a plain interval nothing changes.
   IF f LIKE 'interval%' AND t LIKE 'interval%' THEN RETURN CASE WHEN t = 'interval' THEN 'none' ELSE 'loses' END; END IF;
 

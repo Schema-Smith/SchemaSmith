@@ -38,6 +38,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL: a column whose declared type differs from its own only in the case of a quoted name is now changed",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a name in a database setting is compared as the server reads it",
       "packageFormat": false
     },

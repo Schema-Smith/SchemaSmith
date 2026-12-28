@@ -290,6 +290,11 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     [TestCase("public.d_amount2", "public.d_amount0", "loses")]
     [TestCase("public.d_amount2", "public.d_amount2", "none")]
     [TestCase("pg_catalog.int4", "integer", "none")]
+    // Quoted names keep their case, so these two are two types; a COLLATE is not part of the type.
+    [TestCase("public.\"Status\"", "public.\"STATUS\"", "loses")]
+    [TestCase("public.\"Status\" COLLATE \"C\"", "public.\"STATUS\"", "loses")]
+    [TestCase("public.\"Status\" COLLATE \"C\"", "PUBLIC.\"Status\"", "none")]
+    [TestCase("VARCHAR(10) COLLATE \"en_US\"", "character varying(10) COLLATE \"C\"", "none")]
     public void TheClassifierMatchesWhatTheEngineDoes(string from, string to, string expected)
     {
         Assert.That(Scalar($"SELECT \"SchemaSmith\".\"ColumnChangeLoss\"('{from}', '{to.Replace("'", "''")}')")?.ToString(), Is.EqualTo(expected));
