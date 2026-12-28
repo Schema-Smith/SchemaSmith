@@ -146,6 +146,34 @@ public class SettingsContractTests
         Assert.That(warnings[0], Does.Contain("SchemaQuench"));
     }
 
+    // A mistyped Filter extracted every row, and a deploy with MergeType Insert/Update/Delete goes by what was extracted.
+    [TestCase("Tables:1:Fliter", "Id < 10", "'dbo.Customer'", "'Fliter'", "has no effect")]
+    [TestCase("Tables:1:SelectColumn", "Id", "'dbo.Customer'", "'SelectColumn'", "has no effect")]
+    [TestCase("Tables:1:KeyColumns:0", "Id", "'dbo.Customer'", "'KeyColumns'", "one text value")]
+    [TestCase("Tables:2:Nmae", "dbo.Order", "Tables:2", "'Nmae'", "has no effect")]
+    public void AMemberOfATablesEntryDataTongsDoesNotRead_IsNamedWithItsTable(string key, string value, params string[] named)
+    {
+        var warnings = new List<string>();
+        SettingsContract.WarnOnUnrecognizedKeys(
+            Config(("Tables:0:Name", "dbo.Fine"), ("Tables:0:filter", "Id > 1"), ("Tables:1:Name", "dbo.Customer"), (key, value)), SettingsTool.DataTongs, warnings.Add);
+
+        Assert.That(warnings, Has.Count.EqualTo(1));
+        Assert.Multiple(() =>
+        {
+            foreach (var part in named) Assert.That(warnings[0], Does.Contain(part));
+        });
+    }
+
+    [Test]
+    public void EveryMemberOfATablesEntryDataTongsReads_IsNotWarnedAbout()
+    {
+        var warnings = new List<string>();
+        SettingsContract.WarnOnUnrecognizedKeys(
+            Config(("Tables:0:Name", "dbo.T"), ("Tables:0:KeyColumns", "Id"), ("Tables:0:SelectColumns", "Id"), ("Tables:0:Filter", "Id > 1"),
+                ("Tables:0:MergeType", "Insert"), ("Tables:0:VariantName", "a")), SettingsTool.DataTongs, warnings.Add);
+        Assert.That(warnings, Is.Empty);
+    }
+
     [Test]
     public void WarnOnUnrecognizedKeys_SilentWhenEverythingIsRecognized()
     {

@@ -235,6 +235,25 @@ public static class SettingsContract
         if (warn == null) return;
         foreach (var key in UnrecognizedKeys(config, tool))
             warn($"Configuration key '{key}' is not read by {tool} and will have no effect. Check for a typo.");
+        if (tool == SettingsTool.DataTongs) WarnOnUnreadTableMembers(config, warn);
+    }
+
+    // A mistyped Filter or SelectColumns extracts more than was asked for. One given as a switch is WarnOnUnreadSwitches' to name.
+    private static void WarnOnUnreadTableMembers(IConfiguration config, Action<string> warn)
+    {
+        var typed = CommandLineParser.ConfigOverrides.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in config.GetSection(SettingsKeys.TablesToExtract).GetChildren())
+        {
+            var table = string.IsNullOrWhiteSpace(entry["Name"]) ? $"{entry.Path}, which has no Name," : $"'{entry["Name"]}'";
+            foreach (var member in entry.GetChildren().Where(m => !typed.Contains(m.Path)))
+            {
+                if (!TableMembers.Contains(member.Key, StringComparer.OrdinalIgnoreCase))
+                    warn($"The Tables entry for {table} has a member '{member.Key}' that DataTongs does not read, so it has no effect. "
+                         + $"Check for a typo; it reads {string.Join(", ", TableMembers)}.");
+                else if (member.GetChildren().Any())
+                    warn($"The Tables entry for {table} gives '{member.Key}' as a list or an object, so it has no effect: DataTongs reads it as one text value.");
+            }
+        }
     }
 
     // The switches a tool reads a value from that are not settings.
