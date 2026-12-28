@@ -248,6 +248,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **PostgreSQL: a column moved to a type whose name differs only in case is changed — #1009.** A column that went from `"Status"` to `"STATUS"` stayed as it was on every deploy, exit code `0`. The same goes for a domain's base type.
 - **SchemaTongs extracts a user's own objects whose names resemble SchemaSmith's — #1010.** On MySQL and MariaDB a database named `SchemaSmith` had none of its tables extracted. On PostgreSQL the files of a schema `schemasmith` were never handled as orphans. In a case-sensitive SQL Server database an extended property `productname` was left out.
 - **DataTongs refuses a second table whose script token differs only in case from another's — #1011.** It wrote both tokens, exit code `0`, and the template no longer loaded. The run now ends with exit code `2`, names both, and leaves `Template.json` as it was.
+- **`--Drift` names one plan for tenants with the same drift when a table is named like one of them — #1012.** The table's name was taken for the tenant's schema, so each tenant got a plan of its own.
 
 ## [v2026.12.0](https://github.com/Schema-Smith/SchemaSmith/releases/tag/v2026.12.0) — 2026-12-17
 

@@ -319,8 +319,9 @@ public static class DriftVerdict
         return Convert.ToHexString(hash)[..12].ToLowerInvariant();
     }
 
+    // Only the leading part is the schema: a table may be named like the tenant.
     private static string WithoutSchema(string name, string schema) =>
         string.IsNullOrEmpty(schema) || name == null
             ? name
-            : string.Join(".", name.Split('.').Select(part => string.Equals(part.Trim('[', ']', '"', '`'), schema.Trim('[', ']', '"', '`'), StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
+            : string.Join(".", name.Split('.').Select((part, i) => i == 0 && string.Equals(part.Trim('[', ']', '"', '`'), schema.Trim('[', ']', '"', '`'), StringComparison.OrdinalIgnoreCase) ? "{{SchemaName}}" : part));
 }

@@ -78,6 +78,14 @@ public class ObjectNameSpellingTests
         Assert.That(acme, Is.EqualTo(beta));
     }
 
+    [Test]
+    public void TheDriftPlan_OfTwoTenants_IsTheSame_ForATableNamedLikeOneOfThem()
+    {
+        var acme = DriftVerdict.Fingerprint([("column", "acme.Orders.orders", "create")], "acme");
+        var orders = DriftVerdict.Fingerprint([("column", "orders.Orders.orders", "create")], "orders");
+        Assert.That(acme, Is.EqualTo(orders));
+    }
+
     // #781: a preview only prints a rename, so a later step can name the object, or what belongs to it, by its old name.
     [Test]
     public void APreview_NamesWhatItWouldChangeAfterARename_AsTheDeployDoes()
