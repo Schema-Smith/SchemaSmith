@@ -1762,7 +1762,7 @@ DECLARE
 {dataDeclareLine}  nextval BIGINT;
 {(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
 {(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}
-{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, $"(\n    {rowSource}\n) AS \"Source\"", matchColumns)}
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, $"(\n    {rowSource}\n) AS \"Source\"", keyColumns, isXml)}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
     {rowSource}
@@ -1894,18 +1894,36 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
     // An UPDATE takes either of two rows with one key. MERGE refuses to change a row twice, but not when one of the two is
     // what the table holds: then it takes the other, and the next deploy takes the first again.
     private static string RefuseTwoRowsOfOneKeyPostgreSql(PostgreSqlTableShape shape, string destSchema, string tableName, bool updateDescendents,
-        bool mergeUpdate, string source, string matchColumns)
+        bool mergeUpdate, string source, string keyColumns, bool isXml)
     {
         var updateColumns = mergeUpdate ? UpdatableColumnsPostgreSql(shape) : [];
         if (updateColumns.Count == 0) return "";
         var table = PgObjectName(destSchema, tableName);
-        return $"""
-IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {matchColumns}
+        var check = $"""
+IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {BuildPostgreSqlMatchColumns(keyColumns)}
             GROUP BY "Target".tableoid, "Target".ctid HAVING COUNT(*) > 1 AND BOOL_OR({UpdateComparePostgreSql(shape, updateColumns)})) THEN
   RAISE EXCEPTION 'two rows of the data would change the same row of {table.Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
 END IF;
 """;
+        // Comparing with the table costs as much as the merge, so the data's keys are grouped alone first. The empty half
+        // gives them the table's collation, in which two spellings may be one key.
+        var keyNames = Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.PostgreSQL)).ToList();
+        var keys = shape.Columns.Where(c => keyNames.Contains(c.Name)).ToList();
+        if (keys.Count != keyNames.Count || !keys.All(c => GroupableKeyTypesPostgreSql.Contains(c.DataType))) return check;
+        var names = string.Join(", ", keys.Select(c => PgQuote(c.Name)));
+        var keyRows = isXml
+            ? $"SELECT {BuildXmlColumnExpressionsPostgreSql(keys)} FROM xmltable('/rows/row' PASSING v_xml COLUMNS {BuildXmlColumnsPostgreSql(keys)}) AS \"x\""
+            : $"SELECT {JsonColumnDefinitionsPostgreSql(keys)} FROM JSON_ARRAY_ELEMENTS(v_json::JSON) AS elem";
+        return $"""
+IF EXISTS (SELECT 1 FROM (SELECT {names} FROM {table} WHERE FALSE UNION ALL {keyRows}) AS "Keys" GROUP BY {names} HAVING COUNT(*) > 1) THEN
+{check}
+END IF;
+""";
     }
+
+    // Types whose "=" is the one GROUP BY uses. A key of any other type goes straight to the comparison with the table.
+    private static readonly HashSet<string> GroupableKeyTypesPostgreSql =
+        ["int2", "int4", "int8", "numeric", "float4", "float8", "bool", "uuid", "text", "varchar", "bpchar", "citext", "date", "time", "timetz", "timestamp", "timestamptz"];
 
     /// <summary>
     /// PostgreSQL &lt; 15 upsert: MERGE does not exist, so the insert/update half is emitted as a manual
@@ -1941,7 +1959,7 @@ END IF;
             var setClause = string.Join(",\n", updateColumns.Select(c => $"    {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"));
             var whereChanged = UpdateComparePostgreSql(shape, updateColumns);
             updateSql = $@"
-{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, source, matchColumns)}
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, source, keyColumns, isXml)}
 UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
    SET
 {setClause}

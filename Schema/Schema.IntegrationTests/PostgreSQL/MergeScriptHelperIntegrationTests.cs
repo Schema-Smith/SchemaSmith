@@ -165,6 +165,47 @@ public class MergeScriptHelperIntegrationTests
 
     // The identity/serial probe passed schema.table unquoted to pg_get_serial_sequence, which parses it as identifiers:
     // a mixed-case table read as its lower-case name and the build failed with "relation does not exist".
+    // One of the two rows is what the table holds, which MERGE itself lets pass. Their keys are one key to the column and
+    // two spellings to the file: by the column's collation, by its type, or by a type whose rows go straight to the table.
+    [Test]
+    public void TwoRowsWhoseKeysAreOneToTheColumn_AreRefused([Values(13, 17)] int pgVersion, [Values("Json", "Xml")] string encoding,
+        [Values("TEXT COLLATE two_rows_ci|a|A", "VARCHAR(5) COLLATE two_rows_ci|a|A", "CHAR(3)|a|a  ", "NUMERIC(9,2)|1|1.00", "two_rows_domain|7|07", "INTERVAL|1 day|24 hours", "INET|1.2.3.4|1.2.3.4/32")] string keyCase)
+    {
+        var (type, held, other) = keyCase.Split('|') is [var t, var h, var o] ? (t, h, o) : default;
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"""
+            DROP TABLE IF EXISTS public.two_rows; DROP DOMAIN IF EXISTS public.two_rows_domain; DROP COLLATION IF EXISTS public.two_rows_ci;
+            CREATE COLLATION public.two_rows_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false);
+            CREATE DOMAIN public.two_rows_domain AS INT;
+            CREATE TABLE public.two_rows (k {type} NOT NULL, v TEXT NULL);
+            INSERT INTO public.two_rows VALUES ('{held}', 'held')
+            """;
+        command.ExecuteNonQuery();
+        try
+        {
+            string Script(string second)
+            {
+                var rows = $$"""[{"k":"{{held}}","v":"held"},{"k":"{{second}}","v":"changed"}]""";
+                return MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, command, "public", "two_rows",
+                    encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(rows) : rows, "\"k\"", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                    tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: pgVersion, contentEncoding: encoding);
+            }
+            command.CommandText = Script(other);
+            var refused = Assert.Throws<Npgsql.PostgresException>(() => command.ExecuteNonQuery());
+            Assert.That(refused!.MessageText, Does.Contain("two rows of the data would change the same row"));
+
+            command.CommandText = Script(type.StartsWith("INTERVAL", StringComparison.Ordinal) ? "3 days" : type == "INET" ? "5.6.7.8" : "8");
+            command.ExecuteNonQuery();
+            command.CommandText = "SELECT count(*) FROM public.two_rows";
+            Assert.That(command.ExecuteScalar(), Is.EqualTo(2L), "two keys are delivered");
+        }
+        finally
+        {
+            command.CommandText = "DROP TABLE public.two_rows; DROP DOMAIN public.two_rows_domain; DROP COLLATION public.two_rows_ci";
+            command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void BuildMergeScript_MixedCaseTableWithASerialKey_IsDelivered()
     {
