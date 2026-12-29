@@ -487,6 +487,9 @@ BEGIN TRY
                    CASE WHEN Nullable = 1 THEN ' NULL' ELSE ' NOT NULL' END
               END AS [ColumnScript],
          [SpecialColumnScript] = x.[OptionsBefore] + x.[OptionsAfter],
+         -- Written into the definition change, which takes the mask off when it does not restate it. NULL for the inserts below.
+         [MaskClause] = CASE WHEN d.[DefinitionChanged] = 1 AND [DataMaskFunction] <> '' AND RTRIM(ISNULL([ComputedExpression], '')) = ''
+                             THEN ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')' END,
          CAST(CASE WHEN cc.[definition] IS NOT NULL OR RTRIM(ISNULL([ComputedExpression], '')) <> ''
                      OR (ident.column_id IS NULL AND op.[IsIdentity] = 1) -- switching to identity... requires drop and recreate column
                      -- A column set cannot be altered in place (Microsoft docs: "The column set column cannot
@@ -626,7 +629,7 @@ BEGIN TRY
                   OR (ISNULL(cm.ExistingEncType, 'NONE') COLLATE DATABASE_DEFAULT <> 'NONE' AND (ISNULL(cm.ExistingEncAlgo, '') COLLATE DATABASE_DEFAULT <> [EncryptionAlgorithm] OR ISNULL(cm.ExistingEncKey, '') COLLATE DATABASE_DEFAULT <> SchemaSmith.fn_StripBracketWrapping([EncryptionKey]))) THEN 1 ELSE 0 END AS BIT)) d
     -- Each option is its own ALTER COLUMN (two in one statement is a syntax error), split around the definition change:
     -- SQL Server will not alter a ROWGUIDCOL column, so the flag comes off before and goes back after; a definition
-    -- change drops a mask by itself, so the declared mask is added back after (and not dropped before); NOT FOR
+    -- change restates the declared mask itself ([MaskClause]), so a refused mask leaves the column as it was; NOT FOR
     -- REPLICATION survives the change and is toggled on its own. Probed on 2022.
     CROSS APPLY (SELECT
                    [OptionsBefore] =
@@ -639,7 +642,7 @@ BEGIN TRY
                      CASE WHEN RTRIM(ISNULL([ComputedExpression], '')) = ''
                           THEN CASE WHEN op.[IsRowGuidCol] = 1 AND (sc.is_rowguidcol = 0 OR d.[DefinitionChanged] = 1) THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
                                CASE WHEN op.[IsNotForReplication] = 1 AND ident.is_not_for_replication = 0 THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD NOT FOR REPLICATION;' + CHAR(13) + CHAR(10) ELSE '' END +
-                               CASE WHEN [DataMaskFunction] <> '' AND (cm.ExistingMaskFn IS NULL OR cm.ExistingMaskFn COLLATE DATABASE_DEFAULT <> [DataMaskFunction] OR d.[DefinitionChanged] = 1)
+                               CASE WHEN [DataMaskFunction] <> '' AND d.[DefinitionChanged] = 0 AND (cm.ExistingMaskFn IS NULL OR cm.ExistingMaskFn COLLATE DATABASE_DEFAULT <> [DataMaskFunction])
                                     THEN 'ALTER TABLE ' + c.[Schema] + '.' + c.[TableName] + ' ALTER COLUMN ' + c.[ColumnName] + ' ADD MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''');' + CHAR(13) + CHAR(10)
                                     ELSE '' END
                           ELSE '' END) x
@@ -1306,6 +1309,44 @@ BEGIN TRY
   -- the declared unique index or foreign key refuses under the column's new definition, or a NULL in a column declared
   -- NOT NULL, left the table without the key. They are counted here, before anything is dropped, with the conversion and
   -- collation the ALTER applies. Rows written between this read and the ALTER are not seen.
+  -- A column is replaced by copying it, and an account without UNMASK reads a masked column's masked values, which the copy
+  -- would store. An account that may not set masks fails at the column, after its keys are gone. Both stop here instead.
+  IF SchemaSmith.fn_ServerMajorVersion() >= 13
+  BEGIN
+    DECLARE @v_MaskedCopies NVARCHAR(MAX), @v_MasksNotAllowed NVARCHAR(MAX)
+    EXEC sp_executesql N'
+      SELECT @p_Copies = STUFF((SELECT '', '' + cc.[Schema] + ''.'' + cc.[TableName] + ''.'' + cc.[ColumnName]
+                                  FROM #ColumnChanges cc WITH (NOLOCK)
+                                  JOIN sys.masked_columns mc ON mc.[object_id] = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName])
+                                                            AND mc.[name] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])
+                                 WHERE cc.[MustSwapColumn] = 1
+                                   AND ISNULL(CASE WHEN EXISTS (SELECT 1 FROM sys.fn_builtin_permissions(''OBJECT'') WHERE [permission_name] = ''UNMASK'')
+                                        THEN HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(mc.[object_id])) + ''.'' + QUOTENAME(OBJECT_NAME(mc.[object_id])), ''OBJECT'', ''UNMASK'', QUOTENAME(mc.[name]), ''COLUMN'')
+                                        ELSE HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''UNMASK'') END, 0) = 0
+                                 ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, ''''),
+             @p_Masks = CASE WHEN ISNULL(HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''ALTER ANY MASK''), 0) = 0
+                             THEN STUFF((SELECT '', '' + cc.[Schema] + ''.'' + cc.[TableName] + ''.'' + cc.[ColumnName]
+                                           FROM #ColumnChanges cc WITH (NOLOCK)
+                                          WHERE cc.[MustDropAndRecreate] = 0 AND cc.[DropOnly] = 0
+                                            AND (cc.[MaskClause] IS NOT NULL OR cc.[OptionsBefore] LIKE ''% DROP MASKED;%'' OR cc.[OptionsAfter] LIKE ''% ADD MASKED WITH (%'')
+                                          ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''') END',
+      N'@p_Copies NVARCHAR(MAX) OUTPUT, @p_Masks NVARCHAR(MAX) OUTPUT', @p_Copies = @v_MaskedCopies OUTPUT, @p_Masks = @v_MasksNotAllowed OUTPUT
+    IF @v_MaskedCopies IS NOT NULL
+    BEGIN
+      IF @WhatIf = 1
+        RAISERROR('  WARNING: Would refuse to replace %s: this account lacks UNMASK, so the copy would store masked values in place of the real ones', 10, 100, @v_MaskedCopies) WITH NOWAIT
+      ELSE
+        RAISERROR('Replacing %s would lose its values: this account lacks UNMASK, so the copy would store masked values in place of the real ones. Nothing was changed. Grant UNMASK to the deploy account.', 16, 1, @v_MaskedCopies)
+    END
+    IF @v_MasksNotAllowed IS NOT NULL
+    BEGIN
+      IF @WhatIf = 1
+        RAISERROR('  WARNING: Would refuse to change %s: this account lacks ALTER ANY MASK, which the change of its data mask needs', 10, 100, @v_MasksNotAllowed) WITH NOWAIT
+      ELSE
+        RAISERROR('Changing %s needs ALTER ANY MASK, which this account lacks, to set or keep its data mask. Nothing was changed. Grant ALTER ANY MASK to the deploy account.', 16, 1, @v_MasksNotAllowed)
+    END
+  END
+
   RAISERROR('Check Stored Rows Against The Keys On Changing Columns', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#KeyColumnChanges') IS NOT NULL DROP TABLE #KeyColumnChanges
   SELECT cc.[Schema], cc.[TableName], [ColumnName] = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]),
@@ -3099,7 +3140,8 @@ BEGIN TRY
   RAISERROR('Swap Columns Requiring Data-Preserving Replacement', 10, 100) WITH NOWAIT
   DECLARE @v_SwapSchema NVARCHAR(256), @v_SwapTable NVARCHAR(256), @v_SwapColumn NVARCHAR(256), @v_SwapColumnScript NVARCHAR(MAX), @v_SwapPaddingOff BIT
   DECLARE swap_cursor CURSOR LOCAL FAST_FORWARD FOR
-    SELECT cc.[Schema], cc.[TableName], SchemaSmith.fn_StripBracketWrapping(cc.ColumnName), cc.ColumnScript
+    SELECT cc.[Schema], cc.[TableName], SchemaSmith.fn_StripBracketWrapping(cc.ColumnName),
+           ISNULL(STUFF(cc.[ColumnScript], LEN(cc.[ColumnScript]) - CASE WHEN cc.[ColumnScript] LIKE '% NOT NULL' THEN 8 ELSE 4 END, 0, cc.[MaskClause]), cc.[ColumnScript])
       FROM #ColumnChanges cc WITH (NOLOCK)
       WHERE cc.MustSwapColumn = 1
   OPEN swap_cursor
@@ -3177,10 +3219,9 @@ BEGIN TRY
     SET @v_SQL = 'EXEC sp_rename N''' + REPLACE((@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_TempColName)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(@v_SwapColumn, '''', '''''') + ''', ''COLUMN'';' + CHAR(13) + CHAR(10) +
                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''column'', N''' + REPLACE((@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_SwapColumn)) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');'
     IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
-    -- Step 6: the replacement was built from the type alone, so the declared ROWGUIDCOL and mask go back on.
+    -- Step 6: the replacement was built without the declared ROWGUIDCOL, so it goes back on.
     SET @v_SQL = ''
-    SELECT @v_SQL = CASE WHEN op.[IsRowGuidCol] = 1 THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD ROWGUIDCOL;' + CHAR(13) + CHAR(10) ELSE '' END +
-                    CASE WHEN ISNULL(c.[DataMaskFunction], '') <> '' THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD MASKED WITH (FUNCTION = N''' + REPLACE(c.[DataMaskFunction], '''', '''''') + ''');' ELSE '' END
+    SELECT @v_SQL = CASE WHEN op.[IsRowGuidCol] = 1 THEN 'ALTER TABLE ' + @v_SwapSchema + '.' + @v_SwapTable + ' ALTER COLUMN ' + QUOTENAME(@v_SwapColumn) + ' ADD ROWGUIDCOL;' ELSE '' END
       FROM #Columns c WITH (NOLOCK)
       CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
       WHERE c.[Schema] = @v_SwapSchema AND c.[TableName] = @v_SwapTable AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = @v_SwapColumn
@@ -3591,7 +3632,7 @@ BEGIN TRY
                                   -- back (#510): each its own ALTER COLUMN.
                                   [OptionsBefore] +
                                   CASE WHEN [DefinitionChanged] = 1
-                                       THEN 'ALTER TABLE ' + cc.[Schema] + '.' + cc.[TableName] + ' ALTER COLUMN ' + cc.[ColumnName] + ' ' + [ColumnScript] +
+                                       THEN 'ALTER TABLE ' + cc.[Schema] + '.' + cc.[TableName] + ' ALTER COLUMN ' + cc.[ColumnName] + ' ' + ISNULL(STUFF([ColumnScript], LEN([ColumnScript]) - CASE WHEN [ColumnScript] LIKE '% NOT NULL' THEN 8 ELSE 4 END, 0, [MaskClause]), [ColumnScript]) +
                                             CASE WHEN co.[Form] = 'online' THEN ' WITH (ONLINE = ON)' ELSE '' END + ';' + CHAR(13) + CHAR(10)
                                        ELSE '' END +
                                   [OptionsAfter] +

@@ -168,7 +168,10 @@
               -- See the JSON twin (ParseTableJsonIntoTempTables.sql) for why a column set gets its own
               -- branch instead of the COLLATE/SPARSE/MASKED/ENCRYPTED/NULL/DEFAULT chain below.
               WHEN ISNULL([IsColumnSet], 0) = 1 THEN SchemaSmith.fn_NormalizeDataType(c.[DataType]) + ' COLUMN_SET FOR ALL_SPARSE_COLUMNS'
-              ELSE SchemaSmith.fn_NormalizeDataType(c.[DataType]) +
+              -- SQL Server takes a mask before IDENTITY or ROWGUIDCOL and refuses it after.
+              ELSE CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13
+                        THEN ISNULL(STUFF(SchemaSmith.fn_NormalizeDataType(c.[DataType]), COALESCE(NULLIF(CHARINDEX(' IDENTITY', SchemaSmith.fn_NormalizeDataType(c.[DataType])), 0), NULLIF(CHARINDEX(' ROWGUIDCOL', SchemaSmith.fn_NormalizeDataType(c.[DataType])), 0)), 0, ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')'), SchemaSmith.fn_NormalizeDataType(c.[DataType]))
+                        ELSE SchemaSmith.fn_NormalizeDataType(c.[DataType]) END +
                    CASE WHEN ISNULL([FileStream], 0) = 1 THEN ' FILESTREAM' ELSE '' END +
                    CASE WHEN RTRIM(ISNULL([Collation], '')) NOT IN ('IGNORE', '') AND NOT EXISTS (SELECT 1 FROM sys.types ty WHERE ty.is_user_defined = 1 AND ty.is_table_type = 0 AND ty.is_assembly_type = 0 AND ty.user_type_id = ISNULL(TYPE_ID(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(', CASE WHEN CHARINDEX(']', c.[DataType]) = 0 THEN 1 ELSE LEN(c.[DataType]) - CHARINDEX(']', REVERSE(c.[DataType])) + 1 END) - 1))), TYPE_ID(LOWER(RTRIM(LEFT(c.[DataType], CHARINDEX('(', c.[DataType] + '(', CASE WHEN CHARINDEX(']', c.[DataType]) = 0 THEN 1 ELSE LEN(c.[DataType]) - CHARINDEX(']', REVERSE(c.[DataType])) + 1 END) - 1)) COLLATE Latin1_General_BIN2)))) THEN ' COLLATE ' + [Collation] ELSE '' END +
                    CASE WHEN ISNULL([Sparse], 0) = 1 THEN ' SPARSE' ELSE '' END +
@@ -176,7 +179,7 @@
                    -- time, so this is the one place the create-path emit is suppressed below the floor;
                    -- DegradeUnsupportedFeatures reports the downgrade and neutralizes the source columns for the
                    -- ALTER/detection passes. Kept gate-consistent with that proc's < 13 check.
-                   CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13 THEN ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')' ELSE '' END +
+                   CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13 AND COALESCE(NULLIF(CHARINDEX(' IDENTITY', SchemaSmith.fn_NormalizeDataType(c.[DataType])), 0), NULLIF(CHARINDEX(' ROWGUIDCOL', SchemaSmith.fn_NormalizeDataType(c.[DataType])), 0)) IS NULL THEN ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')' ELSE '' END +
                    CASE WHEN RTRIM(ISNULL([EncryptionType], 'NONE')) <> 'NONE' AND SchemaSmith.fn_ServerMajorVersion() >= 13
                         THEN ' ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = ' + [EncryptionKey] + ', ENCRYPTION_TYPE = ' + [EncryptionType] + ', ALGORITHM = N''' + REPLACE([EncryptionAlgorithm], '''', '''''') + ''')'
                         ELSE '' END +

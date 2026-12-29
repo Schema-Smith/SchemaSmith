@@ -760,7 +760,10 @@
               -- rather than pre-validated here.
               WHEN ISNULL([IsColumnSet], 0) = 1 THEN SchemaSmith.fn_NormalizeDataType([DataType]) + ' COLUMN_SET FOR ALL_SPARSE_COLUMNS'
               -- Otherwise build the column definition
-              ELSE SchemaSmith.fn_NormalizeDataType([DataType]) +
+              -- SQL Server takes a mask before IDENTITY or ROWGUIDCOL and refuses it after.
+              ELSE CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13
+                        THEN ISNULL(STUFF(SchemaSmith.fn_NormalizeDataType([DataType]), COALESCE(NULLIF(CHARINDEX(' IDENTITY', SchemaSmith.fn_NormalizeDataType([DataType])), 0), NULLIF(CHARINDEX(' ROWGUIDCOL', SchemaSmith.fn_NormalizeDataType([DataType])), 0)), 0, ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')'), SchemaSmith.fn_NormalizeDataType([DataType]))
+                        ELSE SchemaSmith.fn_NormalizeDataType([DataType]) END +
                    CASE WHEN ISNULL([FileStream], 0) = 1 THEN ' FILESTREAM' ELSE '' END +
                    CASE WHEN RTRIM(ISNULL([Collation], '')) NOT IN ('IGNORE', '') THEN ' COLLATE ' + [Collation] ELSE '' END +
                    CASE WHEN ISNULL([Sparse], 0) = 1 THEN ' SPARSE' ELSE '' END +
@@ -768,7 +771,7 @@
                    -- time, so this is the one place the create-path emit is suppressed below the floor;
                    -- DegradeUnsupportedFeatures reports the downgrade and neutralizes the source columns for the
                    -- ALTER/detection passes. Kept gate-consistent with that proc's < 13 check.
-                   CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13 THEN ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')' ELSE '' END +
+                   CASE WHEN RTRIM(ISNULL([DataMaskFunction], '')) <> '' AND SchemaSmith.fn_ServerMajorVersion() >= 13 AND COALESCE(NULLIF(CHARINDEX(' IDENTITY', SchemaSmith.fn_NormalizeDataType([DataType])), 0), NULLIF(CHARINDEX(' ROWGUIDCOL', SchemaSmith.fn_NormalizeDataType([DataType])), 0)) IS NULL THEN ' MASKED WITH (FUNCTION = N''' + REPLACE([DataMaskFunction], '''', '''''') + ''')' ELSE '' END +
                    CASE WHEN RTRIM(ISNULL([EncryptionType], 'NONE')) <> 'NONE' AND SchemaSmith.fn_ServerMajorVersion() >= 13
                         THEN ' ENCRYPTED WITH (COLUMN_ENCRYPTION_KEY = ' + [EncryptionKey] + ', ENCRYPTION_TYPE = ' + [EncryptionType] + ', ALGORITHM = N''' + REPLACE([EncryptionAlgorithm], '''', '''''') + ''')'
                         ELSE '' END +

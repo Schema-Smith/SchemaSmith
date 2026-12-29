@@ -450,6 +450,31 @@ BEGIN
     END
   END
 
+  -- An account without UNMASK reads a masked column's masked values, and the copy would store them.
+  IF SchemaSmith.fn_ServerMajorVersion() >= 13
+  BEGIN
+    DECLARE @v_MaskedCopies NVARCHAR(MAX)
+    EXEC sp_executesql N'
+      SELECT @p_Copies = STUFF((SELECT '', '' + QUOTENAME(mc.[name])
+                                  FROM sys.masked_columns mc
+                                 WHERE mc.[object_id] = @p_Table
+                                   AND EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                                                WHERE c.[Schema] = @p_SchemaBr AND c.[TableName] = @p_TableBr
+                                                  AND RTRIM(ISNULL(c.[ComputedExpression], '''')) = ''''
+                                                  AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = mc.[name] COLLATE DATABASE_DEFAULT)
+                                   AND ISNULL(CASE WHEN EXISTS (SELECT 1 FROM sys.fn_builtin_permissions(''OBJECT'') WHERE [permission_name] = ''UNMASK'')
+                                        THEN HAS_PERMS_BY_NAME(QUOTENAME(OBJECT_SCHEMA_NAME(mc.[object_id])) + ''.'' + QUOTENAME(OBJECT_NAME(mc.[object_id])), ''OBJECT'', ''UNMASK'', QUOTENAME(mc.[name]), ''COLUMN'')
+                                        ELSE HAS_PERMS_BY_NAME(QUOTENAME(DB_NAME()), ''DATABASE'', ''UNMASK'') END, 0) = 0
+                                 ORDER BY mc.column_id FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''), 1, 2, '''')',
+      N'@p_Table INT, @p_SchemaBr NVARCHAR(500), @p_TableBr NVARCHAR(500), @p_Copies NVARCHAR(MAX) OUTPUT',
+      @p_Table = @v_ObjectId, @p_SchemaBr = @v_SchemaBr, @p_TableBr = @v_TableBr, @p_Copies = @v_MaskedCopies OUTPUT
+    IF @v_MaskedCopies IS NOT NULL
+    BEGIN
+      RAISERROR('Table rebuild refused for %s: this account lacks UNMASK on column(s) %s, so the copy would store masked values in place of the real ones. Grant UNMASK to the deploy account.', 16, 1, @v_Qualified, @v_MaskedCopies)
+      RETURN
+    END
+  END
+
   ----------------------------------------------------------------------------------------------------
   -- 6. BUILD EVERY STATEMENT UP FRONT.
   --
