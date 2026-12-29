@@ -2299,7 +2299,7 @@ ORDER BY rulename;";
         // and neither says so.
         var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersionNum);
         var chunked = TryChunkMySqlPayload(hasJsonTable, tokenizeScripts, tableData, out var payloadRows);
-        var isMariaDb = IsMariaDbVersionNum(rowSourceVersionNum);
+        var isMariaDb = IsMariaDbVersionNum(mySqlServerVersionNum);
         var heldAsText = !isMariaDb || !mergeUpdate ? new HashSet<string>() : JsonHeldAsText(tokenizeScripts ? null : tableData, columns);
         var start = tokenizeScripts || heldAsText.Count == 0 ? "" : $"SET {HeldAsTextRows} = 0;\n";
         var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,

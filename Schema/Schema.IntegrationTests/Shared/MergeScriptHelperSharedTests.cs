@@ -808,6 +808,39 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         }
     }
 
+    // A script that reads its file does not know the data. On MariaDB it cannot tell the string from the number in the table;
+    // on MySQL it can, also on the patches whose rows are read as MariaDB's are.
+    [Test]
+    public void AScriptThatReadsItsFile_ReplacesANumberByTheStringOfItsDigits()
+    {
+        if (Platform != Platform.MySQL || _serverVersionNum is > 0 and < 800) Assert.Ignore("MySQL 8.0 and later.");
+        using var command = _connection.CreateCommand();
+        var tableName = $"zz_jsonscript_{Guid.NewGuid():N}";
+        try
+        {
+            command.CommandText = $"CREATE TABLE `{_testDb}`.`{tableName}` (id INT PRIMARY KEY, doc JSON NULL)";
+            command.ExecuteNonQuery();
+            command.CommandText = $"INSERT INTO `{_testDb}`.`{tableName}` VALUES (1, '1')";
+            command.ExecuteNonQuery();
+            var script = MergeScriptHelper.BuildMergeScript(Platform, command, _testDb, tableName, "", "`id`", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+                tokenizeScripts: true, mergeFilter: null, mySqlServerVersionNum: _serverVersionNum);
+            script = System.Text.RegularExpressions.Regex.Replace(script, @"\{\{[^{}]+\}\}", """[{"id":1,"doc":"1"}]""");
+            foreach (var batch in script.Split([";\r\n", ";\n"], StringSplitOptions.RemoveEmptyEntries).Where(b => !string.IsNullOrWhiteSpace(b)))
+            {
+                command.CommandText = batch;
+                command.ExecuteNonQuery();
+            }
+
+            command.CommandText = $"SELECT JSON_TYPE(doc) FROM `{_testDb}`.`{tableName}`";
+            Assert.That(command.ExecuteScalar()?.ToString(), Is.EqualTo("STRING"));
+        }
+        finally
+        {
+            command.CommandText = $"DROP TABLE IF EXISTS `{_testDb}`.`{tableName}`";
+            command.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void BuildDeferredMergeScript_TextColumn_UsesTextInJsonTableAndCanBeExecuted()
     {
