@@ -4258,30 +4258,29 @@ ORDER BY po.ObjectName"
     // They are captured before the script runs and put back after it; under WhatIf the capture is only reported. The
     // first capture is kept per script, because a retry pass after a failed attempt may find the module already gone.
     private readonly Dictionary<SqlScript, string> _capturedModulePermissions = new();
+    // A MariaDB package whose halves are in two scripts: the specification's DROP takes the body's grants, which wait here,
+    // by the package's name, for the script that creates the body.
+    private readonly Dictionary<string, string> _packageBodyPermissions = new(StringComparer.OrdinalIgnoreCase);
 
     private string CaptureModulePermissions(IDbCommand destCmd, SqlScript script)
     {
-        if (destCmd == null || !ModuleScriptIdentity.DropsModule(script.Batches, _product.Platform)) return null;
+        if (destCmd == null) return null;
         if (_capturedModulePermissions.TryGetValue(script, out var kept)) return kept;
-        var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
-        if (identity.Kind is not (ModuleKind.Procedure or ModuleKind.Function or ModuleKind.View)) return null;
+        if (ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is not { } identity) return null;
+        if (identity.Kind == ModuleKind.PackageBody && _packageBodyPermissions.TryGetValue(identity.Name, out var waiting)) return waiting;
+        if (!ModuleScriptIdentity.DropsModule(script.Batches, _product.Platform)) return null;
+        if (identity.Kind is not (ModuleKind.Procedure or ModuleKind.Function or ModuleKind.View or ModuleKind.Package or ModuleKind.PackageBody)) return null;
         var basePlatform = _product.Platform.GetBasePlatform();
         // MySQL keys a view's grants by name, so a dropped view keeps them with no help.
         if (basePlatform == Platform.MySQL && identity.Kind == ModuleKind.View) return null;
         try
         {
-            object value = null;
-            Quietly(() =>
+            var captured = CapturedPermissions(destCmd, identity, identity.Kind);
+            if (identity.Kind == ModuleKind.Package && CapturedPermissions(destCmd, identity, ModuleKind.PackageBody) is { } ofTheBody)
             {
-                destCmd.CommandText = basePlatform switch
-                {
-                    Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
-                    Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')",
-                    _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(identity.Kind)}')"
-                };
-                value = destCmd.ExecuteScalar();
-            });
-            var captured = value == null || value is DBNull ? null : value.ToString();
+                if (identity.CreatesPackageBody) captured = DeniesFirst(captured, ofTheBody);
+                else _packageBodyPermissions[identity.Name] = ofTheBody;
+            }
             if (captured != null) _capturedModulePermissions[script] = captured;
             return captured;
         }
@@ -4300,10 +4299,34 @@ ORDER BY po.ObjectName"
         }
     }
 
+    private string CapturedPermissions(IDbCommand destCmd, ModuleScriptIdentity identity, ModuleKind kind)
+    {
+        object value = null;
+        Quietly(() =>
+        {
+            destCmd.CommandText = _product.Platform.GetBasePlatform() switch
+            {
+                Platform.SqlServer => $"DECLARE @s NVARCHAR(MAX); EXEC SchemaSmith.CapturePermissions @Schema = N'{EscapeSqlLiteral(identity.Schema)}', @Name = N'{EscapeSqlLiteral(identity.Name)}', @Script = @s OUTPUT; SELECT @s;",
+                Platform.PostgreSQL => $"SELECT \"SchemaSmith\".\"CapturePermissions\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}', '{ModuleKindWord(kind)}')",
+                _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(kind)}')"
+            };
+            value = destCmd.ExecuteScalar();
+        });
+        return value == null || value is DBNull ? null : value.ToString();
+    }
+
+    // The put-back runs the statements in order, so no half is granted before the other's deny is back.
+    private static string DeniesFirst(string specification, string body) =>
+        string.Join("\n", $"{specification}\n{body}".Split('\n', StringSplitOptions.RemoveEmptyEntries)
+            .OrderBy(s => s.StartsWith("DENY ", StringComparison.Ordinal) ? 0 : 1));
+
+    private static string AuditObjectType(ModuleKind kind) =>
+        kind == ModuleKind.PackageBody ? "package" : kind.ToString().ToLowerInvariant();
+
     private void ReapplyModulePermissions(IDbCommand destCmd, SqlScript script, string captured)
     {
         var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
-        var objectType = identity.Kind.ToString().ToLowerInvariant();
+        var objectType = AuditObjectType(identity.Kind);
         var objectName = ModuleAuditName(identity);
         try
         {
@@ -4315,6 +4338,7 @@ ORDER BY po.ObjectName"
             };
             destCmd.ExecuteNonQuery();
             _capturedModulePermissions.Remove(script);
+            if (identity.Kind == ModuleKind.PackageBody) _packageBodyPermissions.Remove(identity.Name);
             // The procedure records 'reapplied' on this session, which is not the one the table work is drained from.
             DrainChangeAudit(destCmd);
         }
@@ -4341,6 +4365,8 @@ ORDER BY po.ObjectName"
     {
         ModuleKind.Procedure => "PROCEDURE",
         ModuleKind.Function => "FUNCTION",
+        ModuleKind.Package => "PACKAGE",
+        ModuleKind.PackageBody => "PACKAGE BODY",
         _ => "VIEW"
     };
 
@@ -4365,7 +4391,8 @@ ORDER BY po.ObjectName"
     private bool NeverStamped(SqlScript script, DatabaseScriptSlot slot) =>
         ShouldAlwaysRun(script.Name) || HasAlwaysRunSentinel(script)
         || slot is not (DatabaseScriptSlot.Object or DatabaseScriptSlot.AfterTablesObject) || script.ObjectType == ScriptObjectType.None
-        || ModuleScriptIdentity.Parse(script.Batches, _product.Platform) == null;
+        // One half of a package runs whenever the other does, since a specification that is created again drops the body.
+        || ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is null or { Kind: ModuleKind.PackageBody } or { Kind: ModuleKind.Package, CreatesPackageBody: false };
 
     internal static bool HasAlwaysRunSentinel(SqlScript script) => script.Batches.Any(b => AlwaysRunSentinel.IsMatch(b));
 
@@ -5220,7 +5247,7 @@ ORDER BY po.ObjectName"
                 // A MariaDB deny is captured first, so the script's first line says whether there is one.
                 var what = capturedGrants.StartsWith("DENY ", StringComparison.Ordinal) ? "grants and denies" : "grants";
                 SafeProgressLog($"    Would re-apply the {what} on {name} after {script.LogPath}");
-                ChangeAudit?.Record(identity.Kind.ToString().ToLowerInvariant(), name, "wouldReapply", target: AuditTarget);
+                ChangeAudit?.Record(AuditObjectType(identity.Kind), name, "wouldReapply", target: AuditTarget);
             }
             if (capturedSignatures is { } signatures)
             {

@@ -8,7 +8,8 @@ using Schema.Domain;
 
 namespace Schema.Utility;
 
-public enum ModuleKind { View, Function, Procedure, Trigger, Event }
+/// <summary>PackageBody is a MariaDB package body whose script does not create the package's specification.</summary>
+public enum ModuleKind { View, Function, Procedure, Trigger, Event, Package, PackageBody }
 
 /// <summary>
 /// The one module a script creates, read from its CREATE statement (or, on SQL Server, the ALTER that carries the body
@@ -27,6 +28,8 @@ public sealed class ModuleScriptIdentity
     public string TableName { get; init; }
     /// <summary>For a function or procedure: its argument list as written, which on PostgreSQL is part of which one it is.</summary>
     public string Arguments { get; init; }
+    /// <summary>True when the script creates a MariaDB package's body, on its own or after the specification.</summary>
+    public bool CreatesPackageBody { get; init; }
 
     private const string SqlServerToken = @"(\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+""|[\w$#@]+)";
     private const string PostgreSqlToken = @"(""(?:[^""]|"""")+""|[\w$]+)";
@@ -41,6 +44,10 @@ public sealed class ModuleScriptIdentity
     private static readonly Regex MySqlCreate = new(
         $@"(?<!\w)CREATE\s+(OR\s+REPLACE\s+)?(ALGORITHM\s*=\s*\w+\s+)?(DEFINER\s*=\s*\S+\s+)?(SQL\s+SECURITY\s+\w+\s+)?(AGGREGATE\s+)?(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER|EVENT)\s+(?<name>{MySqlToken}(\s*\.\s*{MySqlToken})?)(?<rest>[\s\S]*)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    // Packages are MariaDB's alone; MySQL has none.
+    private static readonly Regex MariaDbCreate = new(
+        MySqlCreate.ToString().Replace("TRIGGER|EVENT", @"TRIGGER|EVENT|PACKAGE\s+BODY|PACKAGE", StringComparison.Ordinal),
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex SqlServerDrop = new(
         $@"(?<!\w)DROP\s+(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?:IF\s+EXISTS\s+)?(?<name>{SqlServerToken}(\s*\.\s*{SqlServerToken})?)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
@@ -51,6 +58,10 @@ public sealed class ModuleScriptIdentity
         $@"(?<!\w)DROP\s+(?<kind>PROCEDURE|FUNCTION|VIEW|TRIGGER|EVENT)\s+(?:IF\s+EXISTS\s+)?(?<name>{MySqlToken}(\s*\.\s*{MySqlToken})?)",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
+    private static readonly Regex MariaDbDrop = new(
+        MySqlDrop.ToString().Replace("TRIGGER|EVENT", @"TRIGGER|EVENT|PACKAGE\s+BODY|PACKAGE", StringComparison.Ordinal),
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
     public static ModuleScriptIdentity Parse(IReadOnlyList<string> batches, Platform platform)
     {
         var basePlatform = platform.GetBasePlatform();
@@ -58,7 +69,7 @@ public sealed class ModuleScriptIdentity
         {
             Platform.SqlServer => SqlServerCreate,
             Platform.PostgreSQL => PostgreSqlCreate,
-            Platform.MySQL => MySqlCreate,
+            Platform.MySQL => platform == Platform.MariaDb ? MariaDbCreate : MySqlCreate,
             _ => null
         };
         if (pattern == null) return null;
@@ -67,6 +78,12 @@ public sealed class ModuleScriptIdentity
             .Select(b => BlankLiteralsAndComments(b ?? "", basePlatform == Platform.MySQL))
             .SelectMany(b => pattern.Matches(b).Cast<Match>())
             .ToList();
+        // A package is two statements, its specification and its body, and one module.
+        var createsPackageBody = matches.Any(m => KindOf(m.Groups["kind"].Value) == ModuleKind.PackageBody);
+        if (matches.Count == 2 && KindOf(matches[0].Groups["kind"].Value) == ModuleKind.Package && KindOf(matches[1].Groups["kind"].Value) == ModuleKind.PackageBody
+            && SplitName(matches[0].Groups["name"].Value, basePlatform) is var (_, specification) && SplitName(matches[1].Groups["name"].Value, basePlatform) is var (_, body)
+            && string.Equals(specification, body, StringComparison.OrdinalIgnoreCase))
+            matches.RemoveAt(1);
         if (matches.Count != 1) return null;
 
         var match = matches[0];
@@ -82,7 +99,8 @@ public sealed class ModuleScriptIdentity
         }
 
         return new ModuleScriptIdentity { Kind = kind, Schema = schema, Name = name, TableSchema = tableSchema, TableName = tableName,
-            Arguments = kind is ModuleKind.Function or ModuleKind.Procedure ? ArgumentList(match.Groups["rest"].Value) : null };
+            Arguments = kind is ModuleKind.Function or ModuleKind.Procedure ? ArgumentList(match.Groups["rest"].Value) : null,
+            CreatesPackageBody = createsPackageBody };
     }
 
     private static string ArgumentList(string rest)
@@ -164,16 +182,20 @@ public sealed class ModuleScriptIdentity
         {
             Platform.SqlServer => SqlServerDrop,
             Platform.PostgreSQL => PostgreSqlDrop,
-            Platform.MySQL => MySqlDrop,
+            Platform.MySQL => platform == Platform.MariaDb ? MariaDbDrop : MySqlDrop,
             _ => null
         };
         if (pattern == null) return false;
         // A quoted PostgreSQL identifier keeps its case; the other engines do not distinguish.
         var comparison = basePlatform == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
         return batches.SelectMany(b => pattern.Matches(b ?? "").Cast<Match>())
-            .Any(m => KindOf(m.Groups["kind"].Value) == identity.Kind
+            .Any(m => IsSameKind(KindOf(m.Groups["kind"].Value), identity.Kind)
                       && string.Equals(SplitName(m.Groups["name"].Value, basePlatform).Name, identity.Name, comparison));
     }
+
+    // Dropping a package drops its body, and either drop takes grants the script's halves had.
+    private static bool IsSameKind(ModuleKind dropped, ModuleKind created) =>
+        dropped == created || dropped is ModuleKind.Package or ModuleKind.PackageBody && created is ModuleKind.Package or ModuleKind.PackageBody;
 
     private static ModuleKind KindOf(string word) => word.ToUpperInvariant() switch
     {
@@ -181,7 +203,9 @@ public sealed class ModuleScriptIdentity
         "FUNCTION" => ModuleKind.Function,
         "VIEW" => ModuleKind.View,
         "TRIGGER" => ModuleKind.Trigger,
-        _ => ModuleKind.Event
+        "EVENT" => ModuleKind.Event,
+        "PACKAGE" => ModuleKind.Package,
+        _ => ModuleKind.PackageBody
     };
 
     private static (string Schema, string Name) SplitName(string qualified, Platform basePlatform)

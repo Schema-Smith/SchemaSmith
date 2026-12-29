@@ -22,6 +22,7 @@ SQL SECURITY INVOKER
 reapply: BEGIN
     DECLARE v_Rest TEXT;
     DECLARE v_Break INT;
+    DECLARE v_Mode TEXT DEFAULT @@SESSION.sql_mode;
 
     IF p_Script IS NULL OR p_Script = '' THEN
         LEAVE reapply;
@@ -47,6 +48,8 @@ reapply: BEGIN
         VALUES (CONNECTION_ID(), CONCAT('  Re-applying the ', IF(p_Script LIKE 'DENY %', 'grants and denies', 'grants'), ' on ', p_ObjectName));
     END;
     SET v_Rest = p_Script;
+    -- Before MariaDB 11.4 PACKAGE is a keyword only in ORACLE mode. The server puts the caller's mode back when this routine ends.
+    IF p_ObjectType = 'package' THEN SET SESSION sql_mode = 'ORACLE'; END IF;
     WHILE v_Rest IS NOT NULL AND v_Rest <> '' DO
         SET v_Break = LOCATE('\n', v_Rest);
         IF v_Break = 0 THEN
@@ -62,6 +65,7 @@ reapply: BEGIN
             DEALLOCATE PREPARE ss_reapply;
         END IF;
     END WHILE;
+    SET SESSION sql_mode = v_Mode;
     BEGIN
         DECLARE CONTINUE HANDLER FOR 1142 BEGIN END;
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)

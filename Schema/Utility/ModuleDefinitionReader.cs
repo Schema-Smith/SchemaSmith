@@ -80,12 +80,22 @@ SELECT string_agg(pg_get_triggerdef(t.oid) || '|' || t.tgenabled::text, E'\n' OR
 
     private static string ReadMySql(IDbCommand command, ModuleScriptIdentity id)
     {
+        if (id.Kind != ModuleKind.Package) return ReadMySqlModule(command, id);
+        var specification = ReadMySqlModule(command, id);
+        var body = id.CreatesPackageBody ? ReadMySqlModule(command, new ModuleScriptIdentity { Kind = ModuleKind.PackageBody, Name = id.Name }) : "";
+        return specification == null || body == null ? null : specification + "|" + body;
+    }
+
+    private static string ReadMySqlModule(IDbCommand command, ModuleScriptIdentity id)
+    {
         var kind = id.Kind switch
         {
             ModuleKind.View => "VIEW",
             ModuleKind.Function => "FUNCTION",
             ModuleKind.Procedure => "PROCEDURE",
             ModuleKind.Trigger => "TRIGGER",
+            ModuleKind.Package => "PACKAGE",
+            ModuleKind.PackageBody => "PACKAGE BODY",
             _ => "EVENT"
         };
         command.CommandText = $"SHOW CREATE {kind} `{id.Name.Replace("`", "``")}`";

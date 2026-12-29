@@ -59,7 +59,7 @@ public sealed class DriftFailOn
     // Modules a table change takes down and puts back. The package holds each as an object script, so they are modules here as
     // they are when their own script changes; a word of their own would read as counting those scripts and miss them.
     private static readonly HashSet<string> ModuleKinds =
-        ["view", "function", "procedure", "trigger", "rule", "publication", "schemaboundmodule", "securitypolicy"];
+        ["view", "function", "procedure", "package", "trigger", "rule", "publication", "schemaboundmodule", "securitypolicy"];
 
     private readonly HashSet<string> _actions;
     private readonly HashSet<string> _types;

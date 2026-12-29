@@ -232,6 +232,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MariaDB: a deploy that cannot put back what is granted or denied on a package fails",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB 13.1 and later: a script that drops a procedure or function is refused when its `DENY` cannot be read",
       "packageFormat": false
     },

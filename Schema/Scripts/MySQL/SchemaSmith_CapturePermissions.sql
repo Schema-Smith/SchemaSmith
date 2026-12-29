@@ -66,7 +66,7 @@ BEGIN
     END IF;
     END;
 
-    IF p_Kind IN ('PROCEDURE', 'FUNCTION') AND VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1301 THEN
+    IF p_Kind IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY') AND VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1301 THEN
         -- A routine that does not exist yet has no deny to lose: its first deploy reads none and is never refused.
         IF EXISTS (SELECT 1 FROM information_schema.ROUTINES
                     WHERE ROUTINE_SCHEMA = p_Db AND SchemaSmith_IdentifierKey(ROUTINE_SCHEMA) = SchemaSmith_IdentifierKey(p_Db)
@@ -95,7 +95,7 @@ BEGIN
                         SET v_Path = CONCAT('$.denies[', v_Index, ']');
                         IF JSON_UNQUOTE(JSON_EXTRACT(v_Priv, CONCAT(v_Path, '.type'))) = LOWER(p_Kind)
                            AND SchemaSmith_IdentifierKey(JSON_UNQUOTE(JSON_EXTRACT(v_Priv, CONCAT(v_Path, '.db')))) = SchemaSmith_IdentifierKey(p_Db)
-                           AND CONVERT(JSON_UNQUOTE(JSON_EXTRACT(v_Priv, CONCAT(v_Path, '.', LOWER(p_Kind)))) USING utf8mb4) COLLATE utf8mb4_general_ci = p_Name THEN
+                           AND CONVERT(JSON_UNQUOTE(JSON_EXTRACT(v_Priv, CONCAT(v_Path, '."', LOWER(p_Kind), '"'))) USING utf8mb4) COLLATE utf8mb4_general_ci = p_Name THEN
                             SET v_Bits = JSON_EXTRACT(v_Priv, CONCAT(v_Path, '.bits'));
                             -- EXECUTE 1<<18, ALTER ROUTINE 1<<24, GRANT OPTION 1<<10: every privilege a routine takes.
                             IF (v_Bits & ~(262144 | 16777216 | 1024)) <> 0 THEN SET v_UnknownDeny = 1; END IF;

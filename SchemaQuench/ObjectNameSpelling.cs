@@ -30,7 +30,7 @@ internal static class ObjectNameSpelling
     // On the MySQL family these are named by themselves; anything else on a table is table.part.
     private static readonly HashSet<string> SingleName = new(StringComparer.OrdinalIgnoreCase)
     {
-        "table", "view", "indexedView", "materializedView", "sequence", "event", "procedure", "function", "schemaBoundModule",
+        "table", "view", "indexedView", "materializedView", "sequence", "event", "procedure", "function", "package", "schemaBoundModule",
         "temporal", "changeDataCapture", "changeTracking", "rule", "policy", "securityPolicy",
     };
 

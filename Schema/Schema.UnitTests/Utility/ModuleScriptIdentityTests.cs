@@ -223,4 +223,45 @@ public class ModuleScriptIdentityTests
     {
         Assert.That(Drops(Platform.SqlServer, "DROP PROCEDURE dbo.p"), Is.False, "no CREATE: nothing is re-created, nothing to put grants back on");
     }
+
+    // A MariaDB package's script creates its specification and its body, which are one object to the package. Read as two
+    // modules it had no identity, so its grants went with its DROP on every deploy (#845).
+    private const string PackageSpec = "CREATE PACKAGE `pkg` AS FUNCTION f RETURN INT; PROCEDURE p; END";
+    private const string PackageBody = "CREATE PACKAGE BODY `pkg` AS FUNCTION f RETURN INT AS BEGIN RETURN 1; END; PROCEDURE p AS BEGIN SELECT 1; END; END";
+
+    [TestCase(ModuleKind.Package, true, PackageSpec, PackageBody)]
+    [TestCase(ModuleKind.Package, false, PackageSpec)]
+    [TestCase(ModuleKind.PackageBody, true, PackageBody)]
+    [TestCase(ModuleKind.Package, true, "CREATE OR REPLACE PACKAGE \"pkg\" AS PROCEDURE p; END", "CREATE OR REPLACE DEFINER=`a`@`%` PACKAGE\n BODY PKG AS PROCEDURE p AS BEGIN SELECT 1; END; END")]
+    public void MariaDb_PackageScript_IsOneModule(ModuleKind kind, bool hasBody, params string[] batches)
+    {
+        var id = Parse(Platform.MariaDb, batches);
+        Assert.That((id?.Kind, id?.Name, id?.CreatesPackageBody), Is.EqualTo(((ModuleKind?)kind, "pkg", (bool?)hasBody)));
+    }
+
+    [Test]
+    public void MariaDb_PackageScriptWithAnotherModule_AndAPackageOnMySql_HaveNoIdentity()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Parse(Platform.MariaDb, PackageSpec, "CREATE PACKAGE BODY other AS PROCEDURE p AS BEGIN SELECT 1; END; END"), Is.Null, "two packages");
+            Assert.That(Parse(Platform.MariaDb, PackageSpec, "CREATE PROCEDURE q() SELECT 1"), Is.Null, "a package and a procedure");
+            Assert.That(Parse(Platform.MariaDb, PackageSpec, PackageSpec), Is.Null, "the same half twice");
+            Assert.That(Parse(Platform.MySQL, PackageSpec, PackageBody), Is.Null, "MySQL has no packages");
+        });
+    }
+
+    [Test]
+    public void DropsModule_MariaDbPackage_CountsADropOfEitherHalf()
+    {
+        Assert.Multiple(() =>
+        {
+            Assert.That(Drops(Platform.MariaDb, "DROP PACKAGE IF EXISTS `pkg`;", PackageSpec, PackageBody), Is.True);
+            Assert.That(Drops(Platform.MariaDb, "DROP PACKAGE BODY IF EXISTS PKG;", PackageBody), Is.True, "the body's own drop takes the body's grants");
+            Assert.That(Drops(Platform.MariaDb, "DROP PACKAGE pkg;", PackageBody), Is.True);
+            Assert.That(Drops(Platform.MariaDb, "DROP PACKAGE IF EXISTS other;", PackageSpec, PackageBody), Is.False, "another package");
+            Assert.That(Drops(Platform.MariaDb, "DROP PROCEDURE IF EXISTS pkg;", PackageSpec, PackageBody), Is.False, "another kind");
+            Assert.That(Drops(Platform.MariaDb, PackageSpec.Replace("CREATE", "CREATE OR REPLACE"), PackageBody.Replace("CREATE", "CREATE OR REPLACE")), Is.False, "CREATE OR REPLACE keeps the grants on both halves");
+        });
+    }
 }
