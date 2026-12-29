@@ -1526,9 +1526,11 @@ Controls whether SchemaQuench drops table-level CHECK constraints that exist in 
 
 Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
 
-**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
+**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. A second, named check on such a column that the package does not declare is governed by the flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
 
 **Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned table-level check by absence; SQL Server, MySQL, and MariaDB dropped a check only as a side effect of dropping its column, leaving a removed check in place. With this flag (default on), all four engines now reconcile orphaned table-level checks identically.
+
+**SQL Server: a kept check goes through a column change.** SQL Server refuses to alter a column that a check uses, so the deploy drops the check, alters the column and adds the check back. With the flag off that covers a check the package does not declare, which comes back disabled or untrusted if it was.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
@@ -1586,7 +1588,7 @@ Controls whether SchemaQuench drops user-created statistics objects that exist i
 > MariaDB package that validated clean before may report it now. The environment tier lives in the
 > settings file, which these package schemas do not cover, and is unaffected.
 
-Same explicit-false-sticky semantics as the other drop-control flags; only by-absence removal is gated (a modified statistics object still reconciles), and auto-created statistics are never touched. With the flag on, SQL Server now drops orphaned user-created statistics by absence, matching PostgreSQL.
+Same explicit-false-sticky semantics as the other drop-control flags; only by-absence removal is gated (a modified statistics object still reconciles), and auto-created statistics are never touched. With the flag on, SQL Server now drops orphaned user-created statistics by absence, matching PostgreSQL. With it off, an undeclared statistics object that SQL Server makes the deploy drop to change a column is created again after the change.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 

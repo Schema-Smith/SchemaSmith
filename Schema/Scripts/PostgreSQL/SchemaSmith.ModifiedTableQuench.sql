@@ -886,7 +886,9 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'f' AND att.attnum = ANY (con.conkey)
-       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
+         -- One the package does not declare has nothing to come back as: the engine carries it over, or refuses the change.
+         AND EXISTS (SELECT 1 FROM temp_fks d WHERE d."TableSchema" = ec."TableSchema" AND d."TableName" = ec."TableName" AND d."Name" = con.conname);
 
     -- Such a key is added again by ForeignKeyQuench in a later transaction, so rows the declared key refuses would leave
     -- the table with neither. They are counted first, both sides cast to the column's declared type, and refuse the run
@@ -1087,7 +1089,11 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'c' AND att.attnum = ANY (con.conkey)
-       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
+         -- One the package does not declare has nothing to come back as: the engine carries it over, or refuses the change.
+         AND (EXISTS (SELECT 1 FROM temp_checks d WHERE d."TableSchema" = ec."TableSchema" AND d."TableName" = ec."TableName" AND d."Name" = con.conname)
+              OR EXISTS (SELECT 1 FROM temp_columns d WHERE d."TableSchema" = ec."TableSchema" AND d."TableName" = ec."TableName" AND NULLIF(d."CheckExpression", '') IS NOT NULL
+                                                        AND con.conname = ('CK_' || d."TableName" || '_' || d."Name")::NAME));
 
     RAISE NOTICE 'Drop Modified or Removed Check Constraints';
     SELECT STRING_AGG('RAISE NOTICE ''  Check Constraint %.%.% modified or no longer in product'', ''' || REPLACE((ec."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ec."CheckName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
@@ -1284,7 +1290,9 @@ BEGIN
         JOIN pg_attribute att ON att.attrelid = to_regclass("SchemaSmith"."QuoteName"(ec."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ec."TableName"))
                              AND att.attname = ec."ColumnName"
         JOIN pg_constraint con ON con.conrelid = att.attrelid AND con.contype = 'x' AND att.attnum = ANY (con.conkey)
-       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType");
+       WHERE "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
+         -- One the package does not declare has nothing to come back as: the engine carries it over, or refuses the change.
+         AND EXISTS (SELECT 1 FROM temp_excludes d WHERE d."TableSchema" = ec."TableSchema" AND d."TableName" = ec."TableName" AND d."Name" = con.conname);
     DROP TABLE IF EXISTS temp_changed_excludes;
     CREATE TEMPORARY TABLE temp_changed_excludes AS
       SELECT ec."TableSchema", ec."TableName", ec."ExcludeName"

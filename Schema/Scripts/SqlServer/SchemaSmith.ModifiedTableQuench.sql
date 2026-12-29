@@ -2956,6 +2956,70 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
+  -- A check or statistics object the package does not declare and the deploy keeps (its drop setting is off) is carried as a
+  -- declared one from here on: a column change drops it and puts it back, and it is never taken for its column's own check.
+  -- A check on a column that goes, and the check that is its column's own, are left to the passes below.
+  RAISERROR('Keep Undeclared Check Constraints And Statistics', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#KeptUndeclared') IS NOT NULL DROP TABLE #KeptUndeclared
+  CREATE TABLE #KeptUndeclared ([ObjectClass] VARCHAR(12) COLLATE DATABASE_DEFAULT, [Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT,
+                                [ObjectId] INT, [ObjectName] SYSNAME COLLATE DATABASE_DEFAULT)
+  INSERT INTO #KeptUndeclared ([ObjectClass], [Schema], [TableName], [ObjectId], [ObjectName])
+  SELECT 'check', t.[Schema], t.[Name], ck.[object_id], ck.[name] COLLATE DATABASE_DEFAULT
+    FROM #Tables t WITH (NOLOCK)
+    JOIN sys.check_constraints ck ON ck.parent_object_id = OBJECT_ID(t.[Schema] + '.' + t.[Name])
+   WHERE t.NewTable = 0
+     AND (@DropCheckConstraintsRemovedFromProduct = 0 OR t.[DropCheckConstraintsRemovedFromProduct] = 0)
+     AND NOT EXISTS (SELECT 1 FROM #CheckConstraints cc WITH (NOLOCK)
+                      WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
+                        AND SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]) = ck.[name] COLLATE DATABASE_DEFAULT)
+     AND (EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                   WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.[DefinitionChanged] = 1
+                     AND ck.[definition] LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%')
+          OR EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                      WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND RTRIM(ISNULL(c.[CheckExpression], '')) <> '' AND ck.parent_column_id <> 0
+                        AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = COL_NAME(ck.parent_object_id, ck.parent_column_id) COLLATE DATABASE_DEFAULT))
+     AND NOT EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                      WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.[DropOnly] = 1
+                        AND ck.[definition] LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%')
+     AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                      WHERE c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name] AND RTRIM(ISNULL(c.[CheckExpression], '')) <> '' AND ck.parent_column_id <> 0
+                        AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = COL_NAME(ck.parent_object_id, ck.parent_column_id) COLLATE DATABASE_DEFAULT
+                        AND (ck.is_system_named = 1
+                             OR SchemaSmith.fn_NormalizeCheckExpression(ck.[definition]) = SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
+                             OR SchemaSmith.fn_ExpressionMapUnchanged(c.[Schema], c.[TableName], 'CHECK', ck.[name], 'expression', c.[CheckExpression], ck.[definition]) = 1))
+  INSERT INTO #KeptUndeclared ([ObjectClass], [Schema], [TableName], [ObjectId], [ObjectName])
+  SELECT 'statistics', t.[Schema], t.[Name], st.[stats_id], st.[name] COLLATE DATABASE_DEFAULT
+    FROM #Tables t WITH (NOLOCK)
+    JOIN sys.stats st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) AND st.user_created = 1
+   WHERE t.NewTable = 0
+     AND (@DropStatisticsRemovedFromProduct = 0 OR t.[DropStatisticsRemovedFromProduct] = 0)
+     AND NOT EXISTS (SELECT 1 FROM #Statistics s WITH (NOLOCK)
+                      WHERE s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name]
+                        AND SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]) = st.[name] COLLATE DATABASE_DEFAULT)
+     AND EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                  WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.[DefinitionChanged] = 1)
+     AND NOT EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                      WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.[DropOnly] = 1
+                        AND (EXISTS (SELECT 1 FROM sys.stats_columns sc
+                                      WHERE sc.[object_id] = st.[object_id] AND sc.stats_id = st.stats_id
+                                        AND COL_NAME(sc.[object_id], sc.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.ColumnName))
+                             OR st.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'))
+  INSERT INTO #CheckConstraints ([_RowId], [Schema], [TableName], [ConstraintName], [Expression], [Enforced], [Validated], [NotForReplication])
+  SELECT 0, k.[Schema], k.[TableName], QUOTENAME(k.[ObjectName]), SchemaSmith.fn_StripParenWrapping(ck.[definition]),
+         CASE WHEN ck.is_disabled = 1 THEN 0 END, CASE WHEN ck.is_not_trusted = 1 THEN 0 END, ck.is_not_for_replication
+    FROM #KeptUndeclared k
+    JOIN sys.check_constraints ck ON ck.[object_id] = k.[ObjectId]
+   WHERE k.[ObjectClass] = 'check'
+  INSERT INTO #Statistics ([_RowId], [Schema], [TableName], [StatisticName], [SampleSize], [FilterExpression], [Columns])
+  SELECT 0, k.[Schema], k.[TableName], QUOTENAME(k.[ObjectName]), 0, CASE WHEN st.has_filter = 1 THEN SchemaSmith.fn_StripParenWrapping(st.filter_definition) END,
+         STUFF((SELECT ',' + QUOTENAME(COL_NAME(sc.[object_id], sc.column_id))
+                  FROM sys.stats_columns sc
+                 WHERE sc.[object_id] = st.[object_id] AND sc.stats_id = st.stats_id
+                 ORDER BY sc.stats_column_id FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 1, '')
+    FROM #KeptUndeclared k
+    JOIN sys.stats st ON st.[object_id] = OBJECT_ID(k.[Schema] + '.' + k.[TableName]) AND st.stats_id = k.[ObjectId]
+   WHERE k.[ObjectClass] = 'statistics'
+
   RAISERROR('Identify Statistics To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#StatisticsToDropForChanges') IS NOT NULL DROP TABLE #StatisticsToDropForChanges
   SELECT DISTINCT cc.[Schema], cc.[TableName], [StatName] = i.[name] COLLATE DATABASE_DEFAULT, [UserCreated] = i.user_created
@@ -3458,18 +3522,22 @@ BEGIN TRY
     SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST(
       'RAISERROR(''  Statistic ' + REPLACE(REPLACE(es.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(es.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(es.[StatsName]), '''', ''''''), '%', '%%') + ' removed from product but PreventDrop is active -- skipping drop (protected)'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
       'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''statistic'', N''' + REPLACE((es.[Schema] + '.' + es.[TableName] + '.' + QUOTENAME(es.[StatsName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
-      FROM #ExistingStats es WITH (NOLOCK)
+      -- One that a column change has just dropped is not among the existing ones: it goes back further down.
+      FROM (SELECT e.[Schema], e.[TableName], e.[StatsName]
+              FROM #ExistingStats e WITH (NOLOCK)
+             WHERE NOT EXISTS (SELECT * FROM #Statistics s WITH (NOLOCK)
+                                WHERE e.[Schema] = s.[Schema]
+                                  AND e.[TableName] = s.[TableName]
+                                  AND e.[StatsName] = SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]))
+               AND NOT EXISTS (SELECT * FROM #StatisticsToDropForChanges sd WITH (NOLOCK)
+                                WHERE e.[Schema] = sd.[Schema]
+                                  AND e.[TableName] = sd.[TableName]
+                                  AND e.[StatsName] = sd.[StatName])
+             UNION
+            SELECT k.[Schema], k.[TableName], k.[ObjectName] FROM #KeptUndeclared k WHERE k.[ObjectClass] = 'statistics') es
       JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = es.[Schema] AND t.[Name] = es.[TableName]
       WHERE t.NewTable = 0
         AND ISNULL(t.[DropStatisticsRemovedFromProduct], 1) = 1
-        AND NOT EXISTS (SELECT * FROM #Statistics s WITH (NOLOCK)
-                          WHERE es.[Schema] = s.[Schema]
-                            AND es.[TableName] = s.[TableName]
-                            AND es.[StatsName] = SchemaSmith.fn_StripBracketWrapping(s.[StatisticName]))
-        AND NOT EXISTS (SELECT * FROM #StatisticsToDropForChanges sd WITH (NOLOCK)
-                          WHERE es.[Schema] = sd.[Schema]
-                            AND es.[TableName] = sd.[TableName]
-                            AND es.[StatsName] = sd.[StatName])
       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
   END
@@ -3564,18 +3632,20 @@ BEGIN TRY
       'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((ec.[Schema] + '.' + ec.[TableName] + '.' + ec.[CheckName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropSuppressed'');' AS NVARCHAR(MAX))
       FROM #ExistingCheckConstraints ec WITH (NOLOCK)
       JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = ec.[Schema] AND t.[Name] = ec.[TableName]
-      WHERE (ec.[CheckColumn] IS NULL
-             OR EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
-                          WHERE c.[Schema] = ec.[Schema]
-                            AND c.[TableName] = ec.[TableName]
-                            AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = ec.[CheckColumn]
-                            AND ISNULL(c.[CheckExpression], '') = ''))
-        AND t.NewTable = 0
+      WHERE t.NewTable = 0
         AND ISNULL(t.[DropCheckConstraintsRemovedFromProduct], 1) = 1
-        AND NOT EXISTS (SELECT * FROM #CheckConstraints cc WITH (NOLOCK)
-                          WHERE ec.[Schema] = cc.[Schema]
-                            AND ec.[TableName] = cc.[TableName]
-                            AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+        AND (EXISTS (SELECT 1 FROM #KeptUndeclared k
+                      WHERE k.[ObjectClass] = 'check' AND k.[Schema] = ec.[Schema] AND k.[TableName] = ec.[TableName] AND k.[ObjectName] = ec.[CheckName])
+             OR ((ec.[CheckColumn] IS NULL
+                  OR EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                               WHERE c.[Schema] = ec.[Schema]
+                                 AND c.[TableName] = ec.[TableName]
+                                 AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = ec.[CheckColumn]
+                                 AND ISNULL(c.[CheckExpression], '') = ''))
+                 AND NOT EXISTS (SELECT * FROM #CheckConstraints cc WITH (NOLOCK)
+                                   WHERE ec.[Schema] = cc.[Schema]
+                                     AND ec.[TableName] = cc.[TableName]
+                                     AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))))
       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF @v_SQL IS NOT NULL EXEC(@v_SQL)
   END
