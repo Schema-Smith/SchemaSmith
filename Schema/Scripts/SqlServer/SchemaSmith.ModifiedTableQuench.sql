@@ -3127,9 +3127,37 @@ BEGIN TRY
                  CASE WHEN @v_SwapNotNullOff = 1
                       THEN ' NOT NULL CONSTRAINT ' + @v_SwapDefaultName + ' DEFAULT ' + CASE WHEN @v_SwapDataType LIKE '%BINARY%' THEN '0x' ELSE '''''' END
                       ELSE ' NULL' END + ';'
-    IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+    -- A security policy filters the copy for every login, so the rows it hides would keep an empty value when the original is
+    -- dropped. The policy goes off and on again in one transaction with the ADD, whose schema lock keeps every reader out
+    -- meanwhile. An account that may not see policies cannot tell that one is there, so it stops when it cannot read every row.
+    DECLARE @v_SwapAddSql NVARCHAR(MAX) = @v_SQL, @v_SwapPolicyOff NVARCHAR(MAX) = NULL, @v_SwapPolicyUnseen BIT = 0,
+            @v_SwapObjectId INT = OBJECT_ID(@v_SwapSchema + '.' + @v_SwapTable)
+    IF SchemaSmith.fn_ServerMajorVersion() >= 13
+      EXEC sp_executesql N'SELECT @p_Off = (SELECT ''ALTER SECURITY POLICY '' + QUOTENAME(SCHEMA_NAME(sp.[schema_id])) + ''.'' + QUOTENAME(sp.[name]) + '' WITH (STATE = OFF); ''
+                                              FROM sys.security_policies sp
+                                             WHERE sp.is_enabled = 1
+                                               AND EXISTS (SELECT 1 FROM sys.security_predicates p WHERE p.[object_id] = sp.[object_id] AND p.target_object_id = @p_Table)
+                                             ORDER BY sp.[object_id] FOR XML PATH(''''), TYPE).value(''.'', ''NVARCHAR(MAX)''),
+                                  @p_Unseen = CASE WHEN HAS_PERMS_BY_NAME(DB_NAME(), ''DATABASE'', ''VIEW DEFINITION'') = 1 THEN 0
+                                                   WHEN EXISTS (SELECT 1 FROM sys.tables WHERE [object_id] = @p_Table AND is_memory_optimized = 1) THEN 0 ELSE 1 END',
+                         N'@p_Table INT, @p_Off NVARCHAR(MAX) OUTPUT, @p_Unseen BIT OUTPUT', @p_Table = @v_SwapObjectId, @p_Off = @v_SwapPolicyOff OUTPUT, @p_Unseen = @v_SwapPolicyUnseen OUTPUT
+    IF @v_SwapPolicyOff IS NULL AND @v_SwapPolicyUnseen = 0
+    BEGIN
+      IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
+    END
     -- Step 2: Copy data from original to temp
     SET @v_SQL = 'UPDATE ' + @v_SwapSchema + '.' + @v_SwapTable + ' SET ' + QUOTENAME(@v_TempColName) + ' = ' + QUOTENAME(@v_SwapColumn) + ';'
+    IF @v_SwapPolicyOff IS NOT NULL OR @v_SwapPolicyUnseen = 1
+      SET @v_SQL = 'SET XACT_ABORT ON; BEGIN TRANSACTION;' + CHAR(13) + CHAR(10) +
+                   'EXEC(N''' + REPLACE(@v_SwapAddSql, '''', '''''') + ''');' + CHAR(13) + CHAR(10) +
+                   ISNULL(@v_SwapPolicyOff + CHAR(13) + CHAR(10), '') +
+                   CASE WHEN @v_SwapPolicyUnseen = 1
+                        THEN 'IF (SELECT COUNT_BIG(*) FROM ' + @v_SwapSchema + '.' + @v_SwapTable + ') < (SELECT SUM(p.[rows]) FROM sys.partitions p WHERE p.[object_id] = ' + CONVERT(VARCHAR(11), @v_SwapObjectId) + ' AND p.index_id IN (0, 1)) ' +
+                             'RAISERROR(''Replacing column %s would lose its values in rows this account cannot see: a security policy hides them. Nothing was changed. Deploy as an account that can alter the policy, or switch the policy off for the deploy.'', 16, 1, N''' +
+                             REPLACE(@v_SwapSchema + '.' + @v_SwapTable + '.' + QUOTENAME(@v_SwapColumn), '''', '''''') + ''');' + CHAR(13) + CHAR(10)
+                        ELSE '' END +
+                   'EXEC(N''' + REPLACE(@v_SQL, '''', '''''') + ''');' + CHAR(13) + CHAR(10) +
+                   ISNULL(REPLACE(@v_SwapPolicyOff, ' WITH (STATE = OFF); ', ' WITH (STATE = ON); '), '') + 'COMMIT TRANSACTION;'
     IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
     -- Step 3: If original was NOT NULL, enforce it on the temp column now that data is copied
     IF @v_SwapNotNullOff = 1

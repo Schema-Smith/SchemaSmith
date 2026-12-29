@@ -1609,6 +1609,8 @@ SQL Server alters no memory-optimized table inside a transaction. When the templ
 
 The manifest records it as `dropped` and `created`; under `WhatIf`, as `wouldDrop`.
 
+**A replaced column in a table under a security policy.** Removing `IDENTITY` from a column, or changing one declared with `AnsiPadding` `false`, copies its values to a new column. A filter predicate would hide rows from that copy, for `sysadmin` and `db_owner` too, so the deploy switches every enabled policy on the table off for the copy and on again in the same transaction. No session reads the table while they are off. The deploy account needs `ALTER ANY SECURITY POLICY` and `ALTER` on the policy's schema; without them the deploy stops there and the column keeps its values.
+
 A policy that reads a column you remove from the package cannot be created again without it, so the deploy and its preview stop before anything is dropped, exit code `2`, and name the policy. Change or drop it in a `Before` script.
 
 ---
