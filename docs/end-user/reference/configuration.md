@@ -1029,6 +1029,8 @@ guessing:
   after, as they are in place. On PostgreSQL a declared tablespace the table is not on yet is where the rebuilt
   table is created: the move SchemaQuench refuses in place costs nothing extra in a rebuild, which rewrites the
   table anyway. On MySQL and MariaDB that move is still refused, before the rebuild.
+- What the package does not say about a column stays as it was on PostgreSQL: the options of an identity or `serial`
+  column's sequence, and the column's `Storage` and `Compression`.
 
 > **MySQL and MariaDB:** those engines cannot roll DDL back, so a rebuild there wants a quiesced table.
 > SchemaQuench makes the swap itself atomic and verifies the row count immediately before it, so the
@@ -1057,6 +1059,14 @@ would keep: an unknown one with [`DropUnknownIndexes`](#dropunknownindexes) off,
 with [`DropIndexesRemovedFromProduct`](#dropindexesremovedfromproduct) off. The rebuilt table has the declared
 indexes only, so it would lose that index. Declare it, turn the setting on, or change the table with Before/After
 migration scripts.
+
+The same goes for a check constraint, a foreign key on the table, an exclude constraint (PostgreSQL) or a statistics
+object (SQL Server, PostgreSQL) that the package does not declare and the deploy would keep, because its setting
+([`DropCheckConstraintsRemovedFromProduct`](#dropcheckconstraintsremovedfromproduct),
+[`DropForeignKeysRemovedFromProduct`](#dropforeignkeysremovedfromproduct),
+[`DropExcludeConstraintsRemovedFromProduct`](#dropexcludeconstraintsremovedfromproduct) or
+[`DropStatisticsRemovedFromProduct`](#dropstatisticsremovedfromproduct)) is off for the run or the table. MariaDB
+before 10.2.22 cannot say what a check is, so there an undeclared check stops the rebuild whatever the setting.
 
 The refusal fires under `WhatIfONLY` too, so a preview shows the impossibility rather than leaving it to the
 real run.

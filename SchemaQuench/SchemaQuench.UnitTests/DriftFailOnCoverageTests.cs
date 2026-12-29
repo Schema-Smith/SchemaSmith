@@ -30,7 +30,7 @@ public class DriftFailOnCoverageTests
         @"|(?<v>'[A-Za-z ]+'|\bCASE\b(?:(?!\bSELECT\b).){0,300}?\bEND)\s+AS\s+[\[""]?(?:Kind|ObjectType|AuditType)\b", RegexOptions.Singleline | RegexOptions.IgnoreCase);
 
     // Filled into such a column for another purpose: a permission capture's kind, a key list's label, an online form, a rename blocker, a message.
-    private static readonly string[] NotAuditTypes = ["matview", "unique index", "check constraint", "indexes", "spatialIndex", "check", "tables or constraints", "DOCUMENT "];
+    private static readonly string[] NotAuditTypes = ["matview", "unique index", "check constraint", "foreign key", "exclude constraint", "statistics", "C", "F", "S", "indexes", "spatialIndex", "check", "tables or constraints", "DOCUMENT "];
 
     private static string Root => DeploymentSummarySchemaTests.RepoRoot();
 

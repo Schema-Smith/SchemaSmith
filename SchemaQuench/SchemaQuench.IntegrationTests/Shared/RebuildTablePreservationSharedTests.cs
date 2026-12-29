@@ -228,6 +228,48 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
+    // The same rule for a check or a foreign key: a drop setting off, for the run or for the table, keeps it, and the rebuild
+    // took it without a word.
+    // The run-wide check setting is a parameter of the procedure, which the shared helper leaves on.
+    [TestCase("check constraint", true)]
+    [TestCase("foreign key", true)]
+    [TestCase("foreign key", false)]
+    public void AnObjectThePackageDoesNotDeclareAndTheDeployKeeps_RefusesTheRebuildByName(string kind, bool keptByTheTable)
+    {
+        using var r = Seeded();
+        var check = kind == "check constraint";
+        if (check && r.Scalar("SELECT SchemaSmith_SupportsCheckConstraints()") != "1") Assert.Ignore("this version has no check constraints to read");
+        var setting = check ? "DropCheckConstraintsRemovedFromProduct" : "DropForeignKeysRemovedFromProduct";
+        r.Exec(check ? $"ALTER TABLE `{r.Parent}` ADD CONSTRAINT `kept_{r.Uid}` CHECK (`Id` > 0)"
+                     : $"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY); INSERT INTO `{r.Other}` VALUES (1), (2); " +
+                       $"ALTER TABLE `{r.Parent}` ADD CONSTRAINT `kept_{r.Uid}` FOREIGN KEY (`Id`) REFERENCES `{r.Other}` (`Id`)");
+        string? Count() => r.Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE TABLE_SCHEMA = '{r.Db}' AND TABLE_NAME = '{r.Parent}' AND CONSTRAINT_NAME = 'kept_{r.Uid}'");
+        Assert.That(Count(), Is.EqualTo("1"), "setup");
+        var json = r.Json("VARCHAR(60)");
+        var kept = json.Replace($"\"Name\": \"{r.Parent}\",", $"\"Name\": \"{r.Parent}\", \"{setting}\": false,");
+        Assert.That(kept, Is.Not.EqualTo(json), "setup");
+        var before = r.CreateTime();
+        NextSecond();
+
+        if (!keptByTheTable) r.Exec("SET @ss_drop_foreign_keys_removed = 0");
+        var ex = Assert.Catch(() => Deploy(r, keptByTheTable ? kept : json));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain($"{kind} kept_{r.Uid}"), r.Why());
+            Assert.That(r.Log(), Does.Contain(setting));
+            Assert.That(r.CreateTime(), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(Count(), Is.EqualTo("1"), "and the object is still there");
+        });
+
+        r.Exec("SET @ss_drop_foreign_keys_removed = 1");
+        Deploy(r, json);
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.CreateTime(), Is.Not.EqualTo(before), "with the setting on the rebuild runs");
+            Assert.That(Count(), Is.EqualTo("0"), "and the object is dropped, as it is in place");
+        });
+    }
+
     // With DropUnknownIndexes on the deploy drops an unknown index anyway, so there is nothing for the rebuild to lose.
     [Test]
     public void AnIndexThePackageDoesNotDeclare_WithDropUnknownIndexes_DoesNotStopTheRebuild()

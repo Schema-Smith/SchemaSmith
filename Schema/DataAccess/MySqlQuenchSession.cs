@@ -34,6 +34,12 @@ public sealed record MySqlQuenchSession
     public bool DropPeriodsRemovedFromProduct { get; init; }
 
     /// <summary>
+    /// False keeps a foreign key the package does not declare, so a table rebuild that would lose one is refused. The
+    /// foreign-key procedure has its own parameter for the drop itself; give both the same value.
+    /// </summary>
+    public bool DropForeignKeysRemovedFromProduct { get; init; } = true;
+
+    /// <summary>
     /// MariaDB only. KEEP opts into altering a system-versioned table; the engine then applies the DDL to the stored history
     /// as well, rewriting it to a shape it never had. Anything else leaves the engine's refusal, so the conservative answer
     /// needs no configuration and the destructive one has to be asked for.
@@ -62,6 +68,7 @@ public sealed record MySqlQuenchSession
              + ", @ss_rebuild_policy_on_order_mismatch = " + (policy.OnOrderMismatch ? "1" : "0")
              + ", @ss_system_versioning_alter_history = " + Literal((SystemVersioningAlterHistory ?? "").Trim().ToUpperInvariant())
              + ", @ss_drop_periods_removed = " + (DropPeriodsRemovedFromProduct ? "1" : "0")
+             + ", @ss_drop_foreign_keys_removed = " + (DropForeignKeysRemovedFromProduct ? "1" : "0")
              + ", @ss_capture_would_drop = " + (CaptureWouldDrop ? "1" : "0")
              + ", @ss_online_apply = " + Literal(online)
              + ", @schemasmith_destructive_policy = " + Literal(destructive.Policy)

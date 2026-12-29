@@ -63,6 +63,9 @@ DECLARE
   v_SeqText TEXT;
   v_SeqName TEXT;
   v_SeqPosition BIGINT;
+  v_SeqOptions TEXT;
+  v_SeqOptionsSql TEXT;
+  v_ColumnStorageSql TEXT;
   v_LockSql TEXT;
   v_NoForceSql TEXT;
   v_RowsHidden BOOLEAN;
@@ -427,7 +430,8 @@ BEGIN
   -- the next rebuild captures that name as the natural one and restores it.
   ----------------------------------------------------------------------------------------------------
   FOR v_Col IN
-    SELECT c."Name" AS "ColumnName"
+    SELECT c."Name" AS "ColumnName",
+           UPPER(COALESCE(SUBSTRING(c."Generated" FROM '\((.*)\)\s*$'), '') COLLATE "C") AS "DeclaredOptions"
       FROM temp_columns c
       JOIN pg_catalog.pg_attribute a ON a.attrelid = v_Oid AND a.attname = c."Name"
                                     AND a.attnum > 0 AND NOT a.attisdropped
@@ -469,6 +473,39 @@ BEGIN
       JOIN pg_catalog.pg_namespace sn ON sn.oid = s.relnamespace
       LEFT JOIN pg_catalog.pg_sequences sq ON sq.schemaname = sn.nspname AND sq.sequencename = s.relname
       WHERE s.oid = v_SeqText::REGCLASS;
+
+    -- OPTIONS the package does not declare stay as they are, as an in-place change leaves them (IdentityOptionChanges).
+    -- A bound at its default is not carried as a number: the column's new type or direction may have another default.
+    SELECT CONCAT_WS(' ',
+             CASE WHEN v_Col."DeclaredOptions" !~ 'INCREMENT' AND q.seqincrement <> 1 THEN 'INCREMENT BY ' || q.seqincrement END,
+             CASE WHEN v_Col."DeclaredOptions" ~ 'MINVALUE' THEN NULL
+                  WHEN q.seqmin <> q.default_min THEN 'MINVALUE ' || q.seqmin
+                  WHEN q.seqincrement < 0 THEN 'NO MINVALUE' END,
+             CASE WHEN v_Col."DeclaredOptions" ~ 'MAXVALUE' THEN NULL
+                  WHEN q.seqmax <> q.default_max THEN 'MAXVALUE ' || q.seqmax
+                  WHEN q.seqincrement < 0 THEN 'NO MAXVALUE' END,
+             CASE WHEN v_Col."DeclaredOptions" !~ 'START'
+                   AND (q.seqstart <> CASE WHEN q.seqincrement > 0 THEN q.seqmin ELSE q.seqmax END
+                        OR (q.seqincrement > 0 AND q.seqmin <> q.default_min AND v_Col."DeclaredOptions" !~ 'MINVALUE')
+                        OR (q.seqincrement < 0 AND v_Col."DeclaredOptions" !~ 'INCREMENT|MAXVALUE'))
+                  THEN 'START WITH ' || q.seqstart END,
+             CASE WHEN v_Col."DeclaredOptions" !~ 'CACHE' AND q.seqcache <> 1 THEN 'CACHE ' || q.seqcache END,
+             CASE WHEN v_Col."DeclaredOptions" !~ 'CYCLE' AND q.seqcycle THEN 'CYCLE' END)
+      INTO v_SeqOptions
+      FROM (SELECT sq.*,
+                   CASE WHEN sq.seqincrement > 0 THEN 1
+                        ELSE CASE sq.seqtypid WHEN 'int2'::regtype THEN -32768 WHEN 'int4'::regtype THEN -2147483648 ELSE -9223372036854775808 END END AS default_min,
+                   CASE WHEN sq.seqincrement < 0 THEN -1
+                        ELSE CASE sq.seqtypid WHEN 'int2'::regtype THEN 32767 WHEN 'int4'::regtype THEN 2147483647 ELSE 9223372036854775807 END END AS default_max
+              FROM pg_catalog.pg_sequence sq
+             WHERE sq.seqrelid = v_SeqText::REGCLASS) q;
+    IF COALESCE(v_SeqOptions, '') <> '' THEN
+      -- RESTART: the new sequence stands at its own start value, which the options may not allow.
+      v_SeqOptionsSql := COALESCE(v_SeqOptionsSql || CHR(10), '') ||
+        'RAISE NOTICE ' || quote_literal('  Keeping sequence options ' || v_SeqOptions || ' for ' || v_ObjectName || '.' || v_Col."ColumnName") || ';' || CHR(10) ||
+        'EXECUTE ' || quote_literal('ALTER SEQUENCE ') || ' || pg_get_serial_sequence(' || quote_literal(v_ShadowQualified) || ', ' ||
+          quote_literal(v_Col."ColumnName") || ') || ' || quote_literal(' ' || v_SeqOptions || ' RESTART') || ';';
+    END IF;
 
     IF v_SeqPosition IS NOT NULL THEN
       v_SeqRestoreSql := COALESCE(v_SeqRestoreSql || CHR(10), '') ||
@@ -548,6 +585,33 @@ BEGIN
 
   v_CreateShadowSql := 'CREATE ' || v_ShadowPersistence || 'TABLE ' || v_ShadowQualified || ' (' || v_ShadowColumnList || ')' || v_ShadowStorage || ';';
 
+  -- Per-column TOAST storage and compression, set before the copy so the rows are stored that way: as declared, or as the
+  -- live column has it where the package says nothing and the declared type can still have it.
+  SELECT STRING_AGG(CASE WHEN s."Storage" IS NOT NULL
+                         THEN 'ALTER TABLE ' || v_ShadowQualified || ' ALTER COLUMN ' || quote_ident(s."Name") || ' SET STORAGE ' || s."Storage" || ';' || CHR(10) ELSE '' END ||
+                    CASE WHEN s."Compression" IS NOT NULL
+                         THEN 'ALTER TABLE ' || v_ShadowQualified || ' ALTER COLUMN ' || quote_ident(s."Name") || ' SET COMPRESSION ' || s."Compression" || ';' || CHR(10) ELSE '' END,
+                    '' ORDER BY s."_RowId")
+    INTO v_ColumnStorageSql
+    FROM (SELECT c."_RowId", c."Name",
+                 CASE WHEN COALESCE(c."Storage", '') NOT IN ('', 'DEFAULT') THEN c."Storage"
+                      WHEN COALESCE(c."Storage", '') = '' AND a.attstorage <> ty.typstorage AND nt.typstorage <> 'p'
+                      THEN CASE a.attstorage WHEN 'p' THEN 'PLAIN' WHEN 'm' THEN 'MAIN' WHEN 'e' THEN 'EXTERNAL' ELSE 'EXTENDED' END END AS "Storage",
+                 CASE WHEN "SchemaSmith"."ServerVersionNum"() < 14 THEN NULL
+                      WHEN COALESCE(c."Compression", '') NOT IN ('', 'DEFAULT') THEN c."Compression"
+                      WHEN COALESCE(c."Compression", '') = '' AND nt.typstorage <> 'p'
+                      THEN NULLIF("SchemaSmith"."ColumnCompression"(a.attrelid, a.attnum), 'DEFAULT') END AS "Compression"
+            FROM temp_columns c
+            LEFT JOIN pg_catalog.pg_attribute a ON a.attrelid = v_Oid AND a.attname = c."Name" AND a.attnum > 0 AND NOT a.attisdropped
+            LEFT JOIN pg_catalog.pg_type ty ON ty.oid = a.atttypid
+            LEFT JOIN pg_catalog.pg_type nt ON nt.oid = CASE WHEN a.attstorage <> ty.typstorage OR "SchemaSmith"."ColumnCompression"(a.attrelid, a.attnum) <> 'DEFAULT'
+                                                             THEN to_regtype(REGEXP_REPLACE(c."DataType", '\([^)]*\)', '')) END
+           WHERE c."TableSchema" = v_SchemaRaw AND c."TableName" = v_TableRaw
+             -- Not in the replacement below PostgreSQL 18; see the column list above.
+             AND NOT (c."Virtual" AND COALESCE(c."Generated", 'NEVER') = 'ALWAYS'
+                      AND COALESCE(c."GenerationExpression", '') <> '')) s;
+  v_ColumnStorageSql := NULLIF(v_ColumnStorageSql, '');
+
   v_CopySql := CASE WHEN v_CopyColumnList IS NULL THEN NULL
                     ELSE 'INSERT INTO ' || v_ShadowQualified || ' (' || v_CopyColumnList || ')' || CHR(10) ||
                          CASE WHEN v_NeedsOverriding THEN '  OVERRIDING SYSTEM VALUE' || CHR(10) ELSE '' END ||
@@ -577,7 +641,9 @@ BEGIN
     CALL "SchemaSmith"."ExecuteOrDebug"(v_LockSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_DropInboundFkSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_CreateShadowSql, TRUE);
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_ColumnStorageSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_CopySql, TRUE);
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqOptionsSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqRestoreSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_SwapSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_DropOldSql, TRUE);
@@ -666,6 +732,7 @@ BEGIN
 
   CALL "SchemaSmith"."ExecuteOrDebug"(v_DropInboundFkSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_CreateShadowSql, FALSE);
+  CALL "SchemaSmith"."ExecuteOrDebug"(v_ColumnStorageSql, FALSE);
 
   IF v_CopySql IS NOT NULL THEN
     CALL "SchemaSmith"."ExecuteOrDebug"(v_CopySql, FALSE);
@@ -678,6 +745,7 @@ BEGIN
     END IF;
   END IF;
 
+  CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqOptionsSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqRestoreSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_SwapSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_DropOldSql, FALSE);

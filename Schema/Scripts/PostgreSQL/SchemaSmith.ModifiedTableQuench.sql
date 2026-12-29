@@ -627,6 +627,42 @@ BEGIN
         RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare %, which the deploy keeps, and a rebuild would lose. Declare them, turn on DropUnknownIndexes (DropIndexesRemovedFromProduct for one the product no longer declares), or change this table with Before/After migration scripts.',
           rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
       END IF;
+      -- A check, foreign key, exclude constraint or statistics object the package does not declare and its drop setting
+      -- keeps, for the same reason.
+      SELECT STRING_AGG(k.kind || ' ' || quote_ident(k.name), ', ' ORDER BY k.kind, k.name) INTO kept_undeclared
+        FROM temp_tables t
+        CROSS JOIN LATERAL (
+          SELECT 'check constraint' AS kind, con.conname::TEXT AS name
+            FROM pg_catalog.pg_constraint con
+           WHERE con.conrelid = to_regclass(quote_ident(t."Schema") || '.' || quote_ident(t."Name")) AND con.contype = 'c'
+             AND NOT (p_DropCheckConstraintsRemovedFromProduct AND COALESCE(t."DropCheckConstraintsRemovedFromProduct", TRUE))
+             AND NOT EXISTS (SELECT 1 FROM temp_checks c WHERE c."TableSchema" = t."Schema" AND c."TableName" = t."Name" AND c."Name" = con.conname::TEXT)
+             AND NOT EXISTS (SELECT 1 FROM temp_columns col
+                              WHERE col."TableSchema" = t."Schema" AND col."TableName" = t."Name" AND NULLIF(col."CheckExpression", '') IS NOT NULL
+                                AND con.conname::TEXT = ('CK_' || col."TableName" || '_' || col."Name")::NAME::TEXT)
+          UNION ALL
+          SELECT 'foreign key', con.conname::TEXT
+            FROM pg_catalog.pg_constraint con
+           WHERE con.conrelid = to_regclass(quote_ident(t."Schema") || '.' || quote_ident(t."Name")) AND con.contype = 'f'
+             AND NOT (p_DropForeignKeysRemovedFromProduct AND COALESCE(t."DropForeignKeysRemovedFromProduct", TRUE))
+             AND NOT EXISTS (SELECT 1 FROM temp_fks f WHERE f."TableSchema" = t."Schema" AND f."TableName" = t."Name" AND f."Name" = con.conname::TEXT)
+          UNION ALL
+          SELECT 'exclude constraint', con.conname::TEXT
+            FROM pg_catalog.pg_constraint con
+           WHERE con.conrelid = to_regclass(quote_ident(t."Schema") || '.' || quote_ident(t."Name")) AND con.contype = 'x'
+             AND NOT (p_DropExcludeConstraintsRemovedFromProduct AND COALESCE(t."DropExcludeConstraintsRemovedFromProduct", TRUE))
+             AND NOT EXISTS (SELECT 1 FROM temp_excludes x WHERE x."TableSchema" = t."Schema" AND x."TableName" = t."Name" AND x."Name" = con.conname::TEXT)
+          UNION ALL
+          SELECT 'statistics', se.stxname::TEXT
+            FROM pg_catalog.pg_statistic_ext se
+           WHERE se.stxrelid = to_regclass(quote_ident(t."Schema") || '.' || quote_ident(t."Name"))
+             AND NOT (p_DropStatisticsRemovedFromProduct AND COALESCE(t."DropStatisticsRemovedFromProduct", TRUE))
+             AND NOT EXISTS (SELECT 1 FROM temp_statistics s WHERE s."TableSchema" = t."Schema" AND s."TableName" = t."Name" AND s."Name" = se.stxname::TEXT)) k
+       WHERE t."Schema" = rebuild_target."Schema" AND t."Name" = rebuild_target."Name";
+      IF kept_undeclared IS NOT NULL THEN
+        RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare %, which the deploy keeps, and a rebuild would lose. Declare them, turn on the setting that drops them (DropCheckConstraintsRemovedFromProduct, DropForeignKeysRemovedFromProduct, DropExcludeConstraintsRemovedFromProduct, DropStatisticsRemovedFromProduct), or change this table with Before/After migration scripts.',
+          rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
+      END IF;
       CALL "SchemaSmith"."RebuildTable"(rebuild_target."Schema", rebuild_target."Name", p_WhatIf);
     END LOOP;
 

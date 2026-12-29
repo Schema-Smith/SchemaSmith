@@ -1817,7 +1817,8 @@ BEGIN TRY
       -- and the states that block a rebuild are exactly the ones where that difference matters.
       EXEC SchemaSmith.RebuildTable @p_Schema = @v_RebuildSchema, @p_Table = @v_RebuildTable, @p_WhatIf = @WhatIf,
                                     @p_DropUndeclaredKeys = @DropForeignKeysRemovedFromProduct,
-                                    @p_DropUnknownIndexes = @DropUnknownIndexes, @p_DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct
+                                    @p_DropUnknownIndexes = @DropUnknownIndexes, @p_DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct,
+                                    @p_DropUndeclaredChecks = @DropCheckConstraintsRemovedFromProduct, @p_DropUndeclaredStatistics = @DropStatisticsRemovedFromProduct
       FETCH NEXT FROM rebuild_cursor INTO @v_RebuildSchema, @v_RebuildTable
     END
     CLOSE rebuild_cursor

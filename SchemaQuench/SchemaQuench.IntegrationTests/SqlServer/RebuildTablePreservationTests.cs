@@ -70,11 +70,11 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         }
 
         // The deploy's table and foreign-key passes in one session, as SchemaQuench runs them.
-        public void Deploy(string json, string product, bool foreignKeys = true, bool dropRemovedTables = false, bool dropUnknownIndexes = false)
+        public void Deploy(string json, string product, bool foreignKeys = true, bool dropRemovedTables = false, bool dropUnknownIndexes = false, string settings = "")
         {
             Parse(json);
             Exec("EXEC SchemaSmith.MissingTableAndColumnQuench @WhatIf = 0");
-            Exec($"EXEC SchemaSmith.ModifiedTableQuench @ProductName = '{product}', @WhatIf = 0, @DropUnknownIndexes = {(dropUnknownIndexes ? 1 : 0)}, @DropTablesRemovedFromProduct = {(dropRemovedTables ? 1 : 0)}, @RebuildPolicyMode = 'ALWAYS'");
+            Exec($"EXEC SchemaSmith.ModifiedTableQuench @ProductName = '{product}', @WhatIf = 0, @DropUnknownIndexes = {(dropUnknownIndexes ? 1 : 0)}, @DropTablesRemovedFromProduct = {(dropRemovedTables ? 1 : 0)}, @RebuildPolicyMode = 'ALWAYS'{settings}");
             Exec($"EXEC SchemaSmith.MissingIndexesAndConstraintsQuench '{product}', 0");
             if (foreignKeys) Exec($"EXEC SchemaSmith.ForeignKeyQuench @ProductName = '{product}', @WhatIf = 0");
         }
@@ -254,6 +254,80 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
         r.Deploy(r.ParentJson("NVARCHAR(60)"), _productName, dropUnknownIndexes: true);
         Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.Not.EqualTo(before), "with DropUnknownIndexes the rebuild runs");
+    }
+
+    // The same rule for everything else the rebuilt table would come without: a drop setting off, for the run or for the
+    // table, keeps the object, and the rebuild took it without a word.
+    [Test]
+    public void AnObjectThePackageDoesNotDeclareAndTheDeployKeeps_RefusesTheRebuildByName(
+        [Values("check constraint", "foreign key", "statistics")] string kind, [Values] bool keptByTheTable)
+    {
+        using var r = Seeded();
+        var name = $"{r.Token}_kept";
+        var (create, setting) = kind switch
+        {
+            "check constraint" => ($"ALTER TABLE dbo.[{r.Parent}] ADD CONSTRAINT [{name}] CHECK (Id > 0)", "DropCheckConstraintsRemovedFromProduct"),
+            "foreign key" => ($"ALTER TABLE dbo.[{r.Parent}] ADD CONSTRAINT [{name}] FOREIGN KEY (Id) REFERENCES dbo.[{r.Parent}] (Id)", "DropForeignKeysRemovedFromProduct"),
+            _ => ($"CREATE STATISTICS [{name}] ON dbo.[{r.Parent}] (Val, Id)", "DropStatisticsRemovedFromProduct")
+        };
+        r.Exec(create);
+        string Count() => r.Scalar($"SELECT (SELECT COUNT(*) FROM sys.objects WHERE [name] = '{name}') + (SELECT COUNT(*) FROM sys.stats WHERE [name] = '{name}')");
+        Assert.That(Count(), Is.EqualTo("1"), "setup");
+        var before = r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')");
+        var json = r.ParentJson("NVARCHAR(60)");
+        var kept = json.Replace($"\"Name\": \"[{r.Parent}]\",", $"\"Name\": \"[{r.Parent}]\", \"{setting}\": false,");
+        Assert.That(kept, Is.Not.EqualTo(json), "setup");
+
+        var ex = Assert.Throws<SqlException>(() => r.Deploy(keptByTheTable ? kept : json, _productName, settings: keptByTheTable ? "" : $", @{setting} = 0"));
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain($"{kind} [{name}]").And.Contain("Table rebuild refused").And.Contain(setting));
+            Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(Count(), Is.EqualTo("1"), "and the object is still there");
+        });
+
+        r.Deploy(json, _productName);
+        Assert.Multiple(() =>
+        {
+            Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.Not.EqualTo(before), "with the setting on the rebuild runs");
+            Assert.That(Count(), Is.EqualTo("0"), "and the object is dropped, as it is in place");
+        });
+    }
+
+    // A column's own check has no name in the package, so the one SQL Server named is not an undeclared one, changed or not.
+    [Test]
+    public void AColumnsOwnCheck_DoesNotStopTheRebuild_WhenUndeclaredChecksAreKept()
+    {
+        using var r = Seeded();
+        string Json(string type, string check) => r.ParentJson(type)
+            .Replace("\"Name\": \"[Val]\",", $"\"Name\": \"[Val]\", \"CheckExpression\": \"{check}\",");
+        r.Deploy(Json("NVARCHAR(50)", "LEN([Val])>(0)"), _productName);
+        Assert.That(r.Scalar($"SELECT COUNT(*) FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{r.Parent}')"), Is.EqualTo("1"), "setup");
+
+        Assert.DoesNotThrow(() => r.Deploy(Json("NVARCHAR(60)", "LEN([Val])>(0) AND LEN([Val])<(40)"), _productName, settings: ", @DropCheckConstraintsRemovedFromProduct = 0"));
+
+        Assert.That(r.Scalar($"SELECT [definition] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.{r.Parent}')"), Does.Contain("40"));
+    }
+
+    // SQL Server hands a table that never held a row its reseed value itself, so the copy of an emptied table gave out the
+    // last value again.
+    [TestCase("INT IDENTITY(1,1)", 3, "4", TestName = "AnEmptiedTable_DoesNotReissueItsLastIdentity(step 1)")]
+    [TestCase("INT IDENTITY(10,5)", 2, "20", TestName = "AnEmptiedTable_DoesNotReissueItsLastIdentity(step 5)")]
+    [TestCase("INT IDENTITY(1,-2)", 2, "-3", TestName = "AnEmptiedTable_DoesNotReissueItsLastIdentity(step -2)")]
+    [TestCase("INT IDENTITY(10,5)", 0, "10", TestName = "AnEmptiedTable_DoesNotReissueItsLastIdentity(never used)")]
+    public void AnEmptiedTable_DoesNotReissueItsLastIdentity(string idType, int rows, string next)
+    {
+        using var r = new Run(_connectionString, _mainDb);
+        r.Deploy(r.ParentJson("NVARCHAR(50)", idType: idType), _productName);
+        for (var i = 0; i < rows; i++) r.Exec($"INSERT INTO dbo.[{r.Parent}] (Val) VALUES ('x')");
+        r.Exec($"DELETE FROM dbo.[{r.Parent}]");
+        var before = r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')");
+
+        r.Deploy(r.ParentJson("NVARCHAR(60)", idType: idType), _productName);
+
+        Assert.That(r.Scalar($"SELECT OBJECT_ID('dbo.{r.Parent}')"), Is.Not.EqualTo(before), "setup: the table was rebuilt");
+        r.Exec($"INSERT INTO dbo.[{r.Parent}] (Val) VALUES ('x')");
+        Assert.That(r.Scalar($"SELECT Id FROM dbo.[{r.Parent}]"), Is.EqualTo(next));
     }
 
     [Test]

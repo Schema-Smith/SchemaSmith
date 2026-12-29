@@ -29,7 +29,9 @@ CREATE PROCEDURE SchemaSmith.RebuildTable
   @p_WhatIf BIT = 0,
   @p_DropUndeclaredKeys BIT = 0,
   @p_DropUnknownIndexes BIT = 0,
-  @p_DropIndexesRemovedFromProduct BIT = 1
+  @p_DropIndexesRemovedFromProduct BIT = 1,
+  @p_DropUndeclaredChecks BIT = 1,
+  @p_DropUndeclaredStatistics BIT = 1
 AS
 BEGIN
   SET NOCOUNT ON
@@ -309,6 +311,53 @@ BEGIN
     RETURN
   END
 
+  -- A CHECK, FOREIGN KEY OR STATISTICS OBJECT THE PACKAGE DOES NOT DECLARE, kept by its drop setting: refused by name for
+  -- the same reason. A check SQL Server named on a column that declares one is that column's, whatever it says now.
+  DECLARE @v_KeptObjects NVARCHAR(MAX), @v_KeepChecks BIT, @v_KeepKeys BIT, @v_KeepStatistics BIT
+  SELECT @v_KeepChecks = CASE WHEN @p_DropUndeclaredChecks = 1 AND ISNULL(t.[DropCheckConstraintsRemovedFromProduct], 1) = 1 THEN 0 ELSE 1 END,
+         @v_KeepKeys = CASE WHEN @p_DropUndeclaredKeys = 1 AND ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1 THEN 0 ELSE 1 END,
+         @v_KeepStatistics = CASE WHEN @p_DropUndeclaredStatistics = 1 AND ISNULL(t.[DropStatisticsRemovedFromProduct], 1) = 1 THEN 0 ELSE 1 END
+    FROM #Tables t WITH (NOLOCK)
+   WHERE t.[Schema] = @v_SchemaBr AND t.[Name] = @v_TableBr
+  IF OBJECT_ID('tempdb..#RebuildDeclaredObjects') IS NOT NULL DROP TABLE #RebuildDeclaredObjects
+  CREATE TABLE #RebuildDeclaredObjects ([Kind] CHAR(1) COLLATE DATABASE_DEFAULT, [Name] NVARCHAR(500) COLLATE DATABASE_DEFAULT)
+  IF OBJECT_ID('tempdb..#CheckConstraints') IS NOT NULL
+    INSERT INTO #RebuildDeclaredObjects SELECT 'C', SchemaSmith.fn_StripBracketWrapping([ConstraintName]) FROM #CheckConstraints WITH (NOLOCK) WHERE [Schema] = @v_SchemaBr AND [TableName] = @v_TableBr
+  IF OBJECT_ID('tempdb..#ForeignKeys') IS NOT NULL
+    INSERT INTO #RebuildDeclaredObjects SELECT 'F', SchemaSmith.fn_StripBracketWrapping([KeyName]) FROM #ForeignKeys WITH (NOLOCK) WHERE [Schema] = @v_SchemaBr AND [TableName] = @v_TableBr
+  IF OBJECT_ID('tempdb..#Statistics') IS NOT NULL
+    INSERT INTO #RebuildDeclaredObjects SELECT 'S', SchemaSmith.fn_StripBracketWrapping([StatisticName]) FROM #Statistics WITH (NOLOCK) WHERE [Schema] = @v_SchemaBr AND [TableName] = @v_TableBr
+  SELECT @v_KeptObjects = STUFF((
+    SELECT ', ' + k.[Kind] + ' ' + QUOTENAME(k.[Name])
+      FROM (SELECT [Kind] = 'check constraint', [Name] = ck.[name] COLLATE DATABASE_DEFAULT
+              FROM sys.check_constraints ck
+             WHERE ck.parent_object_id = @v_ObjectId AND @v_KeepChecks = 1
+               AND NOT EXISTS (SELECT 1 FROM #RebuildDeclaredObjects d WHERE d.[Kind] = 'C' AND d.[Name] = ck.[name] COLLATE DATABASE_DEFAULT)
+               AND NOT EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                                WHERE c.[Schema] = @v_SchemaBr AND c.[TableName] = @v_TableBr AND ck.parent_column_id <> 0
+                                  AND SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]) = COL_NAME(ck.parent_object_id, ck.parent_column_id) COLLATE DATABASE_DEFAULT
+                                  AND RTRIM(ISNULL(c.[CheckExpression], '')) <> ''
+                                  AND (ck.is_system_named = 1
+                                       OR SchemaSmith.fn_NormalizeCheckExpression(ck.[definition]) = SchemaSmith.fn_NormalizeCheckExpression(c.[CheckExpression])
+                                       OR SchemaSmith.fn_ExpressionMapUnchanged(c.[Schema], c.[TableName], 'CHECK', ck.[name], 'expression', c.[CheckExpression], ck.[definition]) = 1))
+            UNION ALL
+            SELECT 'foreign key', fk.[name] COLLATE DATABASE_DEFAULT
+              FROM sys.foreign_keys fk
+             WHERE fk.parent_object_id = @v_ObjectId AND @v_KeepKeys = 1
+               AND NOT EXISTS (SELECT 1 FROM #RebuildDeclaredObjects d WHERE d.[Kind] = 'F' AND d.[Name] = fk.[name] COLLATE DATABASE_DEFAULT)
+            UNION ALL
+            SELECT 'statistics', st.[name] COLLATE DATABASE_DEFAULT
+              FROM sys.stats st
+             WHERE st.[object_id] = @v_ObjectId AND st.user_created = 1 AND @v_KeepStatistics = 1
+               AND NOT EXISTS (SELECT 1 FROM #RebuildDeclaredObjects d WHERE d.[Kind] = 'S' AND d.[Name] = st.[name] COLLATE DATABASE_DEFAULT)) k
+     ORDER BY k.[Kind], k.[Name]
+       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_KeptObjects IS NOT NULL
+  BEGIN
+    RAISERROR('Table rebuild refused for %s: the package does not declare %s, which the deploy keeps, and a rebuild would lose. Declare them, turn on the setting that drops them (DropCheckConstraintsRemovedFromProduct, DropForeignKeysRemovedFromProduct, DropStatisticsRemovedFromProduct), or change this table with Before/After migration scripts.', 16, 1, @v_Qualified, @v_KeptObjects)
+    RETURN
+  END
+
   -- AN INDEX PLACED APART FROM ITS TABLE. The rebuild re-creates indexes from the package, so one on another filegroup
   -- whose FileGroup the package does not declare would come back beside the table.
   IF OBJECT_ID('tempdb..#Indexes') IS NOT NULL
@@ -562,11 +611,14 @@ BEGIN
               CASE WHEN @v_IdentityInCopy = 1 THEN @v_CrLf + 'SET IDENTITY_INSERT ' + @v_ShadowQualified + ' OFF;' ELSE '' END
     END
 
-  -- DBCC takes a literal, not a variable, so the reseed is built as text. It applies the CAPTURED
-  -- counter, never a value derived from the rows that were just copied.
+  -- The reseed applies the CAPTURED counter, never a value derived from the rows that were just copied. On a table that
+  -- has never held a row SQL Server hands out the reseed value itself, not the one after it, so an empty copy gets the next.
+  DECLARE @v_ReseedHead NVARCHAR(MAX) = 'DECLARE @v_Reseed DECIMAL(38, 0) = ',
+          @v_ReseedTail NVARCHAR(MAX) = ' + CASE WHEN EXISTS (SELECT 1 FROM ' + @v_ShadowQualified + ') THEN 0 ELSE IDENT_INCR(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''') END;' + @v_CrLf +
+                                        'DBCC CHECKIDENT(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''', RESEED, @v_Reseed) WITH NO_INFOMSGS;'
   DECLARE @v_ReseedSql NVARCHAR(MAX) =
     CASE WHEN @v_IdentityInCopy = 1 AND @v_CapturedIdentity IS NOT NULL
-         THEN 'DBCC CHECKIDENT(''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''', RESEED, ' + CONVERT(NVARCHAR(40), @v_CapturedIdentity) + ') WITH NO_INFOMSGS;'
+         THEN @v_ReseedHead + CONVERT(NVARCHAR(40), @v_CapturedIdentity) + @v_ReseedTail
     END
 
   -- sp_rename's second argument is a bare name -- bracket-wrapping it would make the brackets part of
@@ -666,7 +718,7 @@ BEGIN
     IF @v_IdentityInCopy = 1 AND EXISTS (SELECT 1 FROM sys.identity_columns WHERE [object_id] = @v_ObjectId AND last_value IS NOT NULL)
     BEGIN
       SET @v_CapturedIdentity = CONVERT(DECIMAL(38, 0), IDENT_CURRENT(@v_Qualified))
-      SET @v_ReseedSql = 'DBCC CHECKIDENT(''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''', RESEED, ' + CONVERT(NVARCHAR(40), @v_CapturedIdentity) + ') WITH NO_INFOMSGS;'
+      SET @v_ReseedSql = @v_ReseedHead + CONVERT(NVARCHAR(40), @v_CapturedIdentity) + @v_ReseedTail
     END
 
     -- Recorded in this transaction, so a rollback takes the record with the keys it would have restored.

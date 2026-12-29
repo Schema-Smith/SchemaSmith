@@ -1611,6 +1611,38 @@ BEGIN
             SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': undeclared index ', @v_kept_undeclared, ' would be lost. See the deploy log.'), 128);
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
+        -- A check or foreign key the package does not declare and its drop setting keeps, for the same reason. MariaDB
+        -- before 10.2.22 cannot say what a check is, so there one is kept whatever the setting says. The exclusions are
+        -- those of the drop by absence (SchemaSmith_MissingIndexesAndConstraintsQuench).
+        SELECT GROUP_CONCAT(k.Named ORDER BY k.Named SEPARATOR ', ') INTO @v_kept_undeclared
+          FROM (SELECT DISTINCT CONCAT(IF(tc.CONSTRAINT_TYPE = 'CHECK', 'check constraint ', 'foreign key '), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4)) COLLATE utf8mb4_bin AS Named
+          FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+          LEFT JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table)
+         WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table) /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_rebuild_table, LOWER(@v_rebuild_table)) USING utf8mb3)) */
+           AND ((tc.CONSTRAINT_TYPE = 'FOREIGN KEY'
+                 AND NOT (COALESCE(@ss_drop_foreign_keys_removed, 1) = 1 AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
+                 AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                                  WHERE f.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND f.KeyNameKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)))
+             OR (tc.CONSTRAINT_TYPE = 'CHECK'
+                 AND NOT (p_DropCheckConstraintsRemovedFromProduct = 1 AND COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 1
+                          AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0))
+                 AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_CheckConstraints c
+                                  WHERE c.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND c.ConstraintKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))
+                 AND NOT (VERSION() LIKE '%MariaDB%'
+                          AND (EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
+                                        WHERE col.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND col.ColumnKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))
+                               OR EXISTS (SELECT 1 FROM _SchemaSmith_Periods pd
+                                           WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(pd.TableName)) = SchemaSmith_IdentifierKey(@v_rebuild_table)
+                                             AND SchemaSmith_NameKeyCI(SchemaSmith_StripBacktickWrapping(pd.PeriodName)) = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))
+                               OR JSON_SEARCH(SchemaSmith_TablePeriodsJson(p_DatabaseName, @v_rebuild_table), 'one', tc.CONSTRAINT_NAME, NULL, '$[*].Name') IS NOT NULL))))) k;
+        IF @v_kept_undeclared IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for `', @v_rebuild_table, '`: the package does not declare ', @v_kept_undeclared,
+                    ', which the deploy keeps, and a rebuild would lose. Declare them, turn on the setting that drops them (DropCheckConstraintsRemovedFromProduct, DropForeignKeysRemovedFromProduct), or change this table with Before/After migration scripts.'));
+            SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': undeclared ', @v_kept_undeclared, ' would be lost. See the deploy log.'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
         CALL SchemaSmith_RebuildTable(p_DatabaseName, @v_rebuild_table, p_WhatIf);
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_RebuildElection WHERE RowId > @v_rebuild_id) INTO @v_rebuild_id;
     END WHILE;

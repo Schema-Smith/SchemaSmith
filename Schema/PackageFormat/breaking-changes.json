@@ -78,6 +78,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A table rebuild that would lose a check, foreign key, exclude constraint or statistics object the deploy keeps is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: a table rebuild that would lose an index the product no longer declares is refused when `DropIndexesRemovedFromProduct` is off",
       "packageFormat": false
     },

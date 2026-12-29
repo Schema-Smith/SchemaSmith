@@ -152,6 +152,7 @@ public abstract class TableQuenchSessionSharedTests
             Destructive = DestructivePolicy.From("warn", ["db.t.c"]),
             CaptureWouldDrop = true,
             DropPeriodsRemovedFromProduct = true,
+            DropForeignKeysRemovedFromProduct = false,
         };
         Quench(session, withB: true);
 
@@ -161,6 +162,7 @@ public abstract class TableQuenchSessionSharedTests
             Assert.That(Convert.ToInt64(Scalar("SELECT @ss_rebuild_policy_threshold")), Is.EqualTo(7));
             Assert.That(Convert.ToInt64(Scalar("SELECT @ss_rebuild_policy_on_order_mismatch")), Is.EqualTo(1));
             Assert.That(Scalar("SELECT @ss_online_apply"), Is.EqualTo("PREFER"));
+            Assert.That(Convert.ToInt64(Scalar("SELECT @ss_drop_foreign_keys_removed")), Is.EqualTo(0));
             Assert.That(Scalar("SELECT @schemasmith_destructive_policy"), Is.EqualTo("warn"));
             Assert.That(Scalar("SELECT @schemasmith_accept_destructive"), Is.EqualTo(";db.t.c;"));
         });
