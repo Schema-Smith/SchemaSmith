@@ -620,6 +620,47 @@ public abstract class TableQuench_IndexOnlySharedTests
         Assert.That(columnName, Is.EqualTo(DBNull.Value), "The functional key part must survive re-deploy.");
     }
 
+    // The second is what a package extracted by 2026.12.0 holds for the live index: that index stays.
+    [TestCase("$.first", "$.first_name", "$.first_name", TestName = "IndexOnlyQuench_FunctionalIndex_WhoseLiteralDiffersInItsLastWord_IsReplaced")]
+    [TestCase("$.first_name", "$.first", "$.first_name", TestName = "IndexOnlyQuench_FunctionalIndex_TheExtractionCutShort_Stays")]
+    public void IndexOnlyQuench_FunctionalIndex_WhoseLiteralDiffersInItsLastWord(string live, string declared, string expected)
+    {
+        // '$.first_name' and '$.first' compared equal: the word before the closing quote was read as an introducer.
+        if (Platform == Platform.MariaDb || !ServerSupportsFunctionalIndex())
+            Assert.Ignore("Functional/expression indexes need MySQL 8.0.13+; MariaDB has no equivalent form "
+                          + "and an older MySQL cannot create one.");
+
+        using var command = _connection.CreateCommand();
+        command.CommandText = $"CREATE INDEX `idx_func_word` ON `{_testDb}`.`{_testTableName}` ((concat(`name`,'{live}')))";
+        command.ExecuteNonQuery();
+        command.CommandText = $@"
+            INSERT INTO `{MainDb}`.SchemaSmith_ProductOwnership (ProductName, TemplateName, ObjectSchema, ObjectType, ObjectName)
+            VALUES ('TestProduct', '', '{_testDb}', 'INDEX', '{_testTableName}.idx_func_word')";
+        command.ExecuteNonQuery();
+
+        var tableJson = $@"[{{
+            ""Name"": ""`{_testTableName}`"",
+            ""Indexes"": [
+                {{
+                    ""Name"": ""`idx_func_word`"",
+                    ""IndexColumns"": ""(concat(`name`,'{declared}'))"",
+                    ""Unique"": false,
+                    ""PrimaryKey"": false,
+                    ""IndexType"": ""BTREE""
+                }}
+            ]
+        }}]";
+        command.CommandText = $"CALL SchemaSmith_ParseTableJson('{_testDb}', '{tableJson.Replace("'", "''")}')";
+        TransientRetry.Run(() => command.ExecuteNonQuery());
+        command.CommandText = $"CALL SchemaSmith_IndexOnlyQuench('TestProduct', '{_testDb}', 0, 0, 1)";
+        TransientRetry.Run(() => command.ExecuteNonQuery());
+
+        command.CommandText = $@"
+            SELECT EXPRESSION FROM INFORMATION_SCHEMA.STATISTICS
+            WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{_testTableName}' AND INDEX_NAME = 'idx_func_word'";
+        Assert.That(Convert.ToString(command.ExecuteScalar()), Does.Contain(expected + "\\'"));
+    }
+
     [Test]
     public void IndexOnlyQuench_ShouldAddMultiValuedIndex_OverJsonArrayColumn()
     {

@@ -152,6 +152,8 @@ BEGIN
         NonUnique TINYINT DEFAULT 0,
         IndexType VARCHAR(32),
         NormColumns TEXT,
+        -- The columns as SchemaTongs up to 2026.12.0 wrote them; see SchemaSmith_KeepCutIndexes.
+        CutColumns TEXT,
         -- MySQL's index comment ceiling is 1024 characters; MAX() alongside the other per-index
         -- aggregates below since INDEX_COMMENT is constant across a composite index's key parts.
         IndexComment VARCHAR(1024),
@@ -168,13 +170,10 @@ BEGIN
     -- SchemaSmith_IndexIsVisible / SchemaSmith_SnapshotIndexVisibility for the same IS_VISIBLE-below-8.0
     -- shape), so the unreached branch's EXPRESSION reference is never bound on an engine that lacks it.
     -- Must produce the exact same per-key-part form as SchemaSmith_NormalizeIndexColumns and
-    -- GenerateTableJson (one extra paren pair around the expression, charset-introducer noise AND
-    -- the backslash-escaped quotes EXPRESSION carries around a literal's quotes both stripped the
-    -- same two-pass way via REGEXP_REPLACE -- safe here despite the 5.7 floor because this branch
-    -- only executes at 8.0.13+ and never on 5.7/MariaDB; see GenerateTableJson.sql for the full
-    -- explanation) or the compare below never converges.
+    -- GenerateTableJson (one extra paren pair around SchemaSmith_ExpressionDefaultText's reading of the
+    -- expression) or the compare below never converges.
     IF SchemaSmith_SupportsFunctionalIndex() = 1 THEN
-        INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, IndexComment)
+        INSERT INTO _SchemaSmith_IdxDetectSnap (TableName, IndexName, NonUnique, IndexType, NormColumns, CutColumns, IndexComment)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4),
                CONVERT(s.INDEX_NAME USING utf8mb4),
                MAX(s.NON_UNIQUE),
@@ -187,9 +186,19 @@ BEGIN
                               IF(s.SUB_PART IS NOT NULL AND s.INDEX_TYPE != 'SPATIAL' AND NOT (s.SUB_PART = 25 AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS pc WHERE pc.TABLE_SCHEMA = s.TABLE_SCHEMA AND pc.TABLE_NAME = s.TABLE_NAME AND pc.COLUMN_NAME = s.COLUMN_NAME AND pc.DATA_TYPE = 'point')), CONCAT('(', s.SUB_PART, ')'), ''),
                               CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
                    ELSE
-                       CONCAT('(', REGEXP_REPLACE(
-                           REPLACE(s.EXPRESSION, CONCAT(CHAR(92), CHAR(39)), CHAR(39)),
-                           '_[A-Za-z0-9]+''', ''''), ')',
+                       CONCAT('(', SchemaSmith_ExpressionDefaultText(s.EXPRESSION), ')',
+                              CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
+                   END
+                   ORDER BY s.SEQ_IN_INDEX
+                   SEPARATOR ','
+               ),
+               GROUP_CONCAT(
+                   CASE WHEN s.COLUMN_NAME IS NOT NULL THEN
+                       CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`',
+                              IF(s.SUB_PART IS NOT NULL AND s.INDEX_TYPE != 'SPATIAL' AND NOT (s.SUB_PART = 25 AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.COLUMNS pc WHERE pc.TABLE_SCHEMA = s.TABLE_SCHEMA AND pc.TABLE_NAME = s.TABLE_NAME AND pc.COLUMN_NAME = s.COLUMN_NAME AND pc.DATA_TYPE = 'point')), CONCAT('(', s.SUB_PART, ')'), ''),
+                              CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
+                   ELSE
+                       CONCAT('(', SchemaSmith_IndexExpressionCutText(s.EXPRESSION), ')',
                               CASE WHEN CAST(s.COLLATION AS BINARY) = CAST('D' AS BINARY) THEN ' DESC' ELSE '' END)
                    END
                    ORDER BY s.SEQ_IN_INDEX
@@ -224,6 +233,7 @@ BEGIN
     UPDATE _SchemaSmith_IdxDetectSnap
        SET TableKey = SchemaSmith_IdentifierKey(TableName),
            IndexKey = SchemaSmith_NameKeyCI(IndexName);
+    CALL SchemaSmith_KeepCutIndexes();
     -- Whether a unique key is WITHOUT OVERLAPS is in the catalog from MariaDB 11.4 (KEY_PERIOD_USAGE); below it the
     -- flag stays 0 and the compare does not read it, so a declared temporal key is compared by its columns alone.
     IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 THEN
@@ -291,8 +301,8 @@ BEGIN
           WHERE s2.TableKey = i.TableKey
             AND s2.IndexKey = i.IndexKey
       )
-      -- Old index exists with same columns (compare normalized column list)
-      AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
+      -- Old index exists with same columns (compare normalized column list), or as an earlier extraction cut them
+      AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) IN (CAST(snap.NormColumns AS BINARY), CAST(snap.CutColumns AS BINARY))
       -- Same uniqueness
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0)

@@ -11,7 +11,7 @@ DROP PROCEDURE IF EXISTS SchemaSmith_ReapplyPermissions//
 -- The script is one GRANT per line; PREPARE runs one statement, and a grant to a second grantee is a second
 -- statement in the engine's own grammar, so the loop is the fold.
 CREATE PROCEDURE SchemaSmith_ReapplyPermissions(
-    IN p_Script TEXT,
+    IN p_Script LONGTEXT,
     IN p_ObjectType VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_ObjectName VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_WhatIf TINYINT
@@ -20,7 +20,7 @@ MODIFIES SQL DATA
 -- It runs the grant statements it is given, so with the caller's rights: putting back a grant needs the right to give it.
 SQL SECURITY INVOKER
 reapply: BEGIN
-    DECLARE v_Rest TEXT;
+    DECLARE v_Rest LONGTEXT;
     DECLARE v_Break INT;
     DECLARE v_Mode TEXT DEFAULT @@SESSION.sql_mode;
 

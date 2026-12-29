@@ -209,6 +209,167 @@ public abstract class PackageRoundTripSharedTests
         Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
     }
 
+    // A word before a literal's closing quote was taken for a character set's introducer and removed, on both sides of the
+    // comparison: '$.first_name' was extracted as '$.first', and a deploy to the same database saw no difference.
+    [TestCase("utf8mb4")]
+    [TestCase("latin1")]
+    public void AFunctionalIndexHoldingStringLiterals_DeploysAsItWasExtracted(string clientCharacterSet)
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            RequireFunctionalIndexes(cmd);
+            Run(cmd, $"SET NAMES {clientCharacterSet}");
+            Run(cmd, """
+                CREATE TABLE person (id INT NOT NULL PRIMARY KEY, doc JSON, a VARCHAR(40),
+                  KEY k_path ((CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.first_name')) AS CHAR(50)))), KEY k_quote ((CONCAT(a, 'it''s_x'))),
+                  KEY k_slash ((CONCAT(a, 'c:\\new_x\\')), id), KEY k_word ((CONCAT(a, 'x _utf8mb4', '_latin1'))), KEY k_empty ((CONCAT(a, '')) DESC),
+                  KEY k_binary ((CONCAT(a, _binary'zz'))))
+                """);
+        }
+        var source = IndexExpressions(_sourceDb);
+        Assert.That(source, Has.Count.EqualTo(6).And.Some.Contains("$.first_name").And.Some.Contains("_binary"), "the source holds what the test is about");
+
+        Extract("Tables");
+        Quench();
+        Assert.That(IndexExpressions(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the indexes are the ones the package was written from");
+    }
+
+    // MySQL shows an expression's bytes one character each, so the package held 'Ã©' for 'é'.
+    [Test]
+    public void AFunctionalIndexHoldingNonAsciiText_DeploysAsItWasExtracted()
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            RequireFunctionalIndexes(cmd);
+            Run(cmd, "CREATE TABLE person (id INT NOT NULL PRIMARY KEY, a VARCHAR(40), KEY k_accent ((CONCAT(a, 'é_é'))))");
+        }
+        var source = IndexExpressions(_sourceDb);
+
+        Extract("Tables");
+        Quench();
+        Assert.That(IndexExpressions(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+    }
+
+    [Test]
+    public void AnIndexOverAnotherPathThatDiffersInItsLastWord_IsReplaced()
+    {
+        const string table = "CREATE TABLE person (id INT NOT NULL PRIMARY KEY, doc JSON, UNIQUE KEY uq ((CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.{0}')) AS CHAR(50)))))";
+        foreach (var (db, path) in new[] { (_sourceDb, "first_name"), (_targetDb, "first") })
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            RequireFunctionalIndexes(cmd);
+            Run(cmd, string.Format(System.Globalization.CultureInfo.InvariantCulture, table, path));
+        }
+        Assert.That(IndexExpressions(_targetDb), Is.Not.EqualTo(IndexExpressions(_sourceDb)));
+
+        Extract("Tables");
+        Quench();
+
+        Assert.That(IndexExpressions(_targetDb), Is.EqualTo(IndexExpressions(_sourceDb)));
+    }
+
+    // The package as 2026.12.0 extracted it. Building its index would give one that no query uses.
+    [Test]
+    public void AFunctionalIndexAnEarlierExtractionCutShort_Stays_WithAWarning()
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            RequireFunctionalIndexes(cmd);
+            Run(cmd, """
+                CREATE TABLE person (id INT NOT NULL PRIMARY KEY, doc JSON, a VARCHAR(40), b INT,
+                  UNIQUE KEY uq_path ((CAST(JSON_UNQUOTE(JSON_EXTRACT(doc, '$.first_name')) AS CHAR(50)))), KEY k_two (b, (CONCAT(a, 'x_y')) DESC), KEY k_plain ((CONCAT(a, 'x'))))
+                """);
+        }
+        var source = IndexExpressions(_sourceDb);
+        Extract("Tables");
+        var table = Directory.GetFiles(_productPath, "*person.json", SearchOption.AllDirectories).Single(f => Path.GetFileName(Path.GetDirectoryName(f)) == "Tables");
+        var whole = File.ReadAllText(table);
+        var cut = whole.Replace("$.first_name'", "$.first'").Replace("'x_y'", "'x'");
+        Assert.That(cut, Is.Not.EqualTo(whole).And.Not.Contain("first_name").And.Not.Contain("x_y"));
+        File.WriteAllText(table, cut);
+
+        foreach (var arguments in new[] { "--WhatIf", "" })
+        {
+            Quench(_sourceDb, arguments);
+            Assert.Multiple(() =>
+            {
+                Assert.That(IndexExpressions(_sourceDb), Is.EqualTo(source));
+                Assert.That(_log.Where(l => l.Contains("  index person.") && l.Contains("extract the table again")).ToList(),
+                    Has.Count.EqualTo(2).And.Some.Contains("person.uq_path").And.Some.Contains("person.k_two"));
+            });
+        }
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero);
+
+        File.WriteAllText(table, cut.Replace("uq_path", "uq_renamed"));
+        Quench(_sourceDb);
+        Assert.That(IndexExpressions(_sourceDb), Is.EquivalentTo(source.Select(e => e.Replace("uq_path", "uq_renamed"))), "a rename keeps it too");
+
+        File.WriteAllText(table, whole.Replace("uq_path", "uq_renamed"));
+        Quench(_sourceDb);
+        Assert.That(_log.Where(l => l.Contains("  index person.")), Is.Empty, "extracted again, there is nothing to say");
+    }
+
+    private void RequireFunctionalIndexes(IDbCommand cmd)
+    {
+        if (Platform == Platform.MariaDb || Version.Parse(VersionOf(cmd).Split('-')[0]) < new Version(8, 0, 13))
+            Assert.Ignore("A functional index needs MySQL 8.0.13.");
+    }
+
+    private List<string> IndexExpressions(string db)
+    {
+        using var conn = Open(db);
+        using var cmd = conn.CreateCommand();
+        cmd.CommandText = $"SELECT CONCAT(INDEX_NAME, ' ', REPLACE(EXPRESSION, '_latin1', '_utf8mb4')) FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = '{db}' AND TABLE_NAME = 'person' AND EXPRESSION IS NOT NULL ORDER BY INDEX_NAME";
+        var expressions = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) expressions.Add(reader.GetString(0));
+        return expressions;
+    }
+
+    // MySQL's catalog shows a literal default as bare text, and one that looks like SQL went into the package as SQL: the
+    // next change of the column, or another database, got the hex literal or the expression instead of the string.
+    [Test]
+    public void AStringDefaultThatLooksLikeSql_DeploysAsItWasExtracted()
+    {
+        string Values(string db)
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            Run(cmd, "INSERT INTO t (id) VALUES (1)");
+            cmd.CommandText = "SELECT CONCAT_WS(' | ', hex, sum, word, fn, bits, kind, kinds, slashed, HEX(raw)) FROM t";
+            return cmd.ExecuteScalar()?.ToString();
+        }
+
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+            Run(cmd, """
+                CREATE TABLE t (id INT NOT NULL PRIMARY KEY, hex VARCHAR(20) DEFAULT '0x41', sum CHAR(20) DEFAULT '(1+1)',
+                  word VARCHAR(20) DEFAULT 'CURRENT_TIMESTAMP', fn VARCHAR(20) DEFAULT 'now()', bits VARCHAR(20) DEFAULT 'b''1''',
+                  kind ENUM('(a)', 'b') DEFAULT '(a)', kinds SET('0x1', 'b') DEFAULT '0x1', slashed VARCHAR(20) DEFAULT '(a\\b)',
+                  raw VARBINARY(10) DEFAULT '0x41')
+                """);
+        Extract("Tables");
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
+        var source = Values(_sourceDb);
+        Assert.That(source, Is.EqualTo(@"0x41 | (1+1) | CURRENT_TIMESTAMP | now() | b'1' | (a) | 0x1 | (a\b) | 30783431"), "the source holds what the test is about");
+
+        Quench();
+        Assert.That(Values(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+    }
+
     // The same catalog text, for an expression default: 'é' arrived as two characters, with success reported.
     [Test]
     public void AnExpressionDefaultHoldingStringLiterals_DeploysAsItWasExtracted()

@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MySQL and MariaDB: three more warnings count under `--ExitNonZeroOnWarning`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB: a new or changed check on a column is checked against the rows already there",
       "packageFormat": false
     },

@@ -622,7 +622,8 @@ public class ForgeKindlerTests
         // +2 = SchemaSmith_MoveForeignKeyIndex and SchemaSmith_FreeForeignKeyNames (an index with a moved foreign key's name that
         //   another key uses gives up the name).
         // +1 = SchemaSmith_StageAddedColumnChecks (the added columns whose own check MariaDB reads only in a table copy).
-        Assert.That(mysql.Length, Is.EqualTo(131));
+        // +2 = SchemaSmith_IndexExpressionCutText and SchemaSmith_KeepCutIndexes (an index an earlier extraction cut short stays).
+        Assert.That(mysql.Length, Is.EqualTo(133));
     }
 
     [Test]

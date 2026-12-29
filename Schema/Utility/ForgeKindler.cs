@@ -1276,6 +1276,8 @@ public static class ForgeKindler
                 // compares through the engine's own rendering. In call order: the last calls the first two.
                 new("SchemaSmith_IsExpressionDefault.sql"),
                 new("SchemaSmith_ExpressionDefaultText.sql"),
+                new("SchemaSmith_IndexExpressionCutText.sql"),
+                new("SchemaSmith_KeepCutIndexes.sql"),
                 new("SchemaSmith_CleanCheckClause.sql"),
                 new("SchemaSmith_DecodeStringLiteral.sql"),
                 new("SchemaSmith_CheckClauseText.sql"),

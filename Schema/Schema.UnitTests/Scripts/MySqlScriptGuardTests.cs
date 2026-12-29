@@ -462,6 +462,56 @@ public class MySqlScriptGuardTests
         });
     }
 
+    /// <summary>
+    /// A functional index's expression is read from the catalog in one way everywhere. A pattern that removes a word
+    /// before a quote also cut a literal ending in one ('$.first_name' to '$.first'), in the extraction and in both
+    /// comparisons, so the package named another path and the deploy saw no difference.
+    /// </summary>
+    [Test]
+    public void EveryRenderedIndexExpression_IsReadByTheFunctionThatKnowsWhereALiteralEnds()
+    {
+        var renderings = new List<string>();
+        var offenders = new List<string>();
+        foreach (var (name, sql) in Scripts())
+        {
+            var code = WithoutComments(sql);
+            foreach (Match read in Regex.Matches(code, @"s\.EXPRESSION\b(?!\s+(?:IS|AS)\b)", RegexOptions.IgnoreCase))
+            {
+                if (code[..read.Index].EndsWith("SchemaSmith_IndexExpressionCutText(", StringComparison.Ordinal)) continue;
+                renderings.Add(name);
+                if (!code[..read.Index].EndsWith("SchemaSmith_ExpressionDefaultText(", StringComparison.Ordinal))
+                    offenders.Add($"{name}: {Regex.Replace(code.Substring(Math.Max(0, read.Index - 60), 80), @"\s+", " ")}");
+            }
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(renderings, Has.Count.EqualTo(3), "the extraction and the two comparisons: " + string.Join(", ", renderings));
+            Assert.That(offenders, Is.Empty, "An index expression is rendered without SchemaSmith_ExpressionDefaultText:\n  " + string.Join("\n  ", offenders));
+        });
+    }
+
+    /// <summary>
+    /// The grants a DROP takes off a routine have no other copy, so nothing may cut them short: not group_concat_max_len
+    /// (1,024 characters by default on MySQL), and not a TEXT variable (64 KB).
+    /// </summary>
+    [Test]
+    public void ARoutinesGrants_PassThroughNothingThatCutsThem()
+    {
+        var scripts = Scripts().ToList();
+        var capture = WithoutComments(scripts.Single(s => s.Name.EndsWith("SchemaSmith_CapturePermissions.sql", StringComparison.Ordinal)).Sql);
+        var reapply = WithoutComments(scripts.Single(s => s.Name.EndsWith("SchemaSmith_ReapplyPermissions.sql", StringComparison.Ordinal)).Sql);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(capture, Does.Not.Contain("GROUP_CONCAT").IgnoreCase, "one aggregate is cut at the session's limit");
+            Assert.That(capture, Does.Match(@"v_Script\s+LONGTEXT").And.Match(@"v_Denies\s+LONGTEXT"));
+            Assert.That(reapply, Does.Match(@"p_Script\s+LONGTEXT").And.Match(@"v_Rest\s+LONGTEXT"));
+        });
+    }
+
+    private static string WithoutComments(string sql) => Regex.Replace(sql, @"(?m)^\s*--[^\r\n]*", string.Empty);
+
     private static IEnumerable<(string Name, string Sql)> Scripts()
     {
         var asm = typeof(Capability).Assembly;

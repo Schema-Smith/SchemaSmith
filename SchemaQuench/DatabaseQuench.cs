@@ -4365,10 +4365,10 @@ ORDER BY po.ObjectName"
         {
             var name = ModuleAuditName(identity);
             // MariaDB 13.1: the capture refuses when it cannot carry the routine's denies (SchemaSmith_CapturePermissions).
-            if (ex.Message.Contains("mysql.global_priv", StringComparison.Ordinal))
+            if (ex.Message.Contains("SELECT on mysql.global_priv is needed", StringComparison.Ordinal))
                 CaptureFailed(script, name, "denies", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true,
                     remedy: $"Grant SELECT on mysql.global_priv to the account that installed SchemaSmith's helpers in {_databaseName}; that table also holds every account's password hash, so grant it only where that is acceptable.");
-            else if (ex.Message.Contains("cannot put back", StringComparison.Ordinal))
+            else if (ex.Message.Contains("cannot put back", StringComparison.Ordinal) || ex.Message.Contains("Cannot read the denies", StringComparison.Ordinal))
                 CaptureFailed(script, name, "denies", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true, remedy: "");
             else
                 CaptureFailed(script, name, "grants", "before its script dropped it", "would come back without them", ex, inPlaceAvoidsIt: true);

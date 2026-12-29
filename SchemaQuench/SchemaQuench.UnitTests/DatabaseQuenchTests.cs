@@ -3268,6 +3268,32 @@ public class DatabaseQuenchTests
         });
     }
 
+    // The remedy names a right only where a right is what is missing; any other failure to read the denies says what the
+    // server said, and is still about the denies.
+    [TestCase("Cannot read the denies on p: SELECT on mysql.global_priv is needed", true)]
+    [TestCase("Cannot read the denies on p: Table 'mysql.global_priv' is marked as crashed", false)]
+    public void AFailedReadOfTheDenies_NamesTheRightOnlyWhenOneIsMissing(string serverSaid, bool aRightIsMissing)
+    {
+        RegisterMockConfig();
+        var product = new Product { Name = "P", Platform = Platform.MariaDb };
+        var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "s", DatabaseName = "d", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
+        var script = new SqlScript { Name = "p.sql", FilePath = "Procedures/p.sql" };
+        script.Batches.Add("DROP PROCEDURE IF EXISTS `p`");
+        script.Batches.Add("CREATE PROCEDURE `p`() SELECT 1");
+        var cmd = CreateMockCommand();
+        cmd.ExecuteScalar().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("CapturePermissions") ? throw new PassingDbException(serverSaid) : null);
+
+        quench.WhatIfLogScripts([script], DatabaseScriptSlot.Object, cmd);
+
+        Assert.That(script.Error, Is.Not.Null, "setup: the script is refused");
+        Assert.Multiple(() =>
+        {
+            Assert.That(script.Error.Message, Does.Contain("Could not read the denies on p").And.Contain(serverSaid));
+            Assert.That(script.Error.Message.Contains("Grant SELECT on mysql.global_priv"), Is.EqualTo(aRightIsMissing), script.Error.Message);
+            Assert.That(script.Error.Message, Does.Not.Contain("EXECUTE on the procedures"), "the login's rights on the helpers are not what failed");
+        });
+    }
+
     // A refused script is reported with the final object pass's failures; a target that fails at an earlier step (a Before
     // slot it cannot read the run-once record for) never gets there, so a refusal still standing when it fails is said then.
     private static (DatabaseQuench Quench, SqlScript Dropping, SqlScript Other, IDbCommand Cmd, List<string> Errors, Func<int> Reads) ARefusalWithItsLog(int failures)
