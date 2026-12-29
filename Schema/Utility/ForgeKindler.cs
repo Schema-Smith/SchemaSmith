@@ -1112,6 +1112,8 @@ public static class ForgeKindler
                 // ExecuteOrDebug and precede RebuildTable and MaterializedViewQuench, which call the pair.
                 new("SchemaSmith.CapturePermissions.sql"),
                 new("SchemaSmith.ReapplyPermissions.sql"),
+                // Called by RebuildTable and ModifiedTableQuench.
+                new("SchemaSmith.ColumnTypeCast.sql"),
                 // Must follow RebuildBlockedReason (it calls it to refuse) and ExecuteOrDebug (its
                 // execute/preview path), and precede the quench procedures that will elect a rebuild.
                 new("SchemaSmith.RebuildTable.sql"),

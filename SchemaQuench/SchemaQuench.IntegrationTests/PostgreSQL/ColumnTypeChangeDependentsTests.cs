@@ -260,7 +260,7 @@ public class ColumnTypeChangeDependentsTests : ObjectScriptDeployFixture
         }
     }
 
-    // PG-091: a change PostgreSQL will not cast on its own (text to integer) needs USING, which the table JSON cannot say.
+    // PG-091: a cast that can change a value (text to date drops a time) is left to the user, and the table JSON cannot say it.
     // The documented recipe is a guarded Before script; the table pass then finds the column already at its type.
     [Test]
     public void AColumnTypeChange_PostgreSQLWillNotCast_DeploysThroughTheDocumentedBeforeScript()
@@ -276,30 +276,30 @@ public class ColumnTypeChangeDependentsTests : ObjectScriptDeployFixture
                       "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "a", "DataType": "{{type}}", "Nullable": true } ],
                       "Indexes": [ { "Name": "pk_t_dep", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
                     """);
-                if (withScript) WriteFile("Before", "t_dep.a to integer.sql", """
+                if (withScript) WriteFile("Before", "t_dep.a to date.sql", """
                     DO $$
                     BEGIN
                       IF EXISTS (SELECT 1 FROM information_schema.columns
                                  WHERE table_schema = 'public' AND table_name = 't_dep' AND column_name = 'a' AND data_type = 'text') THEN
-                        ALTER TABLE public.t_dep ALTER COLUMN a TYPE integer USING trim(a)::integer;
+                        ALTER TABLE public.t_dep ALTER COLUMN a TYPE date USING trim(a)::date;
                       END IF;
                     END $$;
                     """);
             }
             WriteWith("text", withScript: false);
             Deploy();
-            Exec("INSERT INTO public.t_dep VALUES (1, ' 42 ')");
+            Exec("INSERT INTO public.t_dep VALUES (1, ' 2024-01-02 ')");
 
-            WriteWith("integer", withScript: false);
+            WriteWith("date", withScript: false);
             var refused = Deploy(expectSuccess: false);
             Assert.That(refused.Log, Has.Some.Contains("cannot be cast automatically"), string.Join("\n", refused.Log));
 
-            WriteWith("integer", withScript: true);
+            WriteWith("date", withScript: true);
             Deploy();
             Assert.Multiple(() =>
             {
-                Assert.That(Scalar("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'public.t_dep'::regclass AND attname = 'a'"), Is.EqualTo("integer"));
-                Assert.That(Scalar("SELECT a FROM public.t_dep WHERE id = 1"), Is.EqualTo(42), "converted by the script's USING");
+                Assert.That(Scalar("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'public.t_dep'::regclass AND attname = 'a'"), Is.EqualTo("date"));
+                Assert.That(Scalar("SELECT a::text FROM public.t_dep WHERE id = 1"), Is.EqualTo("2024-01-02"), "converted by the script's USING");
             });
         }
         finally

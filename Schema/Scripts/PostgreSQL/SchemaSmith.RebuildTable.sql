@@ -55,6 +55,7 @@ DECLARE
   v_OldQualified TEXT;
   v_ShadowColumnList TEXT;
   v_CopyColumnList TEXT;
+  v_CopyValueList TEXT;
   v_NeedsOverriding BOOLEAN;
   v_HasRows BOOLEAN;
   v_RowsBefore BIGINT;
@@ -365,8 +366,9 @@ BEGIN
     RAISE NOTICE '  Note: row-level security hides rows of % from this account, so this preview cannot tell whether the table is empty or where a new sequence would start. The deploy reads and keeps every row.', v_ObjectName;
   END IF;
 
-  SELECT STRING_AGG(quote_ident(c."Name"), ', ' ORDER BY c."_RowId")
-    INTO v_CopyColumnList
+  SELECT STRING_AGG(quote_ident(c."Name"), ', ' ORDER BY c."_RowId"),
+         STRING_AGG(COALESCE("SchemaSmith"."ColumnTypeCast"(v_SchemaRaw, v_TableRaw, c."Name", c."DataType"), quote_ident(c."Name")), ', ' ORDER BY c."_RowId")
+    INTO v_CopyColumnList, v_CopyValueList
     FROM temp_columns c
     WHERE c."TableSchema" = v_SchemaRaw
       AND c."TableName" = v_TableRaw
@@ -615,7 +617,7 @@ BEGIN
   v_CopySql := CASE WHEN v_CopyColumnList IS NULL THEN NULL
                     ELSE 'INSERT INTO ' || v_ShadowQualified || ' (' || v_CopyColumnList || ')' || CHR(10) ||
                          CASE WHEN v_NeedsOverriding THEN '  OVERRIDING SYSTEM VALUE' || CHR(10) ELSE '' END ||
-                         '  SELECT ' || v_CopyColumnList || ' FROM ' || v_Qualified || ';'
+                         '  SELECT ' || v_CopyValueList || ' FROM ' || v_Qualified || ';'
                END;
 
   v_SwapSql := 'ALTER TABLE ' || v_Qualified || ' RENAME TO ' || quote_ident(v_OldRaw) || ';' || CHR(10) ||

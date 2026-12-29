@@ -1559,7 +1559,7 @@ A column change under a schema-bound view, function or security policy is govern
 
 | Change | Path | Taken down and put back |
 |---|---|---|
-| Type, nullability, default, collation, storage, compression, identity options | In place: `ALTER TABLE … ALTER COLUMN` -- a type with `SET DATA TYPE` and no `USING` clause, so the engine's own assignment cast converts the rows; a collation change goes through the same `SET DATA TYPE` | For a type change: [what reads the column](#column-type-changes-on-postgresql): views, routines, policies, triggers, rules and publications. Indexes, foreign keys, check constraints, exclude constraints and statistics over the column that the package modifies are dropped and created again later in the run, and ones it removes are dropped by absence. A replica identity index is released ahead of a nullability change when the package moves the replica identity off it. |
+| Type, nullability, default, collation, storage, compression, identity options | In place: `ALTER TABLE … ALTER COLUMN` -- a type with `SET DATA TYPE`, where the engine's own assignment cast converts the rows, or [an exact cast](#column-type-changes-on-postgresql) in a `USING` clause where it has none; a collation change goes through the same `SET DATA TYPE` | For a type change: [what reads the column](#column-type-changes-on-postgresql): views, routines, policies, triggers, rules and publications. Indexes, foreign keys, check constraints, exclude constraints and statistics over the column that the package modifies are dropped and created again later in the run, and ones it removes are dropped by absence. A replica identity index is released ahead of a nullability change when the package moves the replica identity off it. |
 | Generated expression | Drop and re-add the column below PostgreSQL 17; `SET EXPRESSION` in place on 17 and later | Where the column is dropped, what reads it, as above, and the grants and comment on the column. |
 | Type of a generated column | Drop and re-add the column | The same |
 | `STORED` to `VIRTUAL` or back (PostgreSQL 18) | Drop and re-add the column | The same |
@@ -1640,14 +1640,16 @@ Three dependents need no declaring, because the catalog describes them in full: 
 
 A policy of a table the package declares does not stop the deploy, because [the package decides that table's policies](table-json.md#row-level-security-policies-postgresql). A materialized view this template deployed and no longer declares goes with the column, unless [`DropViewsRemovedFromProduct`](configuration.md#dropviewsremovedfromproduct) is off. An index or a foreign key over the column goes with it, as on every engine, and the log names it.
 
-**A type PostgreSQL will not cast on its own.** SchemaQuench changes a column's type with `SET DATA TYPE` and no `USING` clause, so PostgreSQL converts the existing values with its own assignment casts. Where none exists -- `text` to `integer`, `text` to `jsonb`, `integer` to `boolean` -- the deploy fails with `column "code" cannot be cast automatically to type integer`. Say how to convert in a template `Before` script, which runs before the table pass: change the column there with `USING`, and guard it so it does nothing once the column has its new type. The table pass then finds the column already declared and leaves it alone.
+**A type PostgreSQL will not cast on its own.** PostgreSQL converts the existing values with its own assignment casts. Where none exists, SchemaQuench writes the cast itself when it is exact, so that it keeps every value or fails: `text`, `varchar` or `char` to `smallint`, `integer`, `bigint`, `numeric` without a precision, `boolean`, `uuid`, `json`, `inet`, `macaddr` or an enum, and `boolean` to `integer`. The same goes for an array of these and for a domain over them. A value the new type cannot hold fails the deploy with exit code `2`, and the column keeps its type.
+
+Any other cast could change a value without an error: `text` to `numeric(10,2)` rounds, `text` to `date` drops a time, `text` to `jsonb` drops a repeated key, `integer` to `boolean` makes every number but `0` true. There the deploy fails with `column "placed_on" cannot be cast automatically to type date`. Say how to convert in a template `Before` script, which runs before the table pass: change the column there with `USING`, and guard it so it does nothing once the column has its new type. The table pass then finds the column already declared and leaves it alone.
 
 ```sql
 DO $$
 BEGIN
   IF EXISTS (SELECT 1 FROM information_schema.columns
-             WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'code' AND data_type = 'text') THEN
-    ALTER TABLE public.orders ALTER COLUMN code TYPE integer USING trim(code)::integer;
+             WHERE table_schema = 'public' AND table_name = 'orders' AND column_name = 'placed_on' AND data_type = 'text') THEN
+    ALTER TABLE public.orders ALTER COLUMN placed_on TYPE date USING to_date(placed_on, 'DD.MM.YYYY');
   END IF;
 END $$;
 ```

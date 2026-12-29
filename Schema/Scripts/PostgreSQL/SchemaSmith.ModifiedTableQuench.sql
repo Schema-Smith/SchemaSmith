@@ -2165,8 +2165,12 @@ BEGIN
            'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") || CHR(10) ||
            STRING_AGG(NULLIF(RTRIM(TRIM(TRAILING ',' FROM
                       CASE WHEN "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType") OR COALESCE(c."Collation", '') != COALESCE(ec."Collation", '')
-                           THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DATA TYPE ' || c."DataType" ||
-                                                    "SchemaSmith"."CollateClause"(c."Collation") || ','
+                           -- The stored default is converted by an automatic cast or not at all, so under a USING it goes
+                           -- first (the engine runs the drop ahead of the type) and the declared one is set below.
+                           THEN CASE WHEN tc."Cast" IS NOT NULL AND COALESCE(c."Default", '') != '' AND COALESCE(ec."Default", '') != ''
+                                     THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' DROP DEFAULT,' ELSE '' END ||
+                                ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET DATA TYPE ' || c."DataType" ||
+                                                    "SchemaSmith"."CollateClause"(c."Collation") || COALESCE(' USING ' || tc."Cast", '') || ','
                            ELSE '' END ||
                       CASE WHEN COALESCE(c."GenerationExpression", '') != COALESCE(ec."GenerationExpression", '')
                            THEN CASE WHEN (COALESCE(c."Generated", 'NEVER') = 'NEVER' OR COALESCE(c."GenerationExpression", '') = '')
@@ -2226,6 +2230,8 @@ BEGIN
       JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema"
                                    AND ec."TableName" = c."TableName"
                                    AND ec."ColumnName" = c."Name"
+      CROSS JOIN LATERAL (SELECT CASE WHEN "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
+                                      THEN "SchemaSmith"."ColumnTypeCast"(c."TableSchema", c."TableName", c."Name", c."DataType") END AS "Cast") tc
       WHERE EXISTS (SELECT 1
                       FROM information_schema.columns ic
                       WHERE ic.table_schema = c."TableSchema"

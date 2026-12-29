@@ -83,7 +83,9 @@ BEGIN
                                      AND "SchemaSmith"."ServerVersionNum"() < 13) AS replaced) r
       WHERE replaced
          OR (COALESCE(ec."GenerationExpression", '') = '' AND COALESCE(c."GenerationExpression", '') = ''
-             AND "SchemaSmith"."ColumnChangeLoss"(ec."DataType", c."DataType") = 'loses');
+             AND "SchemaSmith"."ColumnChangeLoss"(ec."DataType", c."DataType") = 'loses'
+             -- The deploy's own cast keeps every value: a domain, whose base type ColumnChangeLoss does not see.
+             AND "SchemaSmith"."ColumnTypeCast"(ec."TableSchema", ec."TableName", ec."ColumnName", c."DataType") IS NULL);
 
   INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName")
     SELECT 'policy drop', p."TableName", p."ObjectName" FROM temp_undeclared_policies p;

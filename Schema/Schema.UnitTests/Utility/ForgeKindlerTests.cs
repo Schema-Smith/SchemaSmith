@@ -156,6 +156,15 @@ public class ForgeKindlerTests
             "RebuildTable must be created before the quench procedures that will elect a rebuild.");
     }
 
+    [TestCase("SchemaSmith.RebuildTable.sql")]
+    [TestCase("SchemaSmith.DestructiveChangeGate.sql")]
+    [TestCase("SchemaSmith.ModifiedTableQuench.sql")]
+    public void GetKindlingScriptNames_PostgreSQL_ColumnTypeCastPrecedesEveryScriptThatCallsIt(string caller)
+    {
+        var scripts = ForgeKindler.GetKindlingScriptNames(Platform.PostgreSQL);
+        Assert.That(Array.IndexOf(scripts, "SchemaSmith.ColumnTypeCast.sql"), Is.GreaterThanOrEqualTo(0).And.LessThan(Array.IndexOf(scripts, caller)));
+    }
+
     [Test]
     public void GetKindlingScriptNames_PostgreSQL_BootstrapAndKindlingTablesComeBeforeOwnershipProcs()
     {
@@ -445,7 +454,8 @@ public class ForgeKindlerTests
         // +3 = SchemaSmith.ChangedForeignKeys, SetAsideForeignKeysForDelivery, RestoreSetAsideForeignKeys (a changed foreign key is off
         //   while the package's rows are written, and back if the deploy fails).
         // + ColumnReaders (what a column's change takes down and puts back).
-        Assert.That(postgres.Length, Is.EqualTo(85));
+        // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
+        Assert.That(postgres.Length, Is.EqualTo(86));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

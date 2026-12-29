@@ -2,9 +2,9 @@
 -- Licensed for use and modification with SchemaSmith products only.
 -- Redistribution outside of SchemaSmith product usage is prohibited.
 
--- H3. What ALTER COLUMN ... SET DATA TYPE (no USING, which is how a deploy changes a type) does to the values already in the
--- column: 'none' (every value survives as it was), 'fails' (a value that does not fit, or a pair with no assignment cast,
--- stops the statement, so nothing is lost), or 'loses' (values are rounded or cut without an error). Probed on 17 with data
+-- H3. What ALTER COLUMN ... SET DATA TYPE does to the values already in the column (a deploy adds USING only for a cast that
+-- keeps every value or raises, see ColumnTypeCast): 'none' (every value survives as it was), 'fails' (a value that does not
+-- fit, or a pair with no assignment cast, stops the statement, so nothing is lost), or 'loses' (values are rounded or cut without an error). Probed on 17 with data
 -- that does not fit (H3 P2): a scale or fractional-second cut rounds, a numeric or float into an integer rounds, a timestamp
 -- into a date drops the time, json into jsonb keeps one of each duplicate key -- all silently; a length cut, an integer
 -- narrowing, a precision overflow and a text-to-number change raise an error. A pair this does not know is 'loses'.
