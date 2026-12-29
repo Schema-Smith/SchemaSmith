@@ -973,14 +973,14 @@ public class MergeScriptHelperTests
     }
 
     // SchemaQuench compares the keys of the data that follows a comment, so a copy without one would be read unchecked: the
-    // DELETE before PostgreSQL 17, the UPDATE and INSERT before 15, and each chunk where MariaDB has no JSON_TABLE.
+    // DELETE before PostgreSQL 17, and each chunk where MariaDB has no JSON_TABLE.
     [TestCase(Platform.SqlServer, 0, "Json", 1)]
     [TestCase(Platform.SqlServer, 0, "Xml", 1)]
     [TestCase(Platform.PostgreSQL, 17, "Json", 1)]
     [TestCase(Platform.PostgreSQL, 16, "Json", 2)]
     [TestCase(Platform.PostgreSQL, 16, "Xml", 2)]
     [TestCase(Platform.PostgreSQL, 13, "Json", 2)]
-    [TestCase(Platform.PostgreSQL, 13, "Xml", 4)]
+    [TestCase(Platform.PostgreSQL, 13, "Xml", 2)]
     [TestCase(Platform.MySQL, 800, "Json", 1)]
     [TestCase(Platform.MariaDb, 1005, "Json", 3)]
     public void BuildMergeScript_ForDataTongs_MarksEveryCopyOfTheData(Platform platform, int version, string encoding, int copies)

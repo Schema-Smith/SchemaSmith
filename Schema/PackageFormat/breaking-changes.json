@@ -28,7 +28,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "PostgreSQL before 15, MySQL and MariaDB: two rows of a content file that would change the same row are refused",
+      "entry": "Two rows of a content file with one key are refused when an update would change the table's row",
       "packageFormat": false
     },
     {

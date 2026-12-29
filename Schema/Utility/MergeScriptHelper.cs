@@ -1185,6 +1185,9 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var rowSource = $"USING (\r\n{sourceSelect}\r\n) AS Source";
         declareLine += "\r\n" + RefuseUnfitTextSqlServer(columns, isXml, keyColumns, SqlServerObjectName(destSchema, tableName),
             memoryOptimized ? " WITH (SNAPSHOT)" : "", mergeUpdate);
+        // An append-only ledger table has no update: the rows that differ are counted and reported.
+        if (mergeUpdate && !appendOnlyLedger)
+            declareLine += RefuseTwoRowsOfOneKeySqlServer(columns, sourceSelect, keyColumns, SqlServerObjectName(destSchema, tableName), memoryOptimized ? " WITH (SNAPSHOT)" : "");
 
         if (memoryOptimized || appendOnlyLedger)
             return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") +
@@ -1468,6 +1471,27 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
                "  RETURN;\r\nEND;\r\n";
     }
 
+    // MERGE refuses to change a row twice, but not when one of the two rows is what the table holds: then it takes the other,
+    // and the next deploy takes the first again. The rows are compared with the table only when two of them have one key.
+    private static string RefuseTwoRowsOfOneKeySqlServer(IReadOnlyList<MergeColumnInfo> columns, string sourceSelect, string keyColumns, string target, string hint)
+    {
+        var updateColumns = UpdatableColumnsSqlServer(columns);
+        if (updateColumns.Count == 0) return "";
+        // Two of these are read as text, in which one value has more than one spelling.
+        var keys = string.Join(", ", Identifier.SplitDelimitedList(keyColumns, Platform.SqlServer).Select(k =>
+        {
+            var name = Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.SqlServer);
+            var type = columns.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.DataType.ToUpperInvariant();
+            return type is "DATETIMEOFFSET" or "HIERARCHYID" ? $"CAST(Source.{SqlServerBracket(name)} AS {type})" : $"Source.{SqlServerBracket(name)}";
+        }));
+        return $"IF EXISTS (SELECT 1 FROM (\r\n{sourceSelect}\r\n) AS Source GROUP BY {keys} HAVING COUNT(*) > 1)\r\n" +
+               $"IF EXISTS (SELECT 1 FROM (SELECT Source.*, COUNT(*) OVER (PARTITION BY {keys}) AS [v_ss_SameKey] FROM (\r\n{sourceSelect}\r\n) AS Source) AS Source\r\n" +
+               $"  JOIN {target} AS Target{hint} ON {BuildSqlServerMatchColumns(keyColumns)}\r\n WHERE Source.[v_ss_SameKey] > 1 AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}))\r\n" +
+               "BEGIN\r\n" +
+               $"  RAISERROR(N'Two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}.', 16, 1);\r\n" +
+               "  RETURN;\r\nEND;\r\n";
+    }
+
     private static bool IsSqlServerCodePageType(string dataType) => dataType?.ToLowerInvariant() is "char" or "varchar" or "text";
 
     // Style 1 keeps a value that is white space alone; without it the parser drops one.
@@ -1723,9 +1747,9 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
         }
         else
         {
-        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = {dataLiteral};\n";
+        var dataDeclareLine = isXml ? $"  v_xml XML = XMLPARSE(DOCUMENT {dataLiteral});\n" : $"  v_json JSON = {dataLiteral};\n";
         var rowSource = isXml
-            ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
+            ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING v_xml
              COLUMNS {xmlColumnList}) AS ""x"""
             : $@"WITH my_tables(arr) AS (VALUES(v_json::JSON))
     SELECT {jsonColumns}
@@ -1735,9 +1759,10 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
             + (string.IsNullOrEmpty(disableRuleStatements) ? "" : disableRuleStatements + "\n") + $@"
 DO {tag}
 DECLARE
-{jsonDeclareLine}  nextval BIGINT;
+{dataDeclareLine}  nextval BIGINT;
 {(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
 {(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, $"(\n    {rowSource}\n) AS \"Source\"", matchColumns)}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
     {rowSource}
@@ -1866,6 +1891,22 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         return tag;
     }
 
+    // An UPDATE takes either of two rows with one key. MERGE refuses to change a row twice, but not when one of the two is
+    // what the table holds: then it takes the other, and the next deploy takes the first again.
+    private static string RefuseTwoRowsOfOneKeyPostgreSql(PostgreSqlTableShape shape, string destSchema, string tableName, bool updateDescendents,
+        bool mergeUpdate, string source, string matchColumns)
+    {
+        var updateColumns = mergeUpdate ? UpdatableColumnsPostgreSql(shape) : [];
+        if (updateColumns.Count == 0) return "";
+        var table = PgObjectName(destSchema, tableName);
+        return $"""
+IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {matchColumns}
+            GROUP BY "Target".tableoid, "Target".ctid HAVING COUNT(*) > 1 AND BOOL_OR({UpdateComparePostgreSql(shape, updateColumns)})) THEN
+  RAISE EXCEPTION 'two rows of the data would change the same row of {table.Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
+END IF;
+""";
+    }
+
     /// <summary>
     /// PostgreSQL &lt; 15 upsert: MERGE does not exist, so the insert/update half is emitted as a manual
     /// UPDATE (matched rows, changed-only) followed by an INSERT ... WHERE NOT EXISTS (unmatched rows) —
@@ -1887,7 +1928,7 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         // needs no unique/exclusion constraint. "Target" is the table, "Source" the reprojected payload.
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
         var source = isXml
-            ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
+            ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING v_xml
              COLUMNS {xmlColumnList}) AS ""x"") AS ""Source"""
             : $@"(WITH my_tables(arr) AS (VALUES(v_json::JSON))
           SELECT {jsonColumns}
@@ -1899,11 +1940,8 @@ DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableN
         {
             var setClause = string.Join(",\n", updateColumns.Select(c => $"    {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"));
             var whereChanged = UpdateComparePostgreSql(shape, updateColumns);
-            var target = $"{only}{PgObjectName(destSchema, tableName)} AS \"Target\"";
             updateSql = $@"
-IF EXISTS (SELECT 1 FROM {target} JOIN {source} ON {matchColumns} WHERE {whereChanged} GROUP BY ""Target"".tableoid, ""Target"".ctid HAVING COUNT(*) > 1) THEN
-  RAISE EXCEPTION 'two rows of the data would change the same row of {PgObjectName(destSchema, tableName).Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
-END IF;
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, source, matchColumns)}
 UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
    SET
 {setClause}
@@ -1918,12 +1956,12 @@ UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
             ? ""
             : $"OVERRIDING {identAndSeq.Split("=")[2]} VALUE\n  ";
 
-        var jsonDeclareLine = isXml ? "" : $"  v_json JSON = {dataLiteral};\n";
+        var dataDeclareLine = isXml ? $"  v_xml XML = XMLPARSE(DOCUMENT {dataLiteral});\n" : $"  v_json JSON = {dataLiteral};\n";
         return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\n")
             + (string.IsNullOrEmpty(disableRuleStatements) ? "" : disableRuleStatements + "\n") + $@"
 DO {tag}
 DECLARE
-{jsonDeclareLine}  nextval BIGINT;
+{dataDeclareLine}  nextval BIGINT;
 {(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
 {(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}{updateSql}
 INSERT INTO {PgObjectName(destSchema, tableName)} (

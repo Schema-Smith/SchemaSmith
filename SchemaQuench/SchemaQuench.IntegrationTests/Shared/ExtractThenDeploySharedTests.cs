@@ -280,12 +280,14 @@ public abstract class ExtractThenDeploySharedTests : ObjectScriptDeployFixture
     }
 
     // Which of the two the row should hold is not in the data, and any pick of the server's loses the other.
-    [TestCase("delivery")]
-    [TestCase("twopass")]
-    public void TwoRowsThatWouldChangeTheSameRow_StopTheDelivery(string path)
+    [Test]
+    public void TwoRowsThatWouldChangeTheSameRow_StopTheDelivery([Values("delivery", "twopass")] string path, [Values("Json", "Xml")] string encoding,
+        [Values("neither", "the first", "the second")] string isInTheTable)
     {
         CreateTable("one", "INT", "100", path);
-        Deliver("one", "Insert/Update", """[{"id":1,"n":8,"v":1,"p":2},{"id":1,"n":9,"v":2,"p":2}]""");
+        const string held = """{"id":1,"n":5,"v":100,"p":2}""";
+        var rows = $"[{(isInTheTable == "the first" ? held : """{"id":1,"n":8,"v":1,"p":2}""")},{(isInTheTable == "the second" ? held : """{"id":1,"n":9,"v":2,"p":2}""")}]";
+        Deliver("one", "Insert/Update", encoding == "Xml" ? MergeScriptHelper.JsonPayloadToXml(rows) : rows, encoding: encoding);
 
         var run = Deploy(deliverData: true, updateTables: false, expectSuccess: false);
 

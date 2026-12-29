@@ -675,6 +675,49 @@ EXEC('ALTER DATABASE [{db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' +
         }
     }
 
+    // This table's update is a joined UPDATE, which takes any one of the rows and reports nothing.
+    [Test]
+    public void BuildMergeScript_TwoRowsOfOneKeyOnAMemoryOptimizedTable_AreRefused_AndNothingChanges([Values("neither", "the first", "the second")] string isInTheTable) =>
+        OnATableMergeCannotTarget("memory-optimized", (cmd, key, options) =>
+        {
+            cmd.CommandText = $"CREATE TABLE dbo.M (Id INT NOT NULL {key}, V INT NULL) {options}";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = "INSERT dbo.M (Id, V) VALUES (1, 1)";
+            cmd.ExecuteNonQuery();
+            var rows = $$"""[{"Id":1,"V":{{(isInTheTable == "the first" ? 1 : 2)}}},{"Id":1,"V":{{(isInTheTable == "the second" ? 1 : 3)}}}]""";
+            cmd.CommandText = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "M", rows, "Id", true, false, false, false, null);
+
+            var error = Assert.Throws<Microsoft.Data.SqlClient.SqlException>(() => cmd.ExecuteNonQuery());
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(error!.Message, Does.Contain("[dbo].[M]"));
+                Assert.That(Text(cmd, "SELECT STRING_AGG(CONCAT(Id, ':', V), ' ') FROM dbo.M"), Is.EqualTo("1:1"));
+            });
+        });
+
+    // The key is read as text, and these two are one instant.
+    [Test]
+    public void BuildMergeScript_TwoSpellingsOfOneKey_AreRefused()
+    {
+        using var cmd = _connection.CreateCommand();
+        var table = $"_test_dto_{Guid.NewGuid():N}"[..40];
+        cmd.CommandText = $"CREATE TABLE dbo.[{table}] ([At] DATETIMEOFFSET NOT NULL, [V] INT NULL); INSERT dbo.[{table}] ([At], [V]) VALUES ('2026-01-01T12:00:00+00:00', 1)";
+        cmd.ExecuteNonQuery();
+        try
+        {
+            cmd.CommandText = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", table,
+                """[{"At":"2026-01-01T12:00:00+00:00","V":1},{"At":"2026-01-01T14:00:00+02:00","V":2}]""", "At", true, false, false, false, null);
+
+            Assert.That(() => cmd.ExecuteNonQuery(), Throws.InstanceOf<Microsoft.Data.SqlClient.SqlException>().With.Message.Contains("same row"));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE dbo.[{table}]";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     #endregion
 
     #region Column collations
