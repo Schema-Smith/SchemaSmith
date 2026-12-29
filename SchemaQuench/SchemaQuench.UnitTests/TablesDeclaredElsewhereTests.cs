@@ -28,13 +28,13 @@ public class TablesDeclaredElsewhereTests
 
     private static log4net.ILog _progress;
 
-    private static void WithProbe(System.Action<Probe> body)
+    private static void WithProbe(System.Action<Probe> body, string platform = "SqlServer")
     {
         var package = Path.Join(Path.GetTempPath(), "TablesDeclaredElsewhere");
         var file = Substitute.For<IFile>();
         var productPath = Path.Join(package, "Product.json");
         file.Exists(productPath).Returns(true);
-        file.ReadAllText(productPath).Returns("""{ "Name": "P", "Platform": "SqlServer", "ScriptFolders": [] }""");
+        file.ReadAllText(productPath).Returns($$"""{ "Name": "P", "Platform": "{{platform}}", "ScriptFolders": [] }""");
         FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string> { ["SchemaPackagePath"] = package, ["Target:Server"] = "primary" }).Build());
         var directory = Substitute.For<IDirectory>();
@@ -67,6 +67,24 @@ public class TablesDeclaredElsewhereTests
             Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
             Assert.That(probe.TablesDeclaredElsewhere(tenant, Unit("Tenant", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_a]") }));
         });
+    }
+
+    // PostgreSQL stores the first 63 bytes of a name, and the list is compared with stored names.
+    [TestCase("PostgreSQL", 63)]
+    [TestCase("SqlServer", 70)]
+    public void ALongName_IsListedAsTheServerStoresIt(string platform, int length)
+    {
+        WithProbe(probe =>
+        {
+            var name = new string('x', 70);
+            var main = Template("Main", ("public", "p_a"));
+            var tenant = Template("Tenant", ("{{SchemaName}}", name));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D", name)];
+            probe.MapTemplateDatabases([main, tenant]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { (name[..length], name[..length]) }));
+        }, platform: platform);
     }
 
     [Test]

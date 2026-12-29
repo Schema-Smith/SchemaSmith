@@ -1022,7 +1022,7 @@ public class ProductQuench
             // here, before the Before scripts change anything.
             var templates = LoadTemplates();
             _packageTables = templates.SelectMany(t => t.Tables).OfType<Schema.Delivery.IDeliverableTable>()
-                .Select(t => (TableVisibilityCheck.Unquote(t.Schema), TableVisibilityCheck.Unquote(t.Name)?.Trim('`'))).ToHashSet();
+                .Select(t => (AsStored(TableVisibilityCheck.Unquote(t.Schema)), AsStored(TableVisibilityCheck.Unquote(t.Name)?.Trim('`')))).ToHashSet();
             _packageTemplates = templates.Select(t => t.Name).ToHashSet(StringComparer.Ordinal);
             var suppressKindling = suppressKindlingForTesting || _skipKindling;
 
@@ -1953,6 +1953,9 @@ public class ProductQuench
         }
     }
 
+    // The ownership rows and the catalog hold a name as PostgreSQL cut it.
+    private string AsStored(string name) => _product.Platform == Platform.PostgreSQL ? PostgreSqlStoredNames.OfIdentifier(name) : name;
+
     internal IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere(Template template, WorkUnit unit)
     {
         var declared = new List<(string Schema, string Name)>();
@@ -1963,7 +1966,7 @@ public class ProductQuench
                 var schema = TableScope.SchemaOf(table);
                 var perSchema = schema.Contains(SchemaDefaultResolver.SchemaNameToken);
                 if (perSchema && (skipIterationTables || string.IsNullOrEmpty(iterationSchema))) continue;
-                declared.Add((schema.Replace(SchemaDefaultResolver.SchemaNameToken, iterationSchema), table.Name));
+                declared.Add((AsStored(schema.Replace(SchemaDefaultResolver.SchemaNameToken, iterationSchema)), AsStored(table.Name)));
             }
         }
 
