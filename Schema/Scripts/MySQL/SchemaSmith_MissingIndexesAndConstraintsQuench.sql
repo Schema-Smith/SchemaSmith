@@ -393,6 +393,13 @@ BEGIN
                                            AND CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','),
                                                          CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)) + 1) AS BINARY)
                                                = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.RelatedColumns)), ',') AS BINARY)) INTO @ss_held_wanted;
+                -- Or the key it is named after wants it for its own new columns: that step gives the old one another name.
+                SELECT @ss_held_wanted + (SELECT COUNT(*) FROM _SchemaSmith_ForeignKeys f
+                                            JOIN _SchemaSmith_Indexes i ON i.TableKey = @ss_idx_table AND i.IndexKey = @ss_idx_key
+                                           WHERE f.TableKey = @ss_idx_table AND f.KeyNameKey = @ss_idx_key
+                                             AND CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','),
+                                                           CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
+                                                 = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY)) INTO @ss_held_wanted;
                 INSERT INTO _SchemaSmith_HeldIndexSwaps (DbKey, TableKey, IndexKey, AuditName, Stmt, IsSwap, OnlineMode, Announced)
                 VALUES (v_DbKey, @ss_idx_table, @ss_idx_key, @ss_auditname, @exec_sql, @ss_swap, @ss_online_mode, IF(@ss_held_wanted > 0, 0, 1));
                 IF @ss_held_wanted = 0 THEN

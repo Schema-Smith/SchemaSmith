@@ -619,7 +619,9 @@ public class ForgeKindlerTests
         // +2 = SchemaSmith_SetAsideForeignKey and SchemaSmith_RestoreSetAsideForeignKeys (a key a column change takes off is recorded, and
         //   put back when the deploy fails before the foreign-key step).
         // +1 = SchemaSmith_SetAsideRunIsLive (a key another running deploy has off is left to that deploy).
-        Assert.That(mysql.Length, Is.EqualTo(128));
+        // +2 = SchemaSmith_MoveForeignKeyIndex and SchemaSmith_FreeForeignKeyNames (an index with a moved foreign key's name that
+        //   another key uses gives up the name).
+        Assert.That(mysql.Length, Is.EqualTo(130));
     }
 
     [Test]

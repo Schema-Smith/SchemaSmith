@@ -37,6 +37,7 @@ BEGIN
     DECLARE v_FkHeld INT DEFAULT 0;
     DECLARE v_FkTableName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_FkConstraintName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+    DECLARE v_FkNewIndexName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
     DECLARE v_FkRefSchemaCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_FkRefTableCi VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci;
     DECLARE v_FkRefSchemaKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
@@ -320,6 +321,7 @@ BEGIN
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKBreakingChecks WHERE RowId > @v_fkchk_id) INTO @v_fkchk_id;
     END WHILE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKBreakingChecks;
+    CALL SchemaSmith_FreeForeignKeyNames(p_ProductName, p_DatabaseName, p_WhatIf);
     SET v_FkRefused = @ss_fk_refused;
     IF v_FkRefused > 0 AND p_WhatIf = 0 THEN
         -- A refused key is neither dropped nor counted as changed.
@@ -354,7 +356,8 @@ BEGIN
         -- the FK drop). Reading INFORMATION_SCHEMA once into the temp table keeps it out of the
         -- execution loop; Ord guarantees every FK drop runs before the matching index drop.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_FKModStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, IndexName VARCHAR(512) NULL)
+        CREATE TEMPORARY TABLE _SchemaSmith_FKModStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, IndexName VARCHAR(512) NULL,
+                                                        TableName VARCHAR(128) COLLATE utf8mb4_bin, KeyName VARCHAR(128) COLLATE utf8mb4_bin)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- Two separate INSERTs (not one UNION) because a MySQL TEMPORARY table cannot be
         -- referenced twice in one statement. AUTO_INCREMENT RowId is monotonic across the two,
@@ -389,10 +392,10 @@ BEGIN
                                   = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY));
 
         -- One index to a statement: another key can need the index, and the rest of the table's drops still run.
-        INSERT INTO _SchemaSmith_FKModStmts (Stmt, IndexName)
+        INSERT INTO _SchemaSmith_FKModStmts (Stmt, IndexName, TableName, KeyName)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(m.TableName), '` ',
                       'DROP INDEX `', SchemaSmith_EscapeBackticks(m.ConstraintName), '`'),
-               CONCAT(m.TableName, '.', m.ConstraintName)
+               CONCAT(m.TableName, '.', m.ConstraintName), m.TableName, m.ConstraintName
         FROM _SchemaSmith_ModifiedFKs m
         JOIN INFORMATION_SCHEMA.STATISTICS s
             ON s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
@@ -411,7 +414,6 @@ BEGIN
                              AND f.KeyNameKey = SchemaSmith_NameKeyCI(m.ConstraintName)
                              AND CAST(LEFT(CONCAT(LOWER(x.IndexColumns), ','), CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
                                  = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY));
-        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKModStmts) INTO @v_fkmod_id;
         WHILE @v_fkmod_id IS NOT NULL DO
@@ -427,9 +429,24 @@ BEGIN
             IF @ss_fk_needs_index = 1 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), CONCAT('  Kept index ', @ss_fk_index, ': a foreign key needs it'));
+                -- A key SchemaSmith_FreeForeignKeyNames could not see uses it (one in another database): the name is freed
+                -- here when the changed key has no other index, or the add below could not make one.
+                SET v_FkTableName = (SELECT TableName FROM _SchemaSmith_FKModStmts WHERE RowId = @v_fkmod_id);
+                SET v_FkConstraintName = (SELECT KeyName FROM _SchemaSmith_FKModStmts WHERE RowId = @v_fkmod_id);
+                IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
+                                WHERE i.TableKey = SchemaSmith_IdentifierKey(v_FkTableName) AND i.IndexKey = SchemaSmith_NameKeyCI(v_FkConstraintName))
+                   AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                                     JOIN _SchemaSmith_FKModIndexes x ON x.TableKey = f.TableKey
+                                    WHERE f.TableKey = SchemaSmith_IdentifierKey(v_FkTableName) AND f.KeyNameKey = SchemaSmith_NameKeyCI(v_FkConstraintName)
+                                      AND CAST(LEFT(CONCAT(LOWER(x.IndexColumns), ','), CHAR_LENGTH(SchemaSmith_NormalizeIndexColumns(f.Columns)) + 1) AS BINARY)
+                                          = CAST(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(f.Columns)), ',') AS BINARY)) THEN
+                    SET v_FkNewIndexName = NULL;
+                    CALL SchemaSmith_MoveForeignKeyIndex(p_ProductName, p_DatabaseName, v_FkTableName, v_FkConstraintName, 0, v_FkNewIndexName);
+                END IF;
             END IF;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKModStmts WHERE RowId > @v_fkmod_id) INTO @v_fkmod_id;
         END WHILE;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModStmts;
 
         -- A swap the index step held back because a foreign key needed the old columns, where that key is one changed here:

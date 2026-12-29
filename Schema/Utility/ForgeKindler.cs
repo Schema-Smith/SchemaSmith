@@ -1367,6 +1367,9 @@ public static class ForgeKindler
                 new("SchemaSmith_CreateMissingFullTextIndexes.sql"),
                 new("SchemaSmith_ColumnChangeLoss.sql"),
                 new("SchemaSmith_SetAsideForeignKey.sql"),
+                // An index a foreign key's name is needed for, renamed while another key uses it; the foreign-key pass calls both.
+                new("SchemaSmith_MoveForeignKeyIndex.sql"),
+                new("SchemaSmith_FreeForeignKeyNames.sql"),
                 new("SchemaSmith_DestructiveChangeGate.sql"),
                 new("SchemaSmith_ModifiedTableQuench.sql"),
                 // An existing table's declared primary key, added or replaced; both index paths call it.
