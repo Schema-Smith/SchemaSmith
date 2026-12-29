@@ -2144,6 +2144,49 @@ public class MergeScriptHelperTests
         if (delivered) Assert.That(result, Does.Not.Contain("[Id] = Source.[Id]"), "an identity column is never updated");
     }
 
+    // The rows are in a file the script names, so what the file holds is not known, and the INSERT lists every column.
+    [TestCase(null, true)]
+    [TestCase("[Name]", false)]
+    public void BuildMergeScript_SqlServer_AScriptThatReadsItsFile_InsertsTheIdentityItLists(string selected, bool expected)
+    {
+        var cmd = CreateSqlServerShapeCommand([new("Id", "int", Identity: true), new("Name", "nvarchar", 10)], flags: 1);
+
+        var result = MergeScriptHelper.BuildMergeScript(Platform.SqlServer, cmd, "dbo", "T", selected == null ? "[{\"Id\":1,\"Name\":\"a\"}]" : "[{\"Name\":\"a\"}]", "[Name]",
+            mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: true, mergeFilter: null,
+            declaredColumns: selected, declaredColumnsOnly: selected != null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(result[result.IndexOf("INSERT (", StringComparison.Ordinal)..].Contains("[Id]", StringComparison.Ordinal), Is.EqualTo(expected));
+            Assert.That(result.Contains("SET IDENTITY_INSERT [dbo].[T] ON", StringComparison.Ordinal), Is.EqualTo(expected));
+        });
+    }
+
+    [Test]
+    public void TheFirstOfTwoPasses_ReadsTheSridThatItsGeometryIsMadeWith([Values("Json", "Xml")] string encoding)
+    {
+        var cmd = CreatePostgreSqlShapeCommand([new("Id", "int4", "integer"), new("Geom", "geometry", "public.geometry"), new("ParentId", "int4", "integer")]);
+        var data = encoding == "Json"
+            ? "[{\"Id\":1,\"Geom\":\"POINT(1 2)\",\"Geom.STSrid\":4326,\"ParentId\":1}]"
+            : "<rows><row><c n=\"Id\">1</c><c n=\"Geom\">POINT(1 2)</c><c n=\"Geom.STSrid\">4326</c><c n=\"ParentId\">1</c></row></rows>";
+
+        var script = DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(Platform.PostgreSQL), cmd, "PostgreSQL", "s", "t", data, "Id",
+            disableTriggers: false, deferredColumns: ["ParentId"], contentEncoding: encoding);
+
+        Assert.That(script, Does.Contain(encoding == "Json" ? "elem ->> 'Geom.STSrid'" : "\"Geom.STSrid\" text PATH"), script);
+    }
+
+    [TestCase(80036)]
+    [TestCase(100400)]
+    public void BuildMergeScript_MySql_ADeleteWithNoKeyToMatchBy_IsRefused(int version)
+    {
+        var cmd = CreateMySqlMockCommand([new("n", "int", null, null, null, null, "int", "", null)]);
+
+        Assert.That(() => MergeScriptHelper.BuildMergeScript(Platform.MySQL, cmd, "db", "t", "[{\"n\":1}]", "",
+                mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: version),
+            Throws.InvalidOperationException.With.Message.Contains("`db`.`t`").And.Message.Contains("MatchColumns"));
+    }
+
     private static IDbCommand KeyCaseCommand(Platform platform, params string[] names) => platform switch
     {
         Platform.SqlServer => CreateSqlServerShapeCommand(names.Select(n => new SsCol(n, "nvarchar", 10)).ToArray()),

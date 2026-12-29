@@ -442,9 +442,7 @@ internal static class DeferredMergeBuilder
         return string.Join(",\n         ", columns.Select(c =>
             deferredSet.Contains(c.Name)
                 ? $"{MergeScriptHelper.PgQuote(c.Name)} {c.JsonParseType} PATH 'NULL'"
-                : MergeScriptHelper.RequiresXmlColumnTransformPostgreSql(c)
-                    ? $"{MergeScriptHelper.PgQuote(c.Name)} text PATH '{MergeScriptHelper.XPathNode(c.Name, MergeScriptHelper.CanBeEmptyPostgreSql(c))}'"
-                    : $"{MergeScriptHelper.PgQuote(c.Name)} {c.JsonParseType} PATH '{MergeScriptHelper.XPathNode(c.Name, MergeScriptHelper.CanBeEmptyPostgreSql(c))}'"));
+                : MergeScriptHelper.BuildXmlColumnsPostgreSql([c])));
     }
 
     // B1: the outer SELECT list wrapping xmltable() for the deferred pass. A deferred column is already

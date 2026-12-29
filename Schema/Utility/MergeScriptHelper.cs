@@ -1147,8 +1147,9 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var matchColumns = BuildSqlServerMatchColumns(keyColumns);
         // XML shreds with .nodes()/.value(); JSON reads OPENJSON WITH columns (the WITH clause is jsonColumns, below).
         var selectColumns = isXml ? XmlShredSelectColumnsSqlServer(columns) : JsonSelectColumnsSqlServer(columns);
-        // IDENTITY_INSERT is ON only when the data carries a value for the identity column.
-        var identityInsert = (shape.Flags & 1) != 0 && dataKeys != null && columns.Any(c => c.IsIdentity);
+        // IDENTITY_INSERT is ON when the data carries a value for the identity column. A script that reads its file does not
+        // know the data, and its columns are the ones the file was written with.
+        var identityInsert = (shape.Flags & 1) != 0 && (dataKeys != null || tokenizeScripts) && columns.Any(c => c.IsIdentity);
         var memoryOptimized = (shape.Flags & 2) != 0;
         var appendOnlyLedger = (shape.Flags & 4) != 0;
         var jsonColumns = isXml ? null : JsonColumnDefinitionsSqlServer(columns);
@@ -2053,7 +2054,7 @@ ORDER BY rulename;";
     // extractors emit, so BuildXmlColumnExpressionPostgreSql can pass it to ST_GeomFromText. A package
     // written before the companion existed has no such element and shreds to NULL, which the caller
     // defaults back to 0 -- exactly the behaviour those packages already had.
-    private static string BuildXmlColumnsPostgreSql(List<MergeColumnInfo> columns) =>
+    internal static string BuildXmlColumnsPostgreSql(List<MergeColumnInfo> columns) =>
         string.Join(",\n         ", columns.SelectMany(c =>
             !RequiresXmlColumnTransformPostgreSql(c)
                 ? new[] { $"{PgQuote(c.Name)} {c.JsonParseType} PATH '{XPathNode(c.Name, CanBeEmptyPostgreSql(c))}'" }
@@ -2304,6 +2305,9 @@ ORDER BY rulename;";
         var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,
             KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
             portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText);
+        if (mergeDelete && !merge.HasKey)
+            throw new InvalidOperationException($"The rows of {MyObjectName(databaseName, tableName)} that the data does not hold cannot be deleted: neither the table nor " +
+                                                "the data has a key to match them by. Set MatchColumns (KeyColumns in DataTongs), or leave Delete out.");
         var mark = ContentMark(contentFileToken, tokenizeScripts, tableData, false, declaredColumns, Platform.MySQL, columns.Select(c => c.Name));
         // A delivery is one transaction of SchemaQuench's own; a script of DataTongs' brings one.
         var (begin, end) = contentFileToken == null ? ("", "") : (ScriptTransactionMySql + "\n", "COMMIT;\n");
