@@ -1035,8 +1035,8 @@ public partial class DatabaseQuench
             if (refusedChanges is { Count: > 0 })
             {
                 var refusal = "Destructive change refused (DestructiveChangePolicy is fail): " + string.Join("; ", refusedChanges.Select(DestructiveLog.Describe))
-                              + ". Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, "
-                              + "or keep it with DropColumnsRemovedFromProduct or PreventDrop.";
+                              + ". Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, "
+                              + DestructiveLog.OtherWaysOut(refusedChanges);
                 _errorLog.Error(refusal, e);
                 SafeProgressLogError(refusal);
                 LastFailure = FailureCtx.ToRecord(refusal, null, "destructive");

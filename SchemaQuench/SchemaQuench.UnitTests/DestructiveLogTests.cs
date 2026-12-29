@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using NUnit.Framework;
 
 namespace SchemaQuench.UnitTests;
@@ -22,4 +23,18 @@ public class DestructiveLogTests
     public void Describe_ATableDrop_NamesTheDropHookWhenOneTakesTheTable(string hook, string expected) =>
         Assert.That(DestructiveLog.Describe(new ChangeAuditRow("table drop", "dbo.T", DestructiveLog.Action, "warned", Detail: hook, EstimatedRows: 3)),
             Is.EqualTo(expected));
+
+    [TestCase(false, "policy drop")]
+    [TestCase(true, "table drop", "policy drop")]
+    [TestCase(true, "column drop")]
+    public void ARefusalNamesTheSettings_OnlyWhereOneKeepsTheObject(bool namesTheSettings, params string[] kinds)
+    {
+        var advice = DestructiveLog.OtherWaysOut(kinds.Select(k => new ChangeAuditRow(k, "public.t.x", DestructiveLog.Action, "refused")).ToList());
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(advice, namesTheSettings ? Does.Contain("DropColumnsRemovedFromProduct or PreventDrop") : Does.Not.Contain("PreventDrop"));
+            Assert.That(advice, kinds.Contains("policy drop") ? Does.Contain("keeps a policy") : Does.Not.Contain("policy"));
+        });
+    }
 }

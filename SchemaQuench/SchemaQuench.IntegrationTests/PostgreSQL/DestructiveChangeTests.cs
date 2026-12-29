@@ -107,6 +107,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         Assert.Multiple(() =>
         {
             Assert.That(refused.Failure?.Error, Does.Contain("Destructive change refused").And.Contain($"policy public.{Kept}.dc_by_hand dropped"), refused.Failure?.Error);
+            Assert.That(refused.Failure?.Error, Does.Contain("AcceptDestructive").And.Not.Contain("DropColumnsRemovedFromProduct").And.Not.Contain("PreventDrop"), "neither keeps a policy");
             Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"), "the policy still hides its rows");
         });
 

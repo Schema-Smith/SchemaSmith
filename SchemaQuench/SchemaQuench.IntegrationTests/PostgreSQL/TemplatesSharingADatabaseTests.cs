@@ -50,6 +50,31 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
         Assert.That(WarningsNaming("declares no table"), Has.Count.EqualTo(1).And.All.Contain("public.p_a"));
     }
 
+    // PostgreSQL stores the first 63 bytes, and the ownership row holds the stored name.
+    [Test]
+    public void AnotherTemplatesTableWithALongName_KeepsItsRows()
+    {
+        var name = "p_" + new string('x', 60) + "_the_end";
+        var stored = name[..63];
+        Deploy("v1", ("Main", [name]), ("Tenant", ["p_b"]));
+        AddRow(stored);
+
+        Deploy("v2", ["Tenant"], ("Main", [name]), ("Tenant", ["p_b"]));
+
+        Assert.That(TableExists(stored) ? Rows(stored) : -1, Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ATemplateWithoutTables_SaysNothingOfAnotherTemplatesTableWithALongName()
+    {
+        var name = "p_" + new string('x', 60) + "_the_end";
+        Deploy("v1", ("Main", [name]), ("Tenant", ["p_b"]));
+
+        Deploy("v2", ("Main", [name]), ("Tenant", []));
+
+        Assert.That(WarningsNaming("declares no table"), Is.Empty);
+    }
+
     protected override string CreateDatabaseSql(string db) => $"CREATE DATABASE {db}";
     // WITH (FORCE) is PostgreSQL 13+; the floor is 12.
     protected override string DropDatabaseSql(string db) =>

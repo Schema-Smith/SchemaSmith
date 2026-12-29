@@ -27,6 +27,14 @@ internal static class DestructiveLog
         return row.EstimatedRows is { } rows ? $"{what} (about {Rows(rows)})" : what;
     }
 
+    /// <summary>What keeps a refused change's object, after "Name each one in AcceptDestructive to proceed, ". No setting keeps a policy.</summary>
+    public static string OtherWaysOut(IReadOnlyCollection<ChangeAuditRow> refused)
+    {
+        var policies = refused.Count(r => r.ObjectType == "policy drop");
+        if (policies == refused.Count) return "or restore it to the package. No setting keeps a policy the package does not declare.";
+        return "restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop." + (policies > 0 ? " Neither setting keeps a policy." : "");
+    }
+
     /// <summary>
     /// The rows of one step. A step with a refused change makes none of them, so one named in AcceptDestructive was not
     /// made either; in a preview, would not be.
