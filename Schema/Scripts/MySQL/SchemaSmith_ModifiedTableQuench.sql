@@ -1316,6 +1316,7 @@ BEGIN
               != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
           OR (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''
               AND (isc.GENERATION_EXPRESSION IS NULL OR CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY))
+              AND CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
               -- #242: the texts differ, but they always differ once the engine has reformatted the expression.
               -- Ask what was actually applied before calling it a change.
               AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
@@ -2067,6 +2068,7 @@ BEGIN
               -- Generated expression changes (both sides are generated, but expression differs)
               OR (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''
                   AND (isc.GENERATION_EXPRESSION IS NULL OR CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY))
+                  AND CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
                   -- #242: the texts always differ once the engine has reformatted the expression; ask what was
                   -- actually applied before calling it a change.
                   AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
@@ -2166,6 +2168,7 @@ BEGIN
                   != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
               OR (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''
                   AND (isc.GENERATION_EXPRESSION IS NULL OR CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY))
+                  AND CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
                   -- #242: the texts always differ once the engine has reformatted the expression; ask what was
                   -- actually applied before calling it a change.
                   AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
@@ -2280,6 +2283,7 @@ BEGIN
                   != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
               OR (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''
                   AND (isc.GENERATION_EXPRESSION IS NULL OR CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY))
+                  AND CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
                   -- #242: the texts always differ once the engine has reformatted the expression; ask what was
                   -- actually applied before calling it a change.
                   AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
@@ -2400,6 +2404,7 @@ BEGIN
                   != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
               OR (c.GeneratedExpression IS NOT NULL AND TRIM(c.GeneratedExpression) != ''
                   AND (isc.GENERATION_EXPRESSION IS NULL OR CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY))
+                  AND CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
                   -- #242: the texts always differ once the engine has reformatted the expression; ask what was
                   -- actually applied before calling it a change.
                   AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),

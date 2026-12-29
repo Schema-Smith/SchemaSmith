@@ -441,6 +441,27 @@ public class MySqlScriptGuardTests
         return text.ToString();
     }
 
+    /// <summary>
+    /// A generated column's declared expression is compared with the catalog's text both as shown and as SQL. Without the
+    /// second, a preview or a drift check calls every column holding a string literal changed; without the first, a package
+    /// holding the catalog's own text is applied and fails.
+    /// </summary>
+    [Test]
+    public void EveryGeneratedExpressionComparison_AlsoReadsTheCatalogTextAsSql()
+    {
+        var sql = Scripts().Single(s => s.Name.EndsWith("SchemaSmith_ModifiedTableQuench.sql", StringComparison.Ordinal)).Sql;
+        const string declared = @"\s*!=\s*CAST\(TRIM\(c\.GeneratedExpression\) AS BINARY\)";
+        var asShown = Regex.Matches(sql, @"CAST\(TRIM\(isc\.GENERATION_EXPRESSION\) AS BINARY\)" + declared).Count;
+        var both = Regex.Matches(sql, @"CAST\(TRIM\(isc\.GENERATION_EXPRESSION\) AS BINARY\)" + declared
+            + @"\)\s+AND CAST\(IFNULL\(TRIM\(SchemaSmith_ExpressionDefaultText\(isc\.GENERATION_EXPRESSION\)\), ''\) AS BINARY\)" + declared).Count;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(asShown, Is.EqualTo(5), "the comparisons this test knows");
+            Assert.That(both, Is.EqualTo(asShown), "a comparison reads the catalog's text in one form only");
+        });
+    }
+
     private static IEnumerable<(string Name, string Sql)> Scripts()
     {
         var asm = typeof(Capability).Assembly;

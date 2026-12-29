@@ -28,6 +28,8 @@ BEGIN
     IF LEFT(v_Live, 1) <> '(' AND LEFT(v_Declared, 1) = '(' AND RIGHT(v_Declared, 1) = ')' THEN
         SET v_Declared = TRIM(SUBSTRING(v_Declared, 2, CHAR_LENGTH(v_Declared) - 2));
     END IF;
-    RETURN IF(CAST(v_Live AS BINARY) = CAST(v_Declared AS BINARY), 1, 0);
+    -- A package extracted before a literal could be read back holds the catalog's own text, which is not SQL: applying
+    -- it would fail, and the column it came from is what it declares.
+    RETURN IF(CAST(v_Declared AS BINARY) IN (CAST(v_Live AS BINARY), CAST(TRIM(p_LiveDefault) AS BINARY)), 1, 0);
 END //
 DELIMITER ;

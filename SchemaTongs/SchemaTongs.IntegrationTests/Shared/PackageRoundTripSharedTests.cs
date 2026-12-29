@@ -149,14 +149,11 @@ public abstract class PackageRoundTripSharedTests
                   exact INT AS (CONCAT(id, 'a') = _binary'1A') VIRTUAL,
                   `it's` VARCHAR(20) NOT NULL DEFAULT 'n', named VARCHAR(60) AS (CONCAT(`it's`, '_latin1', 'z')) VIRTUAL)
                 """;
-            // MySQL 5.7 shows a quote inside a literal unescaped, which cannot be read back: a documented limit.
-            if (VersionOf(cmd).StartsWith("5.")) create = create.Replace("'it''s \"q\"'", "'q'");
             Run(cmd, create);
             Run(cmd, "INSERT INTO t (id, c) VALUES (1, 'a')");
         }
         var source = GeneratedValues(_sourceDb);
-        Assert.That(source, Is.EqualTo("a-x | ait's \"q\" | C:\\new\\a\\ | a_utf8mb4 raw_binary | 0 | n_latin1z")
-            .Or.EqualTo("a-x | aq | C:\\new\\a\\ | a_utf8mb4 raw_binary | 0 | n_latin1z"), "the source holds what the test is about");
+        Assert.That(source, Is.EqualTo("a-x | ait's \"q\" | C:\\new\\a\\ | a_utf8mb4 raw_binary | 0 | n_latin1z"), "the source holds what the test is about");
 
         Extract("Tables");
         Quench();
@@ -171,10 +168,9 @@ public abstract class PackageRoundTripSharedTests
         Quench(_sourceDb);
         Assert.Multiple(() =>
         {
-            // A literal a latin1 client wrote is latin1 text, and the deploy declares utf8mb4 text: MySQL 8.0 and later
-            // keep the difference, so those columns are applied once. Every other column is already the declared one.
-            if (clientCharacterSet == "utf8mb4" || Platform == Platform.MariaDb)
-                Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
+            // A literal a latin1 client wrote is latin1 text, and the deploy declares utf8mb4 text. ASCII is the same
+            // value in both, so it is no reason to rebuild a STORED column's table.
+            Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
             Assert.That(GeneratedValues(_sourceDb), Is.EqualTo(source));
         });
         Quench(_sourceDb);
@@ -197,10 +193,10 @@ public abstract class PackageRoundTripSharedTests
         using (var conn = Open(_sourceDb))
         using (var cmd = conn.CreateCommand())
         {
-            if (VersionOf(cmd).StartsWith("5.")) Assert.Ignore("MySQL 5.7 cuts the expression short.");
+            // utf8mb4, because MySQL 5.7 refuses every later ALTER of a latin1 table that has such a column (1270).
             Run(cmd, """
                 CREATE TABLE t (id INT NOT NULL PRIMARY KEY, `né` VARCHAR(20) NOT NULL,
-                  accented VARCHAR(60) AS (CONCAT(`né`, 'é€', 'ÿÃ©')) STORED, marked VARCHAR(60) AS (CONCAT(`né`, '_utf8mb4é', 'x')) VIRTUAL)
+                  accented VARCHAR(60) AS (CONCAT(`né`, 'é€', 'ÿÃ©')) STORED, marked VARCHAR(60) AS (CONCAT(`né`, '_utf8mb4é', 'x')) VIRTUAL) CHARACTER SET utf8mb4
                 """);
         }
         var source = Values(_sourceDb);
@@ -245,20 +241,87 @@ public abstract class PackageRoundTripSharedTests
         Assert.That(Values(_targetDb), Is.EqualTo(source), "deployed to an empty database");
     }
 
-    // Bytes of another character set cannot be read back, so the text stays as the server shows it: that fails a
-    // deploy, where a guess would store another value and report success.
+    // The server keeps each literal's bytes in its own character set: text of another one than UTF-8 is written in hex. The
+    // UTF-16 'a' is ASCII bytes only, and used to arrive as two characters with success reported.
     [Test]
-    public void AGeneratedColumnHoldingNonAsciiTextOfAnotherCharacterSet_IsNotGuessed()
+    public void AGeneratedColumnHoldingTextOfOtherCharacterSets_DeploysAsItWasExtracted()
+    {
+        if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB shows the expression as SQL.");
+        string Values(string db)
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            Run(cmd, "INSERT INTO t (id) VALUES (1)");
+            cmd.CommandText = "SELECT CONCAT_WS(' | ', latin, bytes, gbk, wide, HEX(raw), mixed) FROM t";
+            return cmd.ExecuteScalar()?.ToString();
+        }
+
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            if (VersionOf(cmd).StartsWith("5.")) Assert.Ignore("MySQL 5.7 cuts the catalog's text at the first byte that is not UTF-8.");
+            Run(cmd, """
+                CREATE TABLE t (id INT NOT NULL PRIMARY KEY, latin VARCHAR(60) AS (CONCAT(id, _latin1 0xE9)) STORED,
+                  bytes VARCHAR(60) AS (HEX(_latin1 0x27E95C0A5C27C3A9)) VIRTUAL, gbk VARCHAR(60) AS (CONCAT(id, _gbk 0xD55C)) STORED,
+                  wide VARCHAR(60) AS (CONCAT(id, _utf16 0x0061)) VIRTUAL, raw VARBINARY(60) AS (CONCAT(_binary'é', _binary 0xFF00)) STORED,
+                  mixed VARCHAR(60) AS (CONCAT('é', _latin1 0xE9, 'it''s')) STORED) CHARACTER SET utf8mb4
+                """);
+        }
+        Extract("Tables");
+        var source = Values(_sourceDb);
+        Assert.That(source, Is.EqualTo("1é | 27E95C0A5C27C3A9 | 1誠 | 1a | C3A9FF00 | ééit's"), "the source holds what the test is about");
+
+        Quench();
+        Assert.That(Values(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
+    }
+
+    // A preview checks no expression on a copy, so it listed every such column of a database SchemaSmith had not deployed to.
+    [TestCase("utf8mb4")]
+    [TestCase("latin1")]
+    public void APreviewOfTheDatabaseAPackageCameFrom_ListsNoGeneratedColumn(string clientCharacterSet)
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            Run(cmd, $"SET NAMES {clientCharacterSet}");
+            Run(cmd, "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, s VARCHAR(60) AS (CONCAT(id, '-', '_word')) STORED, v VARCHAR(60) AS (CONCAT(id, 'x')) VIRTUAL)");
+        }
+        Extract("Tables");
+        Quench(_sourceDb, "--WhatIf");
+        Assert.That(_log.Where(l => l.Contains("MODIFY COLUMN")), Is.Empty);
+
+        // The same preview still shows a real change.
+        var table = Directory.GetFiles(_productPath, "*t.json", SearchOption.AllDirectories).Single(f => Path.GetFileName(Path.GetDirectoryName(f)) == "Tables");
+        File.WriteAllText(table, File.ReadAllText(table).Replace("_word", "_words"));
+        Quench(_sourceDb, "--WhatIf");
+        Assert.That(_log.Where(l => l.Contains("MODIFY COLUMN")), Has.Exactly(1).Contains("_words").And.None.Contains("`v`"));
+    }
+
+    // Packages extracted before such a literal could be read back hold the catalog's own text. It is not SQL, so it deploys
+    // only while the comparison still knows it for the live column.
+    [Test]
+    public void APackageHoldingTheCatalogsOwnText_StillFindsItsDatabaseUnchanged()
     {
         if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB shows the expression as SQL.");
         using (var conn = Open(_sourceDb))
         using (var cmd = conn.CreateCommand())
         {
-            if (VersionOf(cmd).StartsWith("5.")) Assert.Ignore("MySQL 5.7 shows no character set.");
-            Run(cmd, "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, g VARCHAR(60) CHARACTER SET utf8mb4 AS (CONCAT(id, _latin1'é')) STORED)");
+            if (Version.Parse(VersionOf(cmd).Split('-')[0]) < new Version(8, 0, 13)) Assert.Ignore("MySQL takes an expression default from 8.0.13.");
+            Run(cmd, "CREATE TABLE t (id INT NOT NULL PRIMARY KEY, d VARCHAR(60) DEFAULT (CONCAT('a', _latin1 0xE9)), g VARCHAR(60) AS (CONCAT(id, _latin1 0xE9)) STORED) CHARACTER SET utf8mb4");
         }
         Extract("Tables");
-        Assert.That(string.Concat(Directory.GetFiles(_productPath, "*t.json", SearchOption.AllDirectories).Select(File.ReadAllText)), Does.Contain(@"_latin1\\'"));
+        var table = Directory.GetFiles(_productPath, "*t.json", SearchOption.AllDirectories).Single(f => Path.GetFileName(Path.GetDirectoryName(f)) == "Tables");
+        var older = File.ReadAllText(table).Replace("concat('a',_latin1 0xE9)", @"concat(_utf8mb4\\'a\\',_latin1\\'é\\')")
+            .Replace("_latin1 0xE9", @"_latin1\\'é\\'");
+        Assert.That(older, Does.Not.Contain("0xE9").And.Contain(@"_utf8mb4\\'a\\',_latin1\\'é\\'").And.Contain(@"`id`,_latin1\\'é\\'"));
+        File.WriteAllText(table, older);
+
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero);
     }
 
     // Where the file system ignores case the second of each pair has a ~2 file, which every tool has to read.
@@ -404,7 +467,7 @@ public abstract class PackageRoundTripSharedTests
         });
     }
 
-    private void Quench(string database = null)
+    private void Quench(string database = null, string commandLine = "")
     {
         var errors = new List<string>();
         var exitCode = RunTool(database ?? _targetDb, errors, [], () =>
@@ -412,7 +475,7 @@ public abstract class PackageRoundTripSharedTests
             Schema.Checkpointing.FileCheckpointManager.GetFromFactory().DeleteCheckpoints(ProductName);
             SchemaQuench.Program.Main([]);
             return 0;
-        });
+        }, commandLine);
         Assert.Multiple(() =>
         {
             Assert.That(errors, Is.Empty);

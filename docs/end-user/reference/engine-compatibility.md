@@ -316,6 +316,11 @@ cannot know the code page and does not report these names. A package whose names
 because those letters are the same in every code page. A deploy run with `--ExitNonZeroOnWarning` that logs one of these
 lines, or the kept-table line, exits `1`.
 
+## Text in a generated column on MySQL 5.7
+
+- **Text that is not UTF-8 is not extracted.** For a literal such as `_latin1 0xE9` or `_binary 0xFF00` the MySQL 5.7 catalog cuts the column's expression short at the first byte that is not UTF-8. SchemaTongs then cannot read the table, says so and fails the run. Write the column in the package by hand. Text in UTF-8, with quotes, backslashes or accents, is extracted as it was written, and from MySQL 8.0 such literals are extracted in hex.
+- **A `latin1` table with such a column cannot be altered.** MySQL 5.7.44 refuses every later `ALTER TABLE`, SchemaSmith's or your own, with error 1270 (`Illegal mix of collations`) when a generated column there joins two or more literals that hold characters outside ASCII. MySQL 8.0.46 does not. Give the table the character set `utf8mb4`.
+
 ## Triggers and views on MySQL and MariaDB
 
 **Trigger names that differ only in case (MariaDB).** A server with `lower_case_table_names` at 1 creates both `Audit_In` and `audit_in`, and loses one of them the next time the scripts run. SchemaQuench refuses such a pair there, and at setting 2, before it changes anything; rename one. Plain SQL shows the server's fault: on a table `t (a INT)` run `CREATE TRIGGER Audit_In BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1`, `CREATE TRIGGER audit_in BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1`, then `DROP TRIGGER audit_in`. `INFORMATION_SCHEMA.TRIGGERS` now lists `audit_in`: the server dropped `Audit_In` (MariaDB 11.4.14).
