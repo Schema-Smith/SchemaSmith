@@ -1189,6 +1189,12 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         var selected = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var entry in Identifier.SplitDelimitedList(selectColumns, Platform.MySQL).Select(e => e.Trim()).Where(e => e.Length > 0))
         {
+            // A name with a space in it reads like a column and its alias.
+            if (columns.Contains(entry, StringComparer.OrdinalIgnoreCase))
+            {
+                selected.Add(entry);
+                continue;
+            }
             var aliased = AliasedColumnMySql.Match(entry);
             var name = Identifier.Unwrap(aliased.Success ? aliased.Groups["column"].Value : entry, Platform.MySQL);
             var renamed = aliased.Success && !name.Equals(Identifier.Unwrap(aliased.Groups["alias"].Value, Platform.MySQL), StringComparison.OrdinalIgnoreCase);
