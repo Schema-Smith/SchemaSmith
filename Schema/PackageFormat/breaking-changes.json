@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MySQL and MariaDB: `--WhatIf` and `--Drift` need `EVENT` on the database when the package declares events",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "Two templates that declare one table differently in the same database are refused",
       "packageFormat": true,
       "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],

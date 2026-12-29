@@ -2054,11 +2054,12 @@ public class SchemaTongsTests
             // reader for every call is safe precisely because Read() is keyed on the command -- it yields
             // a row to the EVENTS query and nothing to anything else, which is the discrimination
             // StubReaders exists to provide.
-            _command.ExecuteReader().Returns(_ => reader);
+            _command.ExecuteReader().Returns(_ => _command.CommandText == "SHOW CREATE EVENT `testdb`.`my_event`" ? ShownEvent() : reader);
 
             // The kindle gate's answers and the event JSON in one lambda -- see the note above on why
             // this cannot be layered on top of StubMySqlKindleGate.
-            var eventJson = "{\"Name\":\"my_event\",\"Schedule\":\"EVERY 1 HOUR\",\"Body\":\"SELECT 1\"}";
+            // The catalog's text, its escape already applied: the file must hold the body SHOW CREATE EVENT shows.
+            var eventJson = @"{""Name"":""my_event"",""Interval"":""1 HOUR"",""Definition"":""SELECT 'C:\\new'""}";
             var stamp = ForgeKindler.ComputeKindleStamp(Platform.MySQL);
             _command.ExecuteScalar().Returns(_ =>
             {
@@ -2079,11 +2080,21 @@ public class SchemaTongsTests
 
             _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Casting Event Structures")));
             _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Cast Json for event")));
-            _fileWrapper.Received().WriteAllText(Arg.Is<string>(s => s.Contains("my_event.json")), Arg.Any<string>());
+            _fileWrapper.Received().WriteAllText(Arg.Is<string>(s => s.Contains("my_event.json")),
+                Arg.Is<string>(s => (string)JsonText.ParseObject(s)["Definition"] == @"SELECT 'C:\\new'"));
 
             FactoryContainer.Clear();
             LogFactory.Clear();
         }
+    }
+
+    private static IDataReader ShownEvent()
+    {
+        var shown = Substitute.For<IDataReader>();
+        shown.Read().Returns(true, false);
+        shown.GetOrdinal("Create Event").Returns(3);
+        shown.GetString(3).Returns(@"CREATE DEFINER=`u`@`%` EVENT `my_event` ON SCHEDULE EVERY 1 HOUR ON COMPLETION NOT PRESERVE ENABLE DO SELECT 'C:\\new'");
+        return shown;
     }
 
     [Test]

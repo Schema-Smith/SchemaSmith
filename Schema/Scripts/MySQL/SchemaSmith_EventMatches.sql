@@ -11,7 +11,8 @@ CREATE FUNCTION `SchemaSmith_EventMatches`(
     p_ScheduleType VARCHAR(10) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_Interval VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_ExecuteAt VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     p_Starts VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_Ends VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_Status VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     p_Preserve TINYINT, p_Comment TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_Definition LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
-    p_TimeZone VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_SqlMode VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
+    p_TimeZone VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci, p_SqlMode VARCHAR(1024) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
+    p_LiveDefinition LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci
 )
 RETURNS TINYINT
 NOT DETERMINISTIC
@@ -132,6 +133,9 @@ BEGIN
     END WHILE;
   END IF;
 
+  -- p_LiveDefinition is the body as SHOW CREATE EVENT shows it: EVENT_DEFINITION shows a string literal with its escapes
+  -- already applied, so a body with a backslash in one never matched and was re-created on every deploy.
+  SET v_def = COALESCE(p_LiveDefinition, v_def);
   -- The body is compared with whitespace collapsed at the ends only. The server stores the body
   -- essentially verbatim, so anything more aggressive risks calling two genuinely different bodies equal.
   IF CAST(TRIM(COALESCE(p_Definition, '')) AS BINARY) <> CAST(TRIM(COALESCE(v_def, '')) AS BINARY) THEN RETURN 0; END IF;

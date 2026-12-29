@@ -2516,6 +2516,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
 
         SafeProgressLog("  Quenching scheduled events");
         if (DropRemovedEvents) SetEventsDeclaredElsewhere(tableCommand);
+        events = MySqlEventBody.Capture(tableCommand, _databaseName, events, gate => GateAllows(tableCommand, gate), SafeProgressLogWarn);
         var whatIf = _whatIfOnly ? 1 : 0;
         var dropRemoved = DropRemovedEvents ? 1 : 0;
         tableCommand.CommandText =
@@ -2535,7 +2536,16 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         foreach (var statement in statements)
         {
             tableCommand.CommandText = statement;
-            ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+            try
+            {
+                ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+            }
+            catch (MySqlConnector.MySqlException e) when (e.Number == 1227 && statement.StartsWith("DROP EVENT", StringComparison.Ordinal))
+            {
+                throw new RunFailedException($"The server refused {statement}: {e.Message.Trim().TrimEnd('.')}. MySQL lets only an account with SYSTEM_USER "
+                                             + "drop an event whose definer holds it. The event is unchanged. Deploy with an account that holds SYSTEM_USER, "
+                                             + "or drop the event with one and deploy again.", e);
+            }
         }
         _debugFileLocation = "";
     }

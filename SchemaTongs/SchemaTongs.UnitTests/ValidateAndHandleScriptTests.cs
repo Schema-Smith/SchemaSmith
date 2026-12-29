@@ -382,6 +382,36 @@ public class ValidateAndHandleScriptTests
         }
     }
 
+    // Without the body as it was written, the event would be extracted with another value and no error.
+    [Test]
+    public void AnEventWhoseBodyTheServerDoesNotShow_IsSkipped_AndTheRunExitsOne()
+    {
+        lock (FactoryContainer.SharedLockObject)
+        {
+            var tongs = CreateTongs(Platform.MySQL, validateScripts: false);
+            var flags = System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance;
+            typeof(SchemaTongs).GetField("_objectsToCast", flags)!.SetValue(tongs, Array.Empty<string>());
+            typeof(SchemaTongs).GetField("_templatePath", flags)!.SetValue(tongs, "template");
+
+            var command = Substitute.For<IDbCommand>();
+            var names = Substitute.For<IDataReader>();
+            names.Read().Returns(true, false);
+            names.GetString(0).Returns("nightly_cleanup");
+            var shown = Substitute.For<IDataReader>();
+            shown.Read().Returns(true, false);
+            shown.GetString(Arg.Any<int>()).Returns("");
+            command.ExecuteReader().Returns(_ => command.CommandText.StartsWith("SHOW CREATE EVENT", StringComparison.Ordinal) ? shown : names);
+            command.ExecuteScalar().Returns("{\"Name\":\"nightly_cleanup\",\"Definition\":\"SELECT 1\"}");
+
+            typeof(SchemaTongs).GetMethod("ScriptMySqlEvents", flags)!.Invoke(tongs, new object[] { command, "salesdb" });
+
+            Assert.That(tongs.ExitCode, Is.EqualTo(1));
+            _progressLog.Received().Warn(Arg.Is<string>(s => s.Contains("Event nightly_cleanup was not extracted")));
+
+            CleanUp();
+        }
+    }
+
     // An encrypted module cannot be scripted by anyone. It is skipped with a warning, and the run reports itself
     // incomplete (exit 1) because the package will not contain it.
     [Test]

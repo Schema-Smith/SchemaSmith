@@ -82,6 +82,34 @@ public abstract class PackageRoundTripSharedTests
         });
     }
 
+    // The body was read from INFORMATION_SCHEMA, which shows a literal's escapes already applied: C:\\new was extracted as
+    // C:\new and deployed with a line feed, and on MySQL it''s was extracted as it's, which does not deploy.
+    [Test]
+    public void AnEventWithEscapesInItsLiterals_DeploysAsItWasWritten_AndThenHasNothingToChange()
+    {
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            Run(cmd, "CREATE EVENT ev_escapes ON SCHEDULE EVERY 1 DAY STARTS '2030-01-01 00:00:00' DISABLE COMMENT 'é it''s DO \\\\' DO "
+                     + "BEGIN\n  -- it's a \"note\" \\ DO\n  SELECT 'C:\\\\new', 'it''s', 'q\\'q', \"say \"\"hi\"\"\", 'é 日本';\nEND");
+            Run(cmd, "SET sql_mode = 'ANSI_QUOTES'");
+            Run(cmd, "CREATE EVENT \"do `it\" ON SCHEDULE AT '2037-01-01 00:00:00' ON COMPLETION PRESERVE DISABLE DO SELECT ' DO \\\\ ' AS \"a\"");
+        }
+        var source = Events(_sourceDb);
+        Assert.That(source, Has.Count.EqualTo(2).And.Some.Contains(@"'C:\\new', 'it''s', 'q\'q'"), "the source holds what the test is about");
+
+        Extract("Events");
+        Quench();
+        Assert.That(Events(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+
+        Quench();
+        Assert.Multiple(() =>
+        {
+            Assert.That(Events(_targetDb), Is.EqualTo(source));
+            Assert.That(_log.Where(l => l.Contains(" event `")), Is.Empty, "a redeploy finds nothing to change");
+        });
+    }
+
     // What 2.8.0 left behind: the comment C:\new stored with a line feed, reported as deployed.
     [Test]
     public void AnEventCreatedWithItsBackslashesLost_IsPutRightByTheNextDeploy()
@@ -353,7 +381,7 @@ public abstract class PackageRoundTripSharedTests
             while (reader.Read()) events.Add((reader.GetString(0), reader.GetString(1)));
         return events.Select(e =>
         {
-            cmd.CommandText = $"SHOW CREATE EVENT `{e.Name}`";
+            cmd.CommandText = $"SHOW CREATE EVENT `{e.Name.Replace("`", "``")}`";
             using var reader = cmd.ExecuteReader();
             reader.Read();
             return $"[{e.Comment}] {reader["sql_mode"]} {reader["time_zone"]} {reader["Create Event"]}";

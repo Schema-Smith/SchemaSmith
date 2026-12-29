@@ -36,6 +36,9 @@ BEGIN
     -- TIME_ZONE and SQL_MODE are part of the event: the schedule is read in that zone and the body runs under
     -- that mode. SYSTEM is the server's own zone and is left out; the mode is always emitted, as the engine
     -- reports it.
+    --
+    -- Definition is the catalog's text, with the escapes in its string literals already applied. SchemaTongs puts the
+    -- body SHOW CREATE EVENT shows in its place, which a procedure cannot read.
     SELECT JSON_REMOVE(
         JSON_OBJECT(
             'Name', e.EVENT_NAME,

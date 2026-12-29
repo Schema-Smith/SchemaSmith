@@ -413,6 +413,46 @@ public class QuenchStepOrderTests
         });
     }
 
+    // The procedure cannot read SHOW CREATE EVENT, so the deploy records the live bodies before it calls it, in a preview too.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void TheLiveEventBodies_AreRecordedBeforeTheEventsAreCompared(bool whatIf)
+    {
+        var shown = new DataTable();
+        shown.Columns.Add("Create Event");
+        shown.Rows.Add(@"CREATE DEFINER=`u`@`%` EVENT `x` ON SCHEDULE EVERY 1 DAY ON COMPLETION NOT PRESERVE ENABLE DO SELECT 'C:\\new'");
+
+        var sent = RunWith(Platform.MySQL, RichTemplate(Platform.MySQL), whatIf,
+            readerFor: text => text == "SHOW CREATE EVENT `db`.`x`" ? shown.CreateDataReader() : null).Statements;
+
+        var recorded = sent.FindIndex(s => s.Contains("INSERT INTO _SchemaSmith_LiveEventBodies") && s.Contains(@"SELECT ''C:\\\\new''"));
+        Assert.That(recorded, Is.GreaterThanOrEqualTo(0).And.LessThan(sent.FindIndex(s => s.Contains("CALL SchemaSmith_EventQuench"))));
+    }
+
+    // The server's own message names neither the event nor the reason.
+    [Test]
+    public void AnEventWhoseDefinerThisAccountMayNotReplace_IsNamedInTheFailure()
+    {
+        const string drop = "DROP EVENT IF EXISTS `db`.`x`";
+        var statements = new DataTable();
+        statements.Columns.Add("Statement");
+        statements.Rows.Add(drop);
+        var refused = (MySqlConnector.MySqlException)Activator.CreateInstance(typeof(MySqlConnector.MySqlException),
+            System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
+            [(MySqlConnector.MySqlErrorCode)1227, "Access denied; you need (at least one of) the SYSTEM_USER privilege(s) for this operation"], null);
+        DatabaseQuench quench = null;
+
+        RunWith(Platform.MySQL, RichTemplate(Platform.MySQL), whatIf: false, expectSuccess: false, capture: q => quench = q,
+            readerFor: text => text.Contains("CALL SchemaSmith_EventQuench") ? statements.CreateDataReader() : null,
+            onExecute: c => { if (c.CommandText == drop) throw refused!; });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(quench.QuenchSuccessful, Is.False);
+            Assert.That(quench.LastFailure?.ToString(), Does.Contain(drop).And.Contains("Deploy with an account that holds SYSTEM_USER"));
+        });
+    }
+
     // The step names checkpoint files written by earlier versions carry. A resume reads them back, so none may be renamed,
     // dropped or given to another step.
     private static readonly string[] FrozenCheckpointNames =

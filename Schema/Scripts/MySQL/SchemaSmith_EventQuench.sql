@@ -181,12 +181,19 @@ BEGIN
         END LOOP;
     END;
 
+    -- The caller fills this from SHOW CREATE EVENT, which a procedure cannot read; an event it does not list is compared
+    -- with the catalog's text. Dropped below, so a later call never compares with this call's bodies.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_LiveEventBodies (Name VARCHAR(64) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Definition LONGTEXT NOT NULL)
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+
     -- Decide "changed" ONCE and store it. Calling the comparison inline in four places would re-evaluate
     -- it against a catalog that the earlier statements have already altered.
-    UPDATE _SchemaSmith_Events
+    UPDATE _SchemaSmith_Events e
     SET Changed = CASE WHEN SchemaSmith_EventMatches(p_DatabaseName, Name, ScheduleType, `Interval`,
                                                      ExecuteAt, Starts, Ends, Status, Preserve,
-                                                     Comment, Definition, TimeZone, SqlModeCanonical) = 1 THEN 0 ELSE 1 END;
+                                                     Comment, Definition, TimeZone, SqlModeCanonical,
+                                                     (SELECT l.Definition FROM _SchemaSmith_LiveEventBodies l WHERE l.Name = e.Name COLLATE utf8mb4_bin)) = 1 THEN 0 ELSE 1 END;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LiveEventBodies;
 
     -- One line per event the deploy changes, previewed or not: the DDL runs from the caller, which logs nothing per event.
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -194,7 +201,13 @@ BEGIN
                CONCAT(IF(EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.EVENTS ie
                                   WHERE ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
                                     AND CONVERT(ie.EVENT_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci),
-                         '  Replace changed event `', '  Create event `'), e.Name, '`')
+                         '  Replace changed event `', '  Create event `'), e.Name, '`',
+                      -- The body runs with the definer's rights, and the account that creates the event becomes its definer.
+                      COALESCE((SELECT CONCAT(': its definer changes from ', CONVERT(ie.DEFINER USING utf8mb4), ' to ', CONVERT(CURRENT_USER() USING utf8mb4))
+                                  FROM INFORMATION_SCHEMA.EVENTS ie
+                                 WHERE ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                   AND CONVERT(ie.EVENT_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
+                                   AND CAST(CONVERT(ie.DEFINER USING utf8mb4) AS BINARY) <> CAST(CONVERT(CURRENT_USER() USING utf8mb4) AS BINARY)), ''))
           FROM _SchemaSmith_Events e WHERE e.ShouldApply = 1 AND e.Changed = 1 ORDER BY e.Id;
 
     -- ---- create or replace ------------------------------------------------------------------------

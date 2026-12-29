@@ -1,8 +1,10 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Data;
+using Newtonsoft.Json;
 using NUnit.Framework;
 using Schema.DataAccess;
 using Schema.Domain;
@@ -90,9 +92,12 @@ public abstract class ScheduledEventSharedTests
     /// of statements, and the caller executes them. MySQL cannot PREPARE event DDL (1295), so the
     /// procedure physically cannot run it itself -- see the comment on SchemaSmith_EventQuench.
     /// </summary>
-    private void Deploy(string eventsJson, bool dropRemoved = false, bool whatIf = false)
+    private List<string> Deploy(string eventsJson, bool dropRemoved = false, bool whatIf = false)
     {
-        var json = (eventsJson ?? "[]").Replace("'", "''");
+        var warnings = new List<string>();
+        string json;
+        using (var cmd = _connection.CreateCommand())
+            json = MySqlEventBody.Capture(cmd, MainDb, eventsJson ?? "[]", _ => true, warnings.Add).Replace("\\", "\\\\").Replace("'", "''");
         var statements = new System.Collections.Generic.List<string>();
         using (var cmd = _connection.CreateCommand())
         {
@@ -104,6 +109,84 @@ public abstract class ScheduledEventSharedTests
                 if (!reader.IsDBNull(0)) statements.Add(reader.GetString(0));
         }
         foreach (var s in statements) Exec(s);
+        return warnings;
+    }
+
+    private string LiveBody()
+    {
+        using var cmd = _connection.CreateCommand();
+        return MySqlEventBody.Read(cmd, MainDb, EventName);
+    }
+
+    private static string WithBody(string body, string interval = "1 DAY") =>
+        EventJson(interval: interval, body: JsonConvert.ToString(body)[1..^1]);
+
+    // INFORMATION_SCHEMA shows a literal's escapes already applied, so a body with one never matched: the event was dropped
+    // and re-created, its schedule reset, on every deploy.
+    [TestCase(@"SET @ss_noop = 'C:\\new'", TestName = "ABodyWithABackslash_RedeploysAsUnchanged")]
+    [TestCase("SET @ss_noop = 'it''s'", TestName = "ABodyWithADoubledQuote_RedeploysAsUnchanged")]
+    [TestCase("SET @ss_noop = \"say \"\"hi\"\"\"", TestName = "ABodyWithADoubledDoubleQuote_RedeploysAsUnchanged")]
+    [TestCase(@"SET @ss_noop = 'é 日本 \\'", TestName = "ABodyWithNonAsciiText_RedeploysAsUnchanged")]
+    [TestCase("BEGIN\n  -- it's a \"note\" \\ DO\n  SET @ss_noop = 'a\\\\b''c';\nEND", TestName = "AMultiLineBody_RedeploysAsUnchanged")]
+    public void ABodyWithEscapes_IsStoredAsDeclared_AndRedeploysAsUnchanged(string body)
+    {
+        Deploy(WithBody(body));
+        Assert.That(LiveBody(), Is.EqualTo(body));
+        Exec($"DELETE FROM SchemaSmith_ChangeAudit WHERE ObjectName LIKE '%{EventName}%'");
+
+        var warnings = Deploy(WithBody(body));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AuditCount("created"), Is.Zero, "the event was re-created");
+            Assert.That(warnings, Is.Empty);
+        });
+    }
+
+    [TestCase("SET @ss_noop = 1;")]
+    [TestCase("\n  SET @ss_noop = 1\r\n")]
+    public void ABodyWithATerminatorOrLineBreaksAtItsEnds_RedeploysAsUnchanged(string body)
+    {
+        Deploy(WithBody(body));
+        Exec($"DELETE FROM SchemaSmith_ChangeAudit WHERE ObjectName LIKE '%{EventName}%'");
+
+        Deploy(WithBody(body));
+
+        Assert.That(AuditCount("created"), Is.Zero, "the event was re-created");
+    }
+
+    // The body runs with the definer's rights, so an event that takes another definer says so.
+    [Test]
+    public void ReplacingAnotherAccountsEvent_SaysItsDefinerChanges()
+    {
+        Exec($"CREATE DEFINER = 'ss_other'@'%' EVENT `{MainDb}`.`{EventName}` ON SCHEDULE EVERY 1 DAY DISABLE DO SET @ss_noop = 1");
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        Deploy(EventJson(interval: "6 HOUR"));
+
+        Assert.That(ScalarStr($"SELECT Message FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{EventName}%'"),
+            Does.Contain("Replace changed event").And.Contains("its definer changes from ss_other@% to "));
+    }
+
+    // What 2026.12.0 extracted. Replacing the event with it would store another value, or fail after the event was dropped.
+    [TestCase("1 DAY", 0)]
+    [TestCase("6 HOUR", 1)]
+    public void ABodyExtractedWithItsEscapesApplied_KeepsTheServersBody(string interval, int replaced)
+    {
+        const string body = @"SET @ss_noop = 'C:\\new it''s'";
+        Deploy(WithBody(body));
+        var extracted = EventField("EVENT_DEFINITION");
+        Assert.That(extracted, Is.Not.EqualTo(body), "precondition: the catalog shows the escapes applied");
+        Exec($"DELETE FROM SchemaSmith_ChangeAudit WHERE ObjectName LIKE '%{EventName}%'");
+
+        var warnings = Deploy(WithBody(extracted, interval));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LiveBody(), Is.EqualTo(body));
+            Assert.That(AuditCount("created"), Is.EqualTo(replaced));
+            Assert.That(warnings, Has.Count.EqualTo(1));
+        });
     }
 
     private long EventCount() => Scalar(

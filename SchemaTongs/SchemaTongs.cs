@@ -4775,6 +4775,23 @@ SELECT EVENT_NAME
             }
 
             var eventObj = JsonText.Deserialize<MySqlEvent>(eventJson);
+            string body;
+            try
+            {
+                body = MySqlEventBody.Read(command, targetSchema, name);
+            }
+            catch (RunFailedException ex)
+            {
+                body = null;
+                _progressLog.Warn($"    {ex.Message}");
+            }
+            if (body == null)
+            {
+                _progressLog.Warn($"    Event {name} was not extracted. Any file it has in the package is kept as it was, and the package is not up to date for it.");
+                _stats.SkippedObjects++;
+                continue;
+            }
+            eventObj.Definition = body;
             var fileName = EncodeFileName(name, ".json");
             var file = ResolveOutputPath(castPath, fileName);
             WritePackageObject(file, eventObj, "events");
