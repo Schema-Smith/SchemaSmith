@@ -46,6 +46,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _createdBy = null;
         _otherCaseFolderFor = null;
         _noteColumnIn.Clear();
+        _settingsOff.Clear();
         _gates.Clear();
         _expectedExit = 0;
         Db = $"shareddb_{Guid.NewGuid():N}"[..20];
@@ -117,6 +118,19 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _expectedExit = 2;
 
         Deploy("v2", templates: ["Main"], ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+
+        Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"));
+    }
+
+    [Test]
+    public void TwoTemplatesDeclaringOneTableDifferently_Deploy_WhenTheSettingsKeepWhatOneLeavesOut()
+    {
+        _noteColumnIn.Add("Tenant");
+        _settingsOff.AddRange(["DropColumnsRemovedFromProduct", "DropIndexesRemovedFromProduct"]);
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+        Exec(Db, $"INSERT INTO {Qualified("p_a")} (id, code, note) VALUES (1, 'keep me', 'and me')");
+
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
 
         Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"));
     }
@@ -284,6 +298,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
 
     private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
     private (string Template, string Database)? _createdBy;
+    private readonly System.Collections.Generic.List<string> _settingsOff = [];
     private string? _otherCaseFolderFor;
     private readonly System.Collections.Generic.HashSet<string> _noteColumnIn = [];
     private readonly System.Collections.Generic.Dictionary<string, string> _gates = [];
@@ -332,6 +347,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
             }
             config["SchemaPackagePath"] = package;
             foreach (var (name, value) in Settings) config[name] = value;
+            foreach (var name in _settingsOff) config[name] = "false";
             try
             {
                 Program.Main([]);
@@ -342,7 +358,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
             {
                 TemplateTargetsTestSupport.ClearTargetFilters(config);
                 TemplateTargetsTestSupport.ClearTemplateTargets(config);
-                foreach (var (name, _) in Settings) config[name] = null;
+                foreach (var name in Settings.Select(s => s.Name).Concat(_settingsOff)) config[name] = null;
                 config["SchemaPackagePath"] = string.Empty;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();

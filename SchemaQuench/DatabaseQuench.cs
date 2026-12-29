@@ -165,6 +165,8 @@ public partial class DatabaseQuench
 
     /// <summary>The product's other templates that deploy to this database, each with its iteration schema or "".</summary>
     public IReadOnlyList<(Template Template, string Schema)> TemplatesSharingTheDatabase { get; init; } = [];
+    /// <summary>Whether a template's settings drop what its files leave out, by the setting's name; before a table's own setting.</summary>
+    public Func<Template, string, bool> DropSettingOf { get; init; } = (_, _) => true;
 
     // #417. NULL is the unmanaged contract, so an unset default is the SQL literal, never '' -- an empty string
     // names a filegroup that does not exist and would fail every CDC table in the template.
@@ -1430,7 +1432,7 @@ public partial class DatabaseQuench
     private List<List<DeclaredObject>> _tablesOthersDeclareDifferently;
 
     private List<List<DeclaredObject>> TablesOthersDeclareDifferently => _tablesOthersDeclareDifferently ??=
-        _updateTables ? TablesDeclaredDifferently.Candidates(_template, _schemaName, TemplatesSharingTheDatabase, _product.Platform) : [];
+        _updateTables ? TablesDeclaredDifferently.Candidates(_template, _schemaName, TemplatesSharingTheDatabase, _product.Platform, DropSettingOf) : [];
 
     private void RefuseDuplicateDeclarations(IDbCommand command, string whatChanged)
     {
@@ -1439,7 +1441,7 @@ public partial class DatabaseQuench
         var tables = DuplicateDeclarations.Messages(command, _product.Platform, version, TablesOthersDeclareDifferently, ResolveFolderGateExpression);
         if (tables.Count > 0)
             throw new RunFailedException($"Template '{_template.Name}' and another template of the product declare the same table differently in this database: "
-                                         + $"{string.Join("; ", tables)}. Each would drop the columns, indexes and constraints that only the other declares. Declare the table in one "
+                                         + $"{string.Join("; ", tables)}. Each would drop what only the other declares, or change back what both declare. Declare the table in one "
                                          + $"template, give both files the same definition, or make their ShouldApplyExpressions exclusive. {whatChanged}");
         var messages = DuplicateDeclarations.Messages(command, _product.Platform, version, DuplicateCandidates, ResolveFolderGateExpression);
         if (messages.Count == 0) return;

@@ -8,7 +8,7 @@
       "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],
       "where": "Tables/*.json",
       "properties": [ "Name" ],
-      "fingerprint": "The same table in the Tables folders of two templates that deploy to one database, where one file has a column, index or constraint the other lacks, or gives one another type or option. Until 2027.1.0 each template dropped what only the other declares; from 2027.1.0 the deploy is refused.",
+      "fingerprint": "The same table in the Tables folders of two templates that deploy to one database, where one file has a column, index or constraint the other lacks, or gives one another type or option. Until 2027.1.0 each template dropped what only the other declares; from 2027.1.0 the deploy is refused, unless the Drop...RemovedFromProduct settings keep what one file leaves out.",
       "rewrite": "Put every column, index and constraint in one template's file and delete the other, or give both files the same definition."
     },
     {
