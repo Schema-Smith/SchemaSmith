@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text.RegularExpressions;
+using System.Threading;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
 using NUnit.Framework;
@@ -70,7 +71,7 @@ public class QuenchStepOrderTests
     internal static Recording RunWith(Platform platform, Template template, bool whatIf, bool updateTables = true, bool deliverData = false, ICheckpointing checkpointing = null,
         Action<IConfigurationRoot> configure = null, Action<IDbCommand> onExecute = null, bool expectSuccess = true, Action<DatabaseQuench> capture = null,
         Action<IDbConnectionFactory, IDbConnection> configureFactory = null, ChangeAuditCapture changeAudit = null, Func<string, IDataReader> readerFor = null, string serverVersion = null,
-        Func<string, object> scalarFor = null)
+        Func<string, object> scalarFor = null, Action<string> onCommandText = null)
     {
         var recording = new Recording();
         FactoryContainer.Register<IFile>(Substitute.For<IFile>());
@@ -81,38 +82,49 @@ public class QuenchStepOrderTests
         configure?.Invoke(config);
         FactoryContainer.Register<IConfigurationRoot>(config);
 
-        var command = Substitute.For<IDbCommand>();
         var connection = Substitute.For<IDbConnection>();
         connection.Database.Returns("db");
-        connection.CreateCommand().Returns(command);
-        command.Connection.Returns(connection);
-        command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
-        command.CreateParameter().Returns(_ => Substitute.For<IDbDataParameter>());
-        command.ExecuteNonQuery().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return 0; });
-        command.ExecuteScalar().Returns(_ =>
+        connection.CreateCommand().Returns(_ => NewCommand());
+
+        void Record(string text)
         {
-            var text = command.CommandText ?? "";
-            recording.Statements.Add(text);
-            onExecute?.Invoke(command);
-            if (text == TargetVersionDetector.GetVersionQuery(platform))
-                return serverVersion ?? platform switch
-                {
-                    Platform.SqlServer => "16.0.4135.4",
-                    Platform.PostgreSQL => "160004",
-                    Platform.MariaDb => "11.4.5-MariaDB",
-                    _ => "8.4.3",
-                };
-            if (text.Contains("compatibility_level")) return 160;
-            if (text.Contains("HAS_PERMS_BY_NAME")) return 1;
-            if (text.Contains("/*baseline*/")) return true;
-            // The deploy lock, free: sp_getapplock's 0, pg_try_advisory_lock's true, GET_LOCK's 1.
-            if (text.Contains("sp_getapplock")) return 0;
-            if (text.Contains("pg_try_advisory_lock")) return true;
-            if (text.Contains("GET_LOCK(")) return 1L;
-            return scalarFor?.Invoke(text);
-        });
-        command.ExecuteReader().Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
-        command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { recording.Statements.Add(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
+            lock (recording.Statements) recording.Statements.Add(text);
+        }
+
+        IDbCommand NewCommand()
+        {
+            var command = Substitute.For<IDbCommand>();
+            command.Connection.Returns(connection);
+            command.When(c => c.CommandText = Arg.Any<string>()).Do(ci => onCommandText?.Invoke(ci.ArgAt<string>(0)));
+            command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
+            command.CreateParameter().Returns(_ => Substitute.For<IDbDataParameter>());
+            command.ExecuteNonQuery().Returns(_ => { Record(command.CommandText ?? ""); onExecute?.Invoke(command); return 0; });
+            command.ExecuteScalar().Returns(_ =>
+            {
+                var text = command.CommandText ?? "";
+                Record(text);
+                onExecute?.Invoke(command);
+                if (text == TargetVersionDetector.GetVersionQuery(platform))
+                    return serverVersion ?? platform switch
+                    {
+                        Platform.SqlServer => "16.0.4135.4",
+                        Platform.PostgreSQL => "160004",
+                        Platform.MariaDb => "11.4.5-MariaDB",
+                        _ => "8.4.3",
+                    };
+                if (text.Contains("compatibility_level")) return 160;
+                if (text.Contains("HAS_PERMS_BY_NAME")) return 1;
+                if (text.Contains("/*baseline*/")) return true;
+                // The deploy lock, free: sp_getapplock's 0, pg_try_advisory_lock's true, GET_LOCK's 1.
+                if (text.Contains("sp_getapplock")) return 0;
+                if (text.Contains("pg_try_advisory_lock")) return true;
+                if (text.Contains("GET_LOCK(")) return 1L;
+                return scalarFor?.Invoke(text);
+            });
+            command.ExecuteReader().Returns(_ => { Record(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
+            command.ExecuteReader(Arg.Any<CommandBehavior>()).Returns(_ => { Record(command.CommandText ?? ""); onExecute?.Invoke(command); return readerFor?.Invoke(command.CommandText ?? "") ?? new DataTable().CreateDataReader(); });
+            return command;
+        }
 
         var factory = Substitute.For<IDbConnectionFactory>();
         factory.GetDbConnection(Arg.Any<string>()).Returns(connection);
@@ -162,6 +174,27 @@ public class QuenchStepOrderTests
             Assert.That(Procedures(run.Statements).Contains("PutBackComputedColumns"), Is.EqualTo(putsBack));
             checkpoints.Received(putsBack ? 1 : 0).ForgetStep(Arg.Any<TrackingScope>(), CheckpointNames.ModifiedTables);
         });
+    }
+
+    // The status monitor polls on its own thread and connection. With one command for every connection its text replaced the
+    // deploy's between the set and the call, and the step was missing from the recording on a busy machine.
+    [Test]
+    public void AStatusPollDuringAStep_LeavesTheStepInTheRecording()
+    {
+        var polled = new ManualResetEventSlim();
+        var parsing = false;
+        var recording = RunWith(Platform.MySQL, RichTemplate(Platform.MySQL), whatIf: false, onCommandText: text =>
+        {
+            if (text.Contains("SchemaSmith_ParseTableJson"))
+            {
+                parsing = true;
+                polled.Wait(TimeSpan.FromSeconds(10));
+            }
+            else if (Volatile.Read(ref parsing)) polled.Set();
+        });
+
+        Assert.That(polled.IsSet, Is.True, "setup: the monitor polled while the step was about to run");
+        Assert.That(Procedures(recording.Statements), Does.Contain("ParseTableJson"));
     }
 
     // The work unit's extra connections open inside the try whose finally releases them: when one fails to open, those
