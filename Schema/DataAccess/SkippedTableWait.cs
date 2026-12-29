@@ -166,7 +166,7 @@ public static class SkippedTableWait
     {
         using var command = connection.CreateCommand();
         command.CommandText = $"CREATE TEMPORARY TABLE IF NOT EXISTS {UnopenableTables} (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) "
-                              + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4; "
+                              + "ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4; "
                               + $"INSERT IGNORE INTO {UnopenableTables} (TABLE_NAME) VALUES ('{table.Table.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("'", "''", StringComparison.Ordinal)}')";
         command.ExecuteNonQuery();
     }

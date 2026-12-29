@@ -24,7 +24,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_LivePrimaryKeys (
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         NormColumns TEXT
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_LivePrimaryKeys (TableKey, NormColumns)
     SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME),
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`',
@@ -40,7 +40,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_LiveTables (
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     -- Read after the key snapshot, through a listing that raises for a table another session's DDL holds: such a table
     -- may have been skipped by the read above as well. MariaDB's system-versioned tables are base tables too.
     CALL SchemaSmith_ListTablesOrRaise(p_DatabaseName);
@@ -61,7 +61,7 @@ BEGIN
         NewColumns TEXT,
         AutoIncrementColumn VARCHAR(128) COLLATE utf8mb4_bin DEFAULT NULL,
         ForeignKeyBlocks TINYINT NOT NULL DEFAULT 0
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_PrimaryKeyStmts (TableName, TableKey, AuditName, HasKey, KeyColumns, NewColumns)
     SELECT lt.TableName, i.TableKey,
            CONCAT(lt.TableName, '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
@@ -85,7 +85,7 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         KEY ix_lead (TableKey, ColumnKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF EXISTS (SELECT 1 FROM _SchemaSmith_PrimaryKeyStmts WHERE AutoIncrementColumn IS NOT NULL) THEN
         INSERT INTO _SchemaSmith_LeadingIndexColumns (TableKey, ColumnKey)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.COLUMN_NAME)
@@ -107,14 +107,14 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         Cols TEXT,
         KEY ix_fkcols (TableKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PkOtherIndexColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_PkOtherIndexColumns (
         RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         Cols TEXT,
         KEY ix_idxcols (TableKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF EXISTS (SELECT 1 FROM _SchemaSmith_PrimaryKeyStmts WHERE HasKey = 1) THEN
         -- MySQL refuses the replacement over a key it was not shown (1553, even with foreign_key_checks off; measured on
         -- 5.7), and the handler below then keeps the key, as it does for one this read finds; so MySQL does not wait for a

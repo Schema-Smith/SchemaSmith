@@ -68,7 +68,7 @@ BEGIN
             DeleteRule VARCHAR(64) NOT NULL,
             UpdateRule VARCHAR(64) NOT NULL,
             PRIMARY KEY (ChildSchema, ChildTable, KeyName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         SET v_SavedChecks = @@SESSION.foreign_key_checks;
         SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys);
         WHILE v_SaId IS NOT NULL DO

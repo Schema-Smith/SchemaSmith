@@ -155,7 +155,7 @@ BEGIN
         OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
         KEY ix_tables_name (TableName),
         KEY ix_tables_key (TableKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- First, insert all tables from JSON with NewTable = 0 (assume existing)
     -- The NOT EXISTS check against INFORMATION_SCHEMA is done separately via UPDATE
@@ -256,7 +256,7 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ExistingTables;
     CREATE TEMPORARY TABLE _SchemaSmith_ExistingTables (
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     INSERT IGNORE INTO _SchemaSmith_ExistingTables (TableKey)
     SELECT TableKey FROM _SchemaSmith_CatTables
@@ -333,7 +333,7 @@ BEGIN
         VariantName VARCHAR(128) DEFAULT NULL,
         KEY ix_columns_table_name (TableName, ColumnName),
         KEY ix_columns_key (TableKey, ColumnKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_ColOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_ColOuterIdx = 0;
@@ -792,7 +792,7 @@ BEGIN
         EndColumn VARCHAR(130) DEFAULT NULL,
         EndScript TEXT DEFAULT NULL,
         LiveEndColumn VARCHAR(130) DEFAULT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF SchemaSmith_SupportsSystemVersioning() = 1 THEN
         INSERT INTO _SchemaSmith_SystemPeriods (TableName, StartColumn, StartScript)
         SELECT c.TableName, c.ColumnName, c.ColumnScript FROM _SchemaSmith_Columns c WHERE c.SystemTimeRole = 'ROWSTART';
@@ -836,7 +836,7 @@ BEGIN
         GeneratedExpression TEXT NOT NULL,
         DependencyLevel INT DEFAULT 0,
         PRIMARY KEY (TableName, ColumnName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     CREATE TEMPORARY TABLE _SchemaSmith_GenColDeps2 (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
@@ -845,7 +845,7 @@ BEGIN
         GeneratedExpression TEXT NOT NULL,
         DependencyLevel INT DEFAULT 0,
         PRIMARY KEY (TableName, ColumnName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Copy generated columns to first helper table
     INSERT INTO _SchemaSmith_GenColDeps (TableName, ColumnName, ColumnNameStripped, GeneratedExpression)
@@ -952,7 +952,7 @@ BEGIN
         VariantName VARCHAR(128) DEFAULT NULL,
         KEY ix_indexes_table_name (TableName, IndexName),
         KEY ix_indexes_key (TableKey, IndexKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_IxOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_IxOuterIdx = 0;
@@ -1026,7 +1026,7 @@ BEGIN
         ShouldApplyExpression VARCHAR(4000) DEFAULT NULL,
         VariantName VARCHAR(128) DEFAULT NULL,
         KEY ix_fks_table_name (TableName, KeyName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_FkOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_FkOuterIdx = 0;
@@ -1076,7 +1076,7 @@ BEGIN
         ShouldApplyExpression VARCHAR(4000) DEFAULT NULL,
         VariantName VARCHAR(128) DEFAULT NULL,
         KEY ix_checks_table_name (TableName, ConstraintName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_ChkOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_ChkOuterIdx = 0;
@@ -1139,7 +1139,7 @@ BEGIN
         ShouldApplyExpression VARCHAR(4000) DEFAULT NULL,
         VariantName VARCHAR(128) DEFAULT NULL,
         KEY ix_ft_table_name (TableName, IndexName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_FtOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_FtOuterIdx = 0;
@@ -1180,7 +1180,7 @@ BEGIN
         StartColumn VARCHAR(128) NOT NULL,
         EndColumn VARCHAR(128) NOT NULL,
         KEY ix_pd_table_name (TableName, PeriodName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_PdOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_PdOuterIdx = 0;
@@ -1245,7 +1245,7 @@ BEGIN
         PartitionValues TEXT DEFAULT NULL,
         PartitionComment TEXT DEFAULT NULL,
         KEY ix_pt_table_name (TableName, Ordinal)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_PdOuterCnt = JSON_LENGTH(p_TableDefinitions);
     SET v_PdOuterIdx = 0;
@@ -1280,7 +1280,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ShouldApplyEval (
         EvalId INT AUTO_INCREMENT PRIMARY KEY,
         EvalSql TEXT NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Columns: UPDATE ... SET ShouldApply = 0 WHERE NOT (expression)
     -- Scoped by RowId so each generated UPDATE targets exactly the source row whose expression

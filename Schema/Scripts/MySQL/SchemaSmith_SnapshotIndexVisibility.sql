@@ -38,7 +38,7 @@ BEGIN
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         IsVisible TINYINT NOT NULL DEFAULT 1,
         PRIMARY KEY (TableName, IndexName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     IF SchemaSmith_ServerVersionNum() >= 800 THEN
         INSERT INTO _SchemaSmith_ExistingIndexVisibility (TableName, IndexName, IsVisible)

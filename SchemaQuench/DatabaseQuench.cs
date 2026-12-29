@@ -2043,7 +2043,7 @@ EXEC [{db}].SchemaSmith.ChangeTrackingQuench @WhatIf = {SqlFlag(_whatIfOnly)}";
         try
         {
             tableCommand.CommandText = mySql
-                ? "CREATE TEMPORARY TABLE _SchemaSmith_WorkingTableCheck (x INT); DROP TEMPORARY TABLE _SchemaSmith_WorkingTableCheck"
+                ? "CREATE TEMPORARY TABLE _SchemaSmith_WorkingTableCheck (x INT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC; DROP TEMPORARY TABLE _SchemaSmith_WorkingTableCheck"
                 : "CREATE TEMPORARY TABLE schemasmith_working_table_check (x int); DROP TABLE schemasmith_working_table_check";
             tableCommand.ExecuteNonQuery();
         }
@@ -2291,7 +2291,7 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
     {
         tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TablesDeclaredElsewhere; " +
                                    "CREATE TEMPORARY TABLE _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL) " +
-                                   "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+                                   "ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
         tableCommand.ExecuteNonQuery();
         if (TablesDeclaredElsewhere.Count == 0) return;
         tableCommand.CommandText = "INSERT INTO _SchemaSmith_TablesDeclaredElsewhere (TableName) VALUES " +

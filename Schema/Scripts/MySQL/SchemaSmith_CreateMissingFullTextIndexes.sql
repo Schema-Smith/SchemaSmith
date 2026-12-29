@@ -70,7 +70,7 @@ BEGIN
         -- each row materializes as its own standalone ALTER TABLE ... ADD FULLTEXT INDEX statement.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FTCreateStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_FTCreateStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, AuditName VARCHAR(257), TableRef TEXT, DisplayName TEXT)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_FTCreateStmts (Stmt, AuditName, TableRef, DisplayName)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', ft.TableName,
                       ' ADD FULLTEXT INDEX ', ft.IndexName,

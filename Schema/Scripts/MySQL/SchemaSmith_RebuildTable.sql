@@ -815,7 +815,7 @@ BEGIN
         Declared TINYINT NOT NULL DEFAULT 0,
         Need VARCHAR(500),
         Stmt TEXT
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RebuildInboundFkColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_RebuildInboundFkColumns (
@@ -826,7 +826,7 @@ BEGIN
         ConstraintName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL,
         ColumnName VARCHAR(64) NOT NULL,
         ColumnKey VARCHAR(260) COLLATE utf8mb4_bin
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RebuildLiveColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_RebuildLiveColumns (
@@ -835,7 +835,7 @@ BEGIN
         COLUMN_TYPE LONGTEXT,
         CHARACTER_SET_NAME VARCHAR(64),
         COLLATION_NAME VARCHAR(64)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Landed raw first and rewritten in place afterwards, rather than folded into one SELECT with a CASE:
     -- an INFORMATION_SCHEMA column and a procedure variable do not share a collation, and combining them
@@ -1116,7 +1116,7 @@ BEGIN
             DeleteRule VARCHAR(64) NOT NULL,
             UpdateRule VARCHAR(64) NOT NULL,
             PRIMARY KEY (ChildSchema, ChildTable, KeyName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         REPLACE INTO _SchemaSmith_SetAsideThisRun (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable,
                                                    ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
         SELECT f.ChildSchema, f.ChildTable, f.ConstraintName, v_SchemaRaw, v_TableRaw,

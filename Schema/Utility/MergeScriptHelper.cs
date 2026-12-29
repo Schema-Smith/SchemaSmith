@@ -2631,7 +2631,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var defs = keys.Select(k => MySqlCharacterTypes.Contains(k.DataType)
                 ? $"{MyQuote(k.Name)} {(k.CharMaxLength is > 0 and <= 4000 ? $"VARCHAR({k.CharMaxLength})" : "LONGTEXT")} CHARACTER SET utf8mb4"
                 : $"{MyQuote(k.Name)} {GetMySqlTypeForJsonTable(k)}");
-            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n);";
+            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n) ROW_FORMAT=DYNAMIC;";
         }
 
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,

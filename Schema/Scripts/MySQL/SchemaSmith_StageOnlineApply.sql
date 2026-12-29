@@ -28,7 +28,7 @@ BEGIN
         Seq INT NOT NULL,
         Adding TINYINT NOT NULL,
         Present TINYINT NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_OnlineColumnOrder (TableName, ColumnName, Pos, Seq, Adding, Present)
     SELECT c.TableName, c.ColumnName, c.OrdinalPosition, c.RowId,
            IF(c.NewColumn = 1
@@ -51,7 +51,7 @@ BEGIN
         Pos INT NOT NULL,
         Seq INT NOT NULL,
         Present TINYINT NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_OnlineColumnOrderPeer (TableName, ColumnName, Pos, Seq, Present)
     SELECT TableName, ColumnName, Pos, Seq, Present FROM _SchemaSmith_OnlineColumnOrder;
 
@@ -61,7 +61,7 @@ BEGIN
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ColumnName VARCHAR(256) COLLATE utf8mb4_bin NOT NULL,
         Clause VARCHAR(300) NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_OnlineColumnPositions (TableName, ColumnName, Clause)
     SELECT a.TableName, a.ColumnName,
            COALESCE((SELECT CONCAT(' AFTER `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(b.ColumnName)), '`')

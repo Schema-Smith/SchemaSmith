@@ -39,10 +39,10 @@ gate: BEGIN
         EstimatedRows BIGINT NULL,
         Accepted TINYINT NOT NULL DEFAULT 0,
         Disposition VARCHAR(16) NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     -- As ModifiedTableQuench creates it (#753), for a caller that calls this directly.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     IF p_DropTables = 1 THEN
         -- A table the drop hook takes is not dropped by SchemaSmith: Detail names the hook, and the lines say where the table went.
@@ -71,7 +71,7 @@ gate: BEGIN
         -- Each candidate is waited for before it is read (SchemaSmith_PartitionedAfterWait): a skipped read listed a partitioned table as a plain drop.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LockTables;
         CREATE TEMPORARY TABLE _SchemaSmith_LockTables (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- The key names the table: it is the name itself under lower_case_table_names 0, and any case finds it otherwise.
         INSERT INTO _SchemaSmith_LockTables (TABLE_NAME)
         SELECT d.TableKey FROM _SchemaSmith_Destructive d WHERE d.Kind = 'table drop';
@@ -82,7 +82,7 @@ gate: BEGIN
 
     IF p_DropColumns = 1 THEN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateDefined;
-        CREATE TEMPORARY TABLE _SchemaSmith_GateDefined (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
+        CREATE TEMPORARY TABLE _SchemaSmith_GateDefined (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC
             SELECT c.TableKey, c.ColumnKey, c.OldNameKey FROM _SchemaSmith_Columns c;
         CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
         INSERT INTO _SchemaSmith_Destructive (Kind, TableName, ObjectName, TableKey)
@@ -110,7 +110,7 @@ gate: BEGIN
     -- other the rows after the first are converted with a warning.
     CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateEngines;
-    CREATE TEMPORARY TABLE _SchemaSmith_GateEngines (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
+    CREATE TEMPORARY TABLE _SchemaSmith_GateEngines (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC
         SELECT CONVERT(IF(@@lower_case_table_names = 0, it.TABLE_NAME, LOWER(it.TABLE_NAME)) USING utf8mb4) COLLATE utf8mb4_bin AS TableKey,
                IF(@@SESSION.sql_mode LIKE '%STRICT_ALL_TABLES%'
                   OR (@@SESSION.sql_mode LIKE '%STRICT_TRANS_TABLES%' AND it.ENGINE = 'InnoDB'), 1, 0) AS Strict
@@ -160,7 +160,7 @@ gate: BEGIN
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
     CREATE TEMPORARY TABLE _SchemaSmith_GateRows (RowId INT AUTO_INCREMENT PRIMARY KEY,
-        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, EstimatedRows BIGINT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, EstimatedRows BIGINT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     -- One table at a time, by its exact name. With fresh statistics the catalog opens every table it reports on, and a
     -- read of the whole database would wait on any table another session's DDL holds, whether this deploy changes it or not.
     gate_rows: BEGIN

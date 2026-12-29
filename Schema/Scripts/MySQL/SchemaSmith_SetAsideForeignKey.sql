@@ -36,7 +36,7 @@ BEGIN
         DeleteRule VARCHAR(64) NOT NULL,
         UpdateRule VARCHAR(64) NOT NULL,
         PRIMARY KEY (ChildSchema, ChildTable, KeyName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- MySQL below 8.0.14 gives a foreign key's referenced column in lowercase; its table's own column list keeps the declared spelling.
     REPLACE INTO _SchemaSmith_SetAsideThisRun (ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)

@@ -37,7 +37,7 @@ public static class MySqlLivePlacement
         }
         command.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LivePlacement; CREATE TEMPORARY TABLE _SchemaSmith_LivePlacement "
                               + "(TableName VARCHAR(64) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Tablespace VARCHAR(64) NULL, DataDirectory VARCHAR(512) NULL) "
-                              + "ENGINE=InnoDB DEFAULT CHARSET=utf8mb4"
+                              + "ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4"
                               + (rows.Count == 0 ? "" : "; INSERT IGNORE INTO _SchemaSmith_LivePlacement (TableName, Tablespace, DataDirectory) VALUES " + string.Join(", ", rows));
         command.ExecuteNonQuery();
     }

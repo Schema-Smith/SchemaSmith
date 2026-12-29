@@ -67,7 +67,7 @@ proc: BEGIN
         -- The DDL the deploy would run, against the copy ({probe}), and which catalog text to read back.
         Render TEXT COLLATE utf8mb4_bin NOT NULL,
         ReadKind VARCHAR(16) COLLATE utf8mb4_bin NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
 
     -- Each block takes the live text exactly as SchemaSmith_ExpressionMapRecord reads it, and only where the compare
     -- that follows would apply: no row vouches for it, and the texts differ.

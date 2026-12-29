@@ -329,7 +329,7 @@ BEGIN
     -- MySQL (same optimizer issue documented in SchemaSmith_ParseTableJson.sql).
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapExistingCols;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapExistingCols (ColumnName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     -- Key-to-key comparisons: both sides are utf8mb4_bin, so the catalog column's own collation (which differs by
     -- version and by lower_case_table_names) never meets a proc variable's in a bare '='.
     INSERT INTO _SchemaSmith_BootstrapExistingCols (ColumnName)
@@ -338,7 +338,7 @@ BEGIN
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapAddColStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapAddColStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Version-agnostic replacement for a JSON_TABLE('$.Columns[*]') aggregation (JSON_TABLE is
     -- 8.0.4+/10.6+ only): walk the Columns array by index, accumulating one clause per missing,
@@ -599,14 +599,14 @@ BEGIN
     -- Same snapshot-first workaround as Step 4, for the index-existence lookup.
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapExistingIdxs;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapExistingIdxs (IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_BootstrapExistingIdxs (IndexName)
     SELECT index_name FROM information_schema.statistics
     WHERE table_schema = v_DbCi AND (@ss_exempt_held IS NULL OR table_schema <> @ss_skip_scope_db OR FIND_IN_SET(CAST(TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(table_schema) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR table_schema = CONVERT(v_DbKey USING utf8mb3)) */ AND SchemaSmith_IdentifierKey(table_name) = v_TableKey /*M! AND (@@lower_case_table_names = 2 OR table_name = CONVERT(v_TableKey USING utf8mb3)) */;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_BootstrapAddIdxStmts;
     CREATE TEMPORARY TABLE _SchemaSmith_BootstrapAddIdxStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Version-agnostic replacement for a JSON_TABLE('$.Indexes[*]') aggregation (JSON_TABLE is
     -- 8.0.4+/10.6+ only): walk the Indexes array by index, accumulating one clause per missing,

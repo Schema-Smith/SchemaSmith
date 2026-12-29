@@ -58,7 +58,7 @@ BEGIN
     DECLARE v_Db VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT LOWER(p_DatabaseName);
     CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ProductTables;
-    CREATE TEMPORARY TABLE _SchemaSmith_ProductTables (Name VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    CREATE TEMPORARY TABLE _SchemaSmith_ProductTables (Name VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     BEGIN
         -- No parse yet: only what the product owns.
         DECLARE CONTINUE HANDLER FOR 1146 BEGIN END;
@@ -115,7 +115,7 @@ proc_body: BEGIN
         CALL SchemaSmith_FillProductTables(p_DatabaseName);
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipFkDict;
         CREATE TEMPORARY TABLE _SchemaSmith_SkipFkDict (RowId INT AUTO_INCREMENT PRIMARY KEY, ForName VARCHAR(400) NOT NULL, RefName VARCHAR(400) NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
         BEGIN
             -- After the guard above: a handler in scope there would swallow its refusal.
             DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_DictRead = 0;
@@ -134,9 +134,9 @@ proc_body: BEGIN
             LEAVE proc_body;
         END IF;
         CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
         CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
 
         -- One reference to each temporary table per statement, so each arm is its own statement.
         UPDATE _SchemaSmith_SkipCandidates c SET c.Relevant = 1 WHERE c.TABLE_NAME NOT REGEXP '^[A-Za-z0-9_$]+$';
@@ -217,9 +217,9 @@ proc_body: BEGIN
     CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_KnownRelevantSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     CALL SchemaSmith_FillProductTables(p_DatabaseName);
     SELECT MIN(TABLE_NAME) INTO v_Name FROM _SchemaSmith_DeferredSkips;
     WHILE v_Name IS NOT NULL DO
@@ -228,7 +228,7 @@ proc_body: BEGIN
                                         ': another session''s DDL had it, and without PROCESS its keys are read only by waiting for it. ',
                                         'Granting the account that installed the helpers PROCESS lets the deploy decide without waiting.'));
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredKeys;
-        CREATE TEMPORARY TABLE _SchemaSmith_DeferredKeys (RowId INT AUTO_INCREMENT PRIMARY KEY, RefTable VARCHAR(128) NOT NULL) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+        CREATE TEMPORARY TABLE _SchemaSmith_DeferredKeys (RowId INT AUTO_INCREMENT PRIMARY KEY, RefTable VARCHAR(128) NOT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
         SET v_Outcome = 1;
         BEGIN
             -- 1205: still held past the lock wait. 1146: gone, so it has no keys.
@@ -284,7 +284,7 @@ CREATE PROCEDURE SchemaSmith_NoteDeferredSkips(IN p_Action VARCHAR(100) CHARACTE
 SQL SECURITY INVOKER
 BEGIN
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_DeferredSkips (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
     SELECT CONNECTION_ID(), CONCAT('  Not checked in this preview: whether ', TABLE_NAME, ', held by another session''s DDL, has a foreign key that ',
                                    p_Action, ' depends on. The deploy reads it if the engine refuses the change; granting PROCESS lets a preview read it too.')
@@ -302,7 +302,7 @@ SQL SECURITY DEFINER
 BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipCandidates;
     CREATE TEMPORARY TABLE _SchemaSmith_SkipCandidates (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, Relevant TINYINT NOT NULL DEFAULT 0)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 END //
 
 -- What the server does with a held table depends on the columns a TABLES read asks for, measured on MariaDB and MySQL 5.7:
@@ -330,7 +330,7 @@ BEGIN
         TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         TABLE_TYPE VARCHAR(64) DEFAULT NULL,
         PRIMARY KEY (TABLE_NAME)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_SkipNames (TableKey, TABLE_NAME)
     SELECT SchemaSmith_IdentifierKey(TABLE_NAME), TABLE_NAME
       FROM INFORMATION_SCHEMA.TABLES
@@ -338,7 +338,7 @@ BEGIN
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
     CREATE TEMPORARY TABLE _SchemaSmith_SkipTypes (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY, TABLE_TYPE VARCHAR(64) DEFAULT NULL)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_SkipTypes (TABLE_NAME, TABLE_TYPE)
     SELECT TABLE_NAME, TABLE_TYPE
       FROM INFORMATION_SCHEMA.TABLES
@@ -348,7 +348,7 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkipTypes;
     -- A table SchemaQuench found it cannot open at all (a lost tablespace, an engine no longer loaded) is not a skip.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     CALL SchemaSmith_NewSkipCandidates();
     INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME) SELECT n.TABLE_NAME FROM _SchemaSmith_SkipNames n
      WHERE n.TABLE_TYPE IS NULL AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_UnopenableTables u WHERE u.TABLE_NAME = n.TABLE_NAME);
@@ -372,11 +372,11 @@ BEGIN
     CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_SeenTables (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     CALL SchemaSmith_ListTablesOrRaise(p_DatabaseName);
     IF p_EveryTableHasRows = 1 THEN
         CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
         CALL SchemaSmith_NewSkipCandidates();
         INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME)
         SELECT k.TABLE_NAME
@@ -414,7 +414,7 @@ BEGIN
         CREATE_OPTIONS VARCHAR(2048) DEFAULT NULL,
         TABLE_COMMENT TEXT DEFAULT NULL,
         KEY ix_cattables_key (TableKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- IGNORE: under strict mode a held table's skip (1684, a warning) would abort the whole read; kept a warning, the table
     -- is found missing below and waited for or left out.
@@ -426,7 +426,7 @@ BEGIN
        AND TABLE_TYPE <> 'TEMPORARY';
 
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_UnopenableTables (TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     CALL SchemaSmith_NewSkipCandidates();
     INSERT INTO _SchemaSmith_SkipCandidates (TABLE_NAME) SELECT c.TABLE_NAME FROM _SchemaSmith_CatTables c
      WHERE c.ENGINE IS NULL AND COALESCE(c.TABLE_TYPE, '') NOT IN ('VIEW', 'SYSTEM VIEW')
@@ -467,7 +467,7 @@ BEGIN
         COLUMN_COMMENT TEXT DEFAULT NULL,
         GENERATION_EXPRESSION LONGTEXT DEFAULT NULL,
         KEY ix_catcolumns_key (TableKey, ColumnKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- IGNORE, as for the TABLES snapshot above: a held table is then found missing by SchemaSmith_RaiseIfTablesSkipped.
     INSERT IGNORE INTO _SchemaSmith_CatColumns (TableKey, ColumnKey, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, COLUMN_DEFAULT, IS_NULLABLE,
@@ -481,7 +481,7 @@ BEGIN
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SeenTables;
     CREATE TEMPORARY TABLE _SchemaSmith_SeenTables (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     INSERT IGNORE INTO _SchemaSmith_SeenTables (TableKey) SELECT TableKey FROM _SchemaSmith_CatColumns;
     CALL SchemaSmith_RaiseIfTablesSkipped(p_DatabaseName, 1);
 END //
@@ -598,7 +598,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_CatPartitioned (
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         Partitioned TINYINT NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     SELECT MIN(RowId) INTO v_Id FROM _SchemaSmith_LockTables;
     WHILE v_Id IS NOT NULL DO
         SELECT TABLE_NAME INTO v_Name FROM _SchemaSmith_LockTables WHERE RowId = v_Id;
@@ -692,7 +692,7 @@ BEGIN
     CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameReady;
-    CREATE TEMPORARY TABLE _SchemaSmith_TableRenameReady (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB;
+    CREATE TEMPORARY TABLE _SchemaSmith_TableRenameReady (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
 
     INSERT INTO _SchemaSmith_TableRenameReady (RowId)
     SELECT t.RowId FROM _SchemaSmith_Tables t
@@ -718,7 +718,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_ColRenameReady (
         RowId INT NOT NULL PRIMARY KEY,
         LiveName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
 
     INSERT IGNORE INTO _SchemaSmith_ColRenameReady (RowId, LiveName)
     SELECT c.RowId, isc.COLUMN_NAME FROM _SchemaSmith_Columns c
@@ -793,7 +793,7 @@ proc_body: BEGIN
         NewKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         OldName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     INSERT IGNORE INTO _SchemaSmith_PreviewRenamedTables (NewKey, OldKey, OldName)
     SELECT t.TableKey, t.OldNameKey, SchemaSmith_SafeBacktickWrap(SchemaSmith_StripBacktickWrapping(t.OldName))
       FROM _SchemaSmith_Tables t
@@ -834,7 +834,7 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         FromName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
         ToName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
     INSERT INTO _SchemaSmith_PreviewRenamedColumns (RowId, TableKey, FromName, ToName)
     SELECT c.RowId, c.TableKey, SchemaSmith_StripBacktickWrapping(c.ColumnName), r.LiveName
       FROM _SchemaSmith_Columns c

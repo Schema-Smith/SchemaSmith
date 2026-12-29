@@ -222,7 +222,7 @@ public class MySqlScriptGuardTests
     }
 
     /// <summary>
-    /// Every working table the scripts create has a primary key. A server running MariaDB's innodb_force_primary_key
+    /// Every working table the scripts and the tools create has a primary key. A server running MariaDB's innodb_force_primary_key
     /// or MySQL's sql_require_primary_key refuses a temporary table without one too, so a single keyless table fails
     /// every deploy there.
     /// </summary>
@@ -243,12 +243,46 @@ public class MySqlScriptGuardTests
                     offenders.Add($"{name}: {start.Groups[1].Value}");
             }
         }
+        var inTools = WorkingTablesOfTheTools();
+        offenders.AddRange(inTools.Where(t => !Regex.IsMatch(t.Statement, @"\bPRIMARY\s+KEY\b", RegexOptions.IgnoreCase)).Select(t => $"{t.Name}: {t.Statement}"));
 
         Assert.That(tablesChecked, Is.GreaterThan(100), "too few working tables found; the scan is broken");
+        Assert.That(inTools, Has.Count.GreaterThan(3), "too few working tables found in the tools' sources; the scan is broken");
         Assert.That(offenders, Is.Empty,
             "A working table has no primary key, so every deploy fails on a server that requires one. Give it one "
             + "(a RowId INT AUTO_INCREMENT PRIMARY KEY column also works ahead of a SELECT):\n  " + string.Join("\n  ", offenders));
     }
+
+    /// <summary>
+    /// Every working table is ROW_FORMAT=DYNAMIC, in the scripts and in the statements the tools build. Without it the
+    /// table takes the server's innodb_default_row_format, and COMPACT and REDUNDANT stop an indexed column at 767 bytes
+    /// and hold fewer long columns in a row, so every deploy to such a server fails.
+    /// </summary>
+    [Test]
+    public void EveryWorkingTable_IsDynamic()
+    {
+        var scripts = Scripts().Select(s => (s.Name, Code: Regex.Replace(s.Sql, @"--[^\r\n]*", string.Empty))).ToList();
+        var inScripts = WorkingTables(scripts).ToList();
+        var inTools = WorkingTablesOfTheTools();
+
+        var offenders = inScripts.Concat(inTools).Where(t => !Regex.IsMatch(t.Statement, @"\bROW_FORMAT\s*=\s*DYNAMIC\b", RegexOptions.IgnoreCase))
+            .Select(t => $"{t.Name}: {Regex.Replace(t.Statement, @"\s+", " ")[..Math.Min(110, Regex.Replace(t.Statement, @"\s+", " ").Length)]}").ToList();
+
+        Assert.That(inScripts, Has.Count.GreaterThan(150), "too few working tables found in the scripts; the scan is broken");
+        Assert.That(inTools, Has.Count.GreaterThan(3), "too few working tables found in the tools' sources; the scan is broken");
+        Assert.That(offenders, Is.Empty,
+            "A working table takes the server's default row format, so a deploy fails where that is COMPACT or REDUNDANT. "
+            + "Add ROW_FORMAT=DYNAMIC to its options:\n  " + string.Join("\n  ", offenders));
+    }
+
+    // PostgreSQL's temporary tables are left out by their names.
+    private static List<(string Name, string Statement)> WorkingTablesOfTheTools() =>
+        WorkingTables(RepoSources.CSharpFiles(includeTestProjects: false).Select(f => (Path.GetFileName(f), File.ReadAllText(f))))
+            .Where(t => Regex.IsMatch(t.Statement, @"_SchemaSmith_|UnopenableTables|\{name\}")).ToList();
+
+    private static IEnumerable<(string Name, string Statement)> WorkingTables(IEnumerable<(string Name, string Code)> sources) =>
+        sources.SelectMany(s => Regex.Matches(s.Code, @"CREATE\s+TEMPORARY\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?[`_{\w]", RegexOptions.IgnoreCase)
+            .Select(m => (s.Name, s.Code[m.Index..].Split(';')[0])));
 
     /// <summary>
     /// MySQL 8.0.22 misreads SET @var := (SELECT ...) inside a stored program from its second execution in a session:

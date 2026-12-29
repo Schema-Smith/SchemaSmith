@@ -76,7 +76,7 @@ BEGIN
         HeldTableKey VARCHAR(260) COLLATE utf8mb4_bin,
         HeldIndexKey VARCHAR(260) COLLATE utf8mb4_bin,
         PRIMARY KEY (TableName, ConstraintName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Snapshot the live FK picture ONCE before comparing.
     --
@@ -96,7 +96,7 @@ BEGIN
         RefColumns TEXT,
         PRIMARY KEY (TableName, ConstraintName),
         KEY ix_key (ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- One pass over KEY_COLUMN_USAGE, aggregated per constraint, each column in the canonical form
     -- SchemaSmith_NormalizeIndexColumns gives the declared list (`name`, backticks doubled, ',' between). Grouped per TABLE as well as name: from MariaDB 12.1 foreign-key names are
@@ -127,7 +127,7 @@ BEGIN
         ReferencedSchemaKey VARCHAR(260) COLLATE utf8mb4_bin,
         PRIMARY KEY (TableName, ConstraintName),
         KEY ix_key (TableKey, ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     INSERT INTO _SchemaSmith_ExistingFKs (TableName, ConstraintName, ReferencedTable, ReferencedSchema, DeleteRule, UpdateRule,
                                           TableKey, ConstraintKey, ReferencedTableKey, ReferencedSchemaKey)
@@ -220,7 +220,7 @@ BEGIN
         OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
         Announced TINYINT NOT NULL DEFAULT 0,
         KEY ix_held (TableKey, IndexKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     -- MySQL 8.4 takes a key only on a whole primary or unique key while restrict_fk_on_non_standard_key is on. The setting is
     -- named only inside a prepared statement: a server without it would refuse to create this procedure.
     SET @ss_fk_strict := 0;
@@ -240,7 +240,7 @@ BEGIN
                                                           RefSchema VARCHAR(128) COLLATE utf8mb4_bin, RefTable VARCHAR(128) COLLATE utf8mb4_bin,
                                                           RefSchemaKey VARCHAR(260) COLLATE utf8mb4_bin, RefTableKey VARCHAR(260) COLLATE utf8mb4_bin,
                                                           RefColumns TEXT COLLATE utf8mb4_bin)
-        ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_FKBreakingChecks (AuditName, Stmt, TableName, ConstraintName, RefSchema, RefTable, RefSchemaKey, RefTableKey, RefColumns)
     SELECT AuditName, BreakingRowsSql, TableName, ConstraintName, RefSchema, RefTable, RefSchemaKey, RefTableKey, RefColumns
       FROM _SchemaSmith_ModifiedFKs ORDER BY AuditName;
@@ -355,7 +355,7 @@ BEGIN
         -- execution loop; Ord guarantees every FK drop runs before the matching index drop.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_FKModStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, IndexName VARCHAR(512) NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- Two separate INSERTs (not one UNION) because a MySQL TEMPORARY table cannot be
         -- referenced twice in one statement. AUTO_INCREMENT RowId is monotonic across the two,
         -- so the FK drops (inserted first) always get lower RowIds than the index drops.
@@ -367,7 +367,7 @@ BEGIN
         -- The columns of each index a key on those tables can use, to tell whether the changed key still has one.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKModIndexes;
         CREATE TEMPORARY TABLE _SchemaSmith_FKModIndexes (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL, IndexColumns TEXT, KEY ix_table (TableKey))
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_FKModIndexes (TableKey, IndexKey, IndexColumns)
         SELECT SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME),
                GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(s.COLUMN_NAME), '`') ORDER BY s.SEQ_IN_INDEX SEPARATOR ',')
@@ -439,7 +439,7 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKHeldRuns;
         CREATE TEMPORARY TABLE _SchemaSmith_FKHeldRuns (RowId INT AUTO_INCREMENT PRIMARY KEY, TableKey VARCHAR(260) COLLATE utf8mb4_bin,
                                                         IndexKey VARCHAR(260) COLLATE utf8mb4_bin, AuditName TEXT, Stmt TEXT, IsSwap TINYINT, OnlineMode VARCHAR(8))
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_FKHeldRuns (TableKey, IndexKey, AuditName, Stmt, IsSwap, OnlineMode)
         SELECT h.TableKey, h.IndexKey, h.AuditName, h.Stmt, h.IsSwap, h.OnlineMode
           FROM _SchemaSmith_HeldIndexSwaps h
@@ -473,7 +473,7 @@ BEGIN
                 DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKPutBack;
                 CREATE TEMPORARY TABLE _SchemaSmith_FKPutBack (RowId INT AUTO_INCREMENT PRIMARY KEY, AuditName VARCHAR(300), Stmt TEXT,
                                                                TableName VARCHAR(128) COLLATE utf8mb4_bin, ConstraintName VARCHAR(128) COLLATE utf8mb4_bin)
-                    ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                    ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
                 INSERT INTO _SchemaSmith_FKPutBack (AuditName, Stmt, TableName, ConstraintName)
                 SELECT AuditName, OldKeySql, TableName, ConstraintName FROM _SchemaSmith_ModifiedFKs
                  WHERE HeldTableKey = @ss_held_table AND HeldIndexKey = @ss_held_index;
@@ -542,7 +542,7 @@ BEGIN
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableKey, ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_FkExist (TableKey, ConstraintKey, TableName, ConstraintName)
     SELECT SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME),
            CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4)
@@ -620,7 +620,7 @@ BEGIN
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKCreateStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_FKCreateStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_FKCreateStmts (Stmt)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', f.TableName, ' ',
                       GROUP_CONCAT(
@@ -682,7 +682,7 @@ BEGIN
         CREATE TEMPORARY TABLE _SchemaSmith_FKCreateOne (
             RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
             TableKey VARCHAR(260) COLLATE utf8mb4_bin, KeyNameKey VARCHAR(260) COLLATE utf8mb4_bin, AuditName VARCHAR(300)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_FKCreateOne (Stmt, TableKey, KeyNameKey, AuditName)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', f.TableName,
                       ' ADD CONSTRAINT ', f.KeyName,
@@ -796,7 +796,7 @@ BEGIN
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableKey, ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT IGNORE INTO _SchemaSmith_FkExist (TableKey, ConstraintKey, TableName, ConstraintName)
     SELECT SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME),
            CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4)
@@ -832,7 +832,7 @@ BEGIN
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
         INSERT IGNORE INTO _SchemaSmith_WouldDropFKs (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
@@ -865,7 +865,7 @@ BEGIN
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
         INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName)
         SELECT fe.TableName, fe.ConstraintName
@@ -905,7 +905,7 @@ BEGIN
             -- Same folded pattern as STEP 1: FK drops (Ord 0) then leftover auto-index drops (Ord 1).
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKDropStmts;
             CREATE TEMPORARY TABLE _SchemaSmith_FKDropStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, IndexName VARCHAR(512) NULL)
-                ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             -- Two separate INSERTs (MySQL TEMPORARY table can't be referenced twice per statement);
             -- FK drops inserted first get lower RowIds than the index drops.
             INSERT INTO _SchemaSmith_FKDropStmts (Stmt)

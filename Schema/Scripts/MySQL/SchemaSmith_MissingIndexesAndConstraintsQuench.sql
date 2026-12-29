@@ -78,7 +78,7 @@ BEGIN
         OldIndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         NewIndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, OldIndexName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- =========================================================================
     -- STEP 0: Add missing generated columns (deferred from MissingTableAndColumnQuench
@@ -110,7 +110,7 @@ BEGIN
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenColStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_GenColStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_GenColStmts (LogMsg, Stmt, AuditName)
         SELECT
             CONCAT('  Add generated column: ',
@@ -157,7 +157,7 @@ BEGIN
         IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, IndexName),
         KEY ix_key (TableKey, IndexKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     INSERT INTO _SchemaSmith_IdxExistPostDrop (TableName, IndexName, TableKey, IndexKey)
     SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4),
            SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME)
@@ -173,7 +173,7 @@ BEGIN
         IndexName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
         CopyRebuild TINYINT NOT NULL DEFAULT 0,
         PRIMARY KEY (TableName, IndexName)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF p_WhatIf = 0 THEN
         INSERT IGNORE INTO _SchemaSmith_DeferredIndexSwaps (TableName, IndexName, CopyRebuild)
         SELECT p.TableName, p.IndexName, p.CopyRebuild
@@ -272,7 +272,7 @@ BEGIN
                                                             TableKey VARCHAR(260) COLLATE utf8mb4_bin, IndexKey VARCHAR(260) COLLATE utf8mb4_bin,
                                                             Versioned TINYINT NOT NULL DEFAULT 0,
                                                             OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF')
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- A swap a foreign key on the old columns stops (1553) is kept here for the foreign-key step: when that key is one
         -- the package changes, the swap can run there once the key's old form is dropped. ForeignKeyQuench reads and clears it.
         CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_HeldIndexSwaps (
@@ -286,7 +286,7 @@ BEGIN
             OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
             Announced TINYINT NOT NULL DEFAULT 0,
             KEY ix_held (TableKey, IndexKey)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         DELETE FROM _SchemaSmith_HeldIndexSwaps WHERE DbKey = v_DbKey;
         -- Detection reads the post-drop snapshot _SchemaSmith_IdxExistPostDrop (taken after ModifiedTableQuench's
         -- modified-index drops) so a just-dropped modified index is correctly seen as missing here and recreated.
@@ -439,7 +439,7 @@ BEGIN
         ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, ConstraintName),
         KEY ix_key (TableKey, ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     -- Table-level checks: live CHECK_CLAUSE differs from the desired _SchemaSmith_CheckConstraints.Expression.
     -- INFORMATION_SCHEMA.CHECK_CONSTRAINTS does not exist on MySQL 5.7 and MySQL binds INFORMATION_SCHEMA
@@ -507,7 +507,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ChkCat;
         CREATE TEMPORARY TABLE _SchemaSmith_ChkCat (
@@ -517,7 +517,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName),
             KEY ix_key (TableKey, ConstraintKey)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_ChkCat (TableName, ConstraintName, TableKey, ConstraintKey)
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
@@ -571,7 +571,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ChkCat;
         CREATE TEMPORARY TABLE _SchemaSmith_ChkCat (
@@ -581,7 +581,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName),
             KEY ix_key (TableKey, ConstraintKey)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_ChkCat (TableName, ConstraintName, TableKey, ConstraintKey)
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(tc.TABLE_NAME), SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME)
@@ -646,7 +646,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
 
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DropAbsChkStmts;
             CREATE TEMPORARY TABLE _SchemaSmith_DropAbsChkStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, AuditName TEXT)
-                ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             INSERT INTO _SchemaSmith_DropAbsChkStmts (Stmt, AuditName)
             SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`'),
                    CONCAT(TableName, '.', ConstraintName)
@@ -682,7 +682,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         PRIMARY KEY (TableName, ConstraintName),
         KEY ix_key (TableKey, ConstraintKey)
-    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF SchemaSmith_SupportsCheckConstraints() = 1 THEN
         INSERT INTO _SchemaSmith_ChkExist (TableName, ConstraintName, TableKey, ConstraintKey)
         SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),
@@ -697,10 +697,10 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
     -- Refused here, before any check is created.
     IF SchemaSmith_SupportsCheckConstraints() = 1 AND VERSION() NOT LIKE '%MariaDB%' THEN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ChkDeclared;
-        CREATE TEMPORARY TABLE _SchemaSmith_ChkDeclared (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB
+        CREATE TEMPORARY TABLE _SchemaSmith_ChkDeclared (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC
             SELECT c.TableName, c.ConstraintName, c.TableKey, c.ConstraintKey FROM _SchemaSmith_CheckConstraints c;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ChkCollisions;
-        CREATE TEMPORARY TABLE _SchemaSmith_ChkCollisions (RowId INT AUTO_INCREMENT PRIMARY KEY, Message TEXT) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        CREATE TEMPORARY TABLE _SchemaSmith_ChkCollisions (RowId INT AUTO_INCREMENT PRIMARY KEY, Message TEXT) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_ChkCollisions (Message)
         SELECT DISTINCT CONCAT('  CHECK constraint ', SchemaSmith_StripBacktickWrapping(c.ConstraintName), ' declared on ',
                                SchemaSmith_StripBacktickWrapping(c.TableName), ' is already the name of a check on ', e.TableName)
@@ -736,7 +736,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         -- Every skipped check, a table's and (MariaDB) a column's own, named table.check or table.column.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_SkippedChecks;
         CREATE TEMPORARY TABLE _SchemaSmith_SkippedChecks (Id INT NOT NULL AUTO_INCREMENT PRIMARY KEY,
-            CheckName VARCHAR(600) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci);
+            CheckName VARCHAR(600) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
         INSERT INTO _SchemaSmith_SkippedChecks (CheckName)
         SELECT CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ConstraintName))
           FROM _SchemaSmith_CheckConstraints c;
@@ -801,7 +801,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CreateChkStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_CreateChkStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, LogMsg TEXT, Stmt TEXT, AuditName TEXT, Replaces TINYINT NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- A missing check (not in the pre-create snapshot) is created; a modified one (STEP 3.5) is replaced.
         INSERT INTO _SchemaSmith_CreateChkStmts (LogMsg, Stmt, AuditName, Replaces)
         SELECT
@@ -862,7 +862,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, IndexName),
             KEY ix_key (TableKey, IndexKey)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_IdxExistFinal (TableName, IndexName, TableKey, IndexKey)
         SELECT CONVERT(s.TABLE_NAME USING utf8mb4), CONVERT(s.INDEX_NAME USING utf8mb4),
                SchemaSmith_IdentifierKey(s.TABLE_NAME), SchemaSmith_NameKeyCI(s.INDEX_NAME)
@@ -880,7 +880,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
             PRIMARY KEY (TableName, ConstraintName),
             KEY ix_key (TableKey, ConstraintKey)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         IF SchemaSmith_SupportsCheckConstraints() = 1 THEN
             INSERT INTO _SchemaSmith_ChkExist (TableName, ConstraintName, TableKey, ConstraintKey)
             SELECT CONVERT(tc.TABLE_NAME USING utf8mb4), CONVERT(tc.CONSTRAINT_NAME USING utf8mb4),

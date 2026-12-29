@@ -826,7 +826,7 @@ BEGIN
         -- Ready means the new name is absent from a catalog read, which can miss a table another session is altering.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
         CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
         SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
         CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
@@ -848,7 +848,7 @@ BEGIN
         -- Table renames: fold all old->new pairs into one multi-target RENAME TABLE, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_TableRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_TableRenameStmts (Stmt)
         SELECT CONCAT('RENAME TABLE ',
                       GROUP_CONCAT(
@@ -886,7 +886,7 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColRenameStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_ColRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
                                                             TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- `ALTER TABLE ... RENAME COLUMN old TO new` needs MySQL 8.0 / MariaDB 10.5.2+. Below that
         -- (MySQL 5.7 / MariaDB 10.2-10.5) reproduce the rename with `CHANGE COLUMN old new <def>`,
         -- reconstructing the OLD column's current definition from INFORMATION_SCHEMA (type / charset /
@@ -914,7 +914,7 @@ BEGIN
             DependentName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             Declared TINYINT NOT NULL DEFAULT 0,
             PRIMARY KEY (Kind, TableKey, DependentName)
-        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
         IF VERSION() NOT LIKE '%MariaDB%' THEN
             INSERT IGNORE INTO _SchemaSmith_RenameDependents (Kind, TableName, TableKey, DependentName)
             SELECT 'column', c.TableName, c.TableKey, g.COLUMN_NAME
@@ -1082,7 +1082,7 @@ BEGIN
             -- instead of the per-row cursor this replaces.
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RestoreStmts;
             CREATE TEMPORARY TABLE _SchemaSmith_RestoreStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
-                ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+                ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
             INSERT INTO _SchemaSmith_RestoreStmts (Stmt)
             SELECT CONCAT('CALL SchemaSmith_CustomTableRestore(''', CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_unicode_ci, ''', ''', SchemaSmith_StripBacktickWrapping(t.TableName), ''')')
             FROM _SchemaSmith_Tables t
@@ -1127,7 +1127,7 @@ BEGIN
         -- "Does not exist" came from a catalog read, which can miss a table another session is altering; confirmed first.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
         CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
         SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.NewTable = 1;
         CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
@@ -1236,7 +1236,7 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AddColumnStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_AddColumnStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
                                                             TableName VARCHAR(128) COLLATE utf8mb4_bin, Mode VARCHAR(8), Form VARCHAR(16))
-            ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_AddColumnStmts (Stmt, TableName, Mode)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, ' ',
                       -- Strip WITHOUT SYSTEM VERSIONING from the ADD COLUMN clause when the target table is
