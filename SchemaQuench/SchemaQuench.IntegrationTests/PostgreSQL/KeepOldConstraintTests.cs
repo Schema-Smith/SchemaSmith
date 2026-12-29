@@ -50,6 +50,43 @@ public class KeepOldConstraintTests : KeepOldConstraintSharedTests
         });
     }
 
+    // PostgreSQL stores 63 bytes of the name, and the key is looked for by what is stored.
+    [Test]
+    public void AChangedForeignKeyOfATableWithALongName_TakesTheRowsThePackageDelivers()
+    {
+        var child = "kot_long_" + new string('x', 60);
+        var stored = child[..63];
+        void Write(string relatedColumn, string delivery = "") => WriteFile("Tables", "kot_long.json", $$"""
+            { {{TableIdentityJson(child)}},
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "pk_kot_long", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "fk_kot_long", "Columns": "pid", {{RelatedTableJson(Parent)}}, "RelatedColumns": "{{relatedColumn}}" } ]{{delivery}} }
+            """);
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", Parent + ".json", $$"""
+                { {{TableIdentityJson(Parent)}},
+                  "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false } ],
+                  "Indexes": [ { "Name": "pk_{{Parent}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }, { "Name": "ux_{{Parent}}_k", "Unique": true, "UniqueConstraint": true, "IndexColumns": "k" } ] }
+                """);
+            Write("id");
+            Deploy();
+            Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 50)");
+            Write("k", """, "DataDelivery": { "ContentFile": "child.tabledata", "MergeType": "Insert" }""");
+            WriteFile("", "child.tabledata", """[ { "id": 1, "pid": 50 } ]""");
+
+            var run = Deploy(expectSuccess: false, deliverData: true);
+
+            Assert.That(run.Failure?.Error, Is.Null);
+            Assert.That(Count($"SELECT COUNT(*) FROM public.{stored} WHERE pid = 50"), Is.EqualTo(1), "the row is delivered");
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS public.{stored}; DROP TABLE IF EXISTS public.{Parent}");
+        }
+    }
+
     protected override string ReAddKeyUnvalidatedSql() =>
         $"ALTER TABLE public.{Child} DROP CONSTRAINT {Key}; ALTER TABLE public.{Child} ADD CONSTRAINT {Key} FOREIGN KEY (pid) REFERENCES public.{Parent} (id) NOT VALID;";
     protected override void LeaveKeyTakenOffByAStoppedDeploy() => Exec($"""

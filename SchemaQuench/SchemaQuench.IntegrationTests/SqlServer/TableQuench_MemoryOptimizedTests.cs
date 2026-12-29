@@ -402,6 +402,41 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         conn.Close();
     }
 
+    // The table's record holds 100 characters of the product's name, so whose table it is cannot be told for certain.
+    [Test]
+    public void AMemoryOptimizedTableOfAProductWithALongName_StaysWhenRemoved_AndTheLogNamesIt()
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        var product = $"MOLong_{uid}_{new string('p', 100)}";
+        var anchor = $"MOLongAnchor_{uid}";
+        var mo = $"MOLong_{uid}";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        var said = new System.Text.StringBuilder();
+        void Listen(object sender, SqlInfoMessageEventArgs e) => said.AppendLine(e.Message);
+
+        try
+        {
+            RunTableQuenchProc(cmd, TwoTablePackage(anchor, mo, preventDrop: false), productName: product);
+            conn.InfoMessage += Listen;
+            RunTableQuenchProc(cmd, AnchorOnlyPackage(anchor), productName: product, dropTablesRemovedFromProduct: true);
+
+            Assert.Multiple(() =>
+            {
+                cmd.CommandText = $"SELECT OBJECT_ID('dbo.{mo}')";
+                Assert.That(cmd.ExecuteScalar(), Is.Not.EqualTo(DBNull.Value));
+                Assert.That(said.ToString(), Does.Contain("Kept table").And.Contain(mo));
+            });
+        }
+        finally
+        {
+            conn.InfoMessage -= Listen;
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{mo}]; DROP TABLE IF EXISTS [dbo].[{anchor}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     [Test]
     public void MemoryOptimizedTable_ProtectedByPreventDrop_SurvivesRemoval()
     {

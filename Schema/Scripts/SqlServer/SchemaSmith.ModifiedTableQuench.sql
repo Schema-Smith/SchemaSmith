@@ -285,7 +285,8 @@ BEGIN TRY
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @v_SQL IS NOT NULL EXEC(@v_SQL)
 
-  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, the owner is this
+  -- Compared by the database's collation, or cut at 50 characters as releases up to 2026.12.0 recorded it, or at the 100 a
+  -- memory-optimized table's record holds, the owner is this
   -- product; compared exactly it is not. It may be another product's table, so it is kept and named.
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Kept table ' + REPLACE(REPLACE((tp.[Schema] + '.' + QUOTENAME(tp.TableName)) COLLATE DATABASE_DEFAULT, '''', ''''''), '%', '%%') +
                                   ': it is recorded for product [' + REPLACE(REPLACE(tp.[value], '''', ''''''), '%', '%%') + '], not [' + REPLACE(REPLACE(@ProductName, '''', ''''''), '%', '%%') +
@@ -293,7 +294,7 @@ BEGIN TRY
                            FROM #TableProperties tp WITH (NOLOCK)
                            WHERE @DropTablesRemovedFromProduct = 1
                              AND tp.PropertyName = 'ProductName'
-                             AND (tp.[value] = @ProductName OR (DATALENGTH(tp.[value]) = 100 AND tp.[value] = LEFT(@ProductName, 50)))
+                             AND (tp.[value] = @ProductName OR (DATALENGTH(tp.[value]) IN (100, 200) AND tp.[value] = LEFT(@ProductName, DATALENGTH(tp.[value]) / 2)))
                              AND CAST(tp.[value] AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
                              AND NOT EXISTS (SELECT 1 FROM #TableProperties px WITH (NOLOCK)
                                               WHERE px.[Schema] = tp.[Schema] AND px.TableName = tp.TableName AND px.PropertyName = 'PreventDrop' AND px.[value] = 'true')

@@ -496,7 +496,7 @@ public partial class DatabaseQuench
         }
         else
         {
-            var list = Newtonsoft.Json.JsonConvert.SerializeObject(tables.Select(t => new[] { t.Schema, t.Name }));
+            var list = Newtonsoft.Json.JsonConvert.SerializeObject(tables.Select(t => new[] { PostgreSqlStoredNames.Of(t.Schema), PostgreSqlStoredNames.Of(t.Name) }));
             tableCommand.CommandText = $"CALL \"SchemaSmith\".\"SetAsideForeignKeysForDelivery\"({SqlFlag(_whatIfOnly)}, '{OnlineApply}', {(anyTable ? "NULL" : $"'{EscapeSqlLiteral(list)}'")});";
         }
         _debugFileLocation = LogSqlScript(GetDebugFileName("Take Foreign Keys Off For Table Data"), ReadsTheParsedTables(tableCommand.CommandText));
