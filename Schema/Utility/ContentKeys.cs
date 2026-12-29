@@ -42,11 +42,16 @@ public static class ContentKeys
     }
 
     /// <summary>The content with each key cut as PostgreSQL cuts the column's name.</summary>
+    /// <param name="spatial">The stored names of the table's spatial columns, whose SRID has a key of its own.</param>
     /// <exception cref="DataException">Two keys of one row are cut to the same name.</exception>
-    internal static string AsPostgreSqlStores(string content, bool isXml, string table)
+    internal static string AsPostgreSqlStores(string content, bool isXml, string table, IEnumerable<string> spatial)
     {
         if (string.IsNullOrWhiteSpace(content)) return content;
-        var resolver = new Resolver([], table, PostgreSqlStoredNames.Of);
+        var shapes = spatial.ToHashSet(StringComparer.Ordinal);
+        var resolver = new Resolver([], table, key =>
+            key.EndsWith(SridSuffix, StringComparison.Ordinal) && PostgreSqlStoredNames.Of(key[..^SridSuffix.Length]) is var column && shapes.Contains(column)
+                ? column + SridSuffix
+                : PostgreSqlStoredNames.Of(key));
         return isXml ? AlignXml(content, resolver) : AlignJson(content, resolver);
     }
 

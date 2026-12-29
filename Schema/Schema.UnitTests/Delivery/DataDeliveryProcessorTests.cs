@@ -17,6 +17,7 @@ public class DataDeliveryProcessorTests
     {
         public string Name { get; set; }
         public bool Nullable { get; set; }
+        public string DataType { get; set; }
     }
 
     private class TestFK : IDeliverableForeignKey
@@ -2326,5 +2327,67 @@ public class DataDeliveryProcessorTests
             Arg.Any<string>(),
             Arg.Any<bool>(),
             Arg.Any<bool>());
+    }
+
+    private static readonly string CutTo62 = new('\u00e9', 31);
+    private static readonly string CutTo63 = new('a', 63);
+    private static readonly string Shape60 = new('s', 60);
+    private static readonly string Shape63 = new('t', 63);
+
+    // PostgreSQL keeps 63 bytes of a name and never half a letter, so what is left of a longer one is 60 to 63.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void PostgreSql_AKeyIsCutAsItsColumnIs_WhateverIsLeftOfTheName(bool isXml)
+    {
+        var data = DeliveredToPostgreSql(isXml, [new TestColumn { Name = CutTo62 + "\u00e9", DataType = "text" }], CutTo62 + "\u00e9");
+
+        Assert.That(data, Does.Contain($"\"{CutTo62}\"").And.Not.Contain(CutTo62 + "\u00e9"));
+    }
+
+    [TestCase(false)]
+    [TestCase(true)]
+    public void PostgreSql_TheKeyOfAnSridKeepsItsSuffix(bool isXml)
+    {
+        string[] keys = [CutTo63 + "b", Shape60, Shape60 + ".STSrid", Shape63 + "u", Shape63 + "u.STSrid"];
+        var data = DeliveredToPostgreSql(isXml,
+        [
+            new TestColumn { Name = CutTo63 + "b", DataType = "text" },
+            new TestColumn { Name = $"\"{Shape60}\"", DataType = "public.geometry(Point,4326)" },
+            new TestColumn { Name = Shape63 + "u", DataType = "GEOGRAPHY" }
+        ], keys);
+
+        foreach (var key in new[] { CutTo63, Shape60, Shape60 + ".STSrid", Shape63, Shape63 + ".STSrid" })
+            Assert.That(data, Does.Contain($"\"{key}\""));
+    }
+
+    [Test]
+    public void PostgreSql_AnOrdinaryColumnThatEndsLikeAnSrid_IsCutAsAnyOther()
+    {
+        var name = Shape60 + ".STSrid";
+
+        Assert.That(DeliveredToPostgreSql(false, [new TestColumn { Name = name, DataType = "integer" }], name), Does.Contain($"\"{name[..63]}\""));
+    }
+
+    private string DeliveredToPostgreSql(bool isXml, IReadOnlyList<IDeliverableColumn> columns, params string[] keys)
+    {
+        string delivered = null;
+        _mockHelper.BuildMergeScript(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(),
+                Arg.Do<string>(data => delivered = data), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
+                Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>())
+            .ReturnsForAnyArgs("MERGE");
+        var context = MakeContext([new TestTable
+        {
+            Name = "places", Schema = "public", DeliverableColumns = columns,
+            DataDeliveries = [new DataDelivery { MergeType = "Insert/Update", MatchColumns = "id", ContentFile = "p", ContentEncoding = isXml ? "Xml" : "Json" }]
+        }]);
+        context.Platform = "PostgreSQL";
+        context.ReadFileContent = _ => isXml
+            ? $"<rows><row>{string.Concat(keys.Select(k => $"<c n=\"{k}\">1</c>"))}</row></rows>"
+            : $"[{{{string.Join(",", keys.Select(k => $"\"{k}\":1"))}}}]";
+
+        new DataDeliveryProcessor().DeliverTables(context);
+
+        Assert.That(delivered, Is.Not.Null, string.Join("\n", _logs));
+        return delivered;
     }
 }

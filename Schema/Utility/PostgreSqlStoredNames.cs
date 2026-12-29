@@ -27,6 +27,9 @@ public static class PostgreSqlStoredNames
     // A literal is matched so that a word inside one is not.
     private static readonly Regex NameInList = new(@"'(?:[^']|'')*'|""(?:[^""]|"""")+""|[^\W\d][\w$]*", RegexOptions.Compiled);
 
+    /// <summary>Whether a stored name can be what is left of a longer one. A letter takes up to four bytes, so a cut leaves 60 to 63.</summary>
+    internal static bool MayBeCut(string stored) => Encoding.UTF8.GetByteCount(stored) > MaxBytes - 4;
+
     public static string Of(string name)
     {
         if (name == null || Encoding.UTF8.GetByteCount(name) <= MaxBytes) return name;

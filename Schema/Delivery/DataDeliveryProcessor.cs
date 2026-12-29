@@ -5,7 +5,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
-using System.Text;
+using System.Text.RegularExpressions;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
@@ -220,8 +220,9 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file is blank: '{contentPath}'. A table without rows is written as {(IsXml(delivery) ? "<rows></rows>" : "[]")}.");
                         continue;
                     }
-                    if (isPostgreSql && table.DeliverableColumns.Any(c => Encoding.UTF8.GetByteCount(c.Name) >= PostgreSqlStoredNames.MaxBytes))
-                        content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey);
+                    if (isPostgreSql && table.DeliverableColumns.Any(c => PostgreSqlStoredNames.MayBeCut(c.Name)))
+                        content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey,
+                            table.DeliverableColumns.Where(c => PostGisType.IsMatch(c.DataType ?? "")).Select(c => Identifier.Unwrap(c.Name, Platform.PostgreSQL)));
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})",
@@ -411,6 +412,8 @@ public class DataDeliveryProcessor : IDataDelivery
                 $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}", firstRoot);
         }
     }
+
+    private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Only a table with references needs them; a key read from the server costs a query.
     private static List<string> MatchColumnNames(DataDeliveryContext context, IDeliverableTable table, IEnumerable<DataDelivery> deliveries)
