@@ -115,10 +115,11 @@ BEGIN
         SELECT
             CONCAT('  Add generated column: ',
                    CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
-                          ' ADD COLUMN ', c.ColumnScript),
+                          ' ADD COLUMN ', c.ColumnScript, IF(VERSION() LIKE '%MariaDB%' AND t.NewTable = 0 AND TRIM(COALESCE(c.CheckExpression, '')) <> '' AND c.CompareCheckExpression IS NOT NULL, ', ALGORITHM=COPY', '')),
                    CASE WHEN COALESCE(c.VariantName, '') <> '' THEN CONCAT(' (variant: ', c.VariantName, ')') ELSE '' END),
             CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
-                   ' ADD COLUMN ', c.ColumnScript),
+                   -- MariaDB reads the rows against the column's own check only in a copy.
+                   ' ADD COLUMN ', c.ColumnScript, IF(VERSION() LIKE '%MariaDB%' AND t.NewTable = 0 AND TRIM(COALESCE(c.CheckExpression, '')) <> '' AND c.CompareCheckExpression IS NOT NULL, ', ALGORITHM=COPY', '')),
             CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName))
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName

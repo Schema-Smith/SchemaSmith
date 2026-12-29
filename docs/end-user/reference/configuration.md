@@ -1292,6 +1292,7 @@ statement, naming it.
 | Change on an existing table | Forms asked for |
 |---|---|
 | A column added | `INSTANT`, then `INPLACE, LOCK=NONE`; the column goes `AFTER` the declared column before it |
+| A column's new or changed check, a new column with one, and a changed expression of a generated column with one (MariaDB) | `ALGORITHM=COPY, LOCK=NONE` only, from MariaDB 11.2: MariaDB reads the rows against the check only when it copies the table. Before 11.2, and under `Off`, it is a plain `ALGORITHM=COPY`, which blocks writes while it runs, and `Require` refuses it before 11.2. A new column that starts `NULL`, with a check `NULL` passes, is added without the copy |
 | A column the package no longer declares | dropped `INSTANT`, then `INPLACE, LOCK=NONE` |
 | A column whose definition changes | `INSTANT`, then `INPLACE, LOCK=NONE` (a `VARCHAR` widened within its length class is instant on MariaDB; a type change needs the MariaDB 11.2 copy) |
 | A new index, or one built again because it changed, and an index dropped | `INPLACE, LOCK=NONE` |

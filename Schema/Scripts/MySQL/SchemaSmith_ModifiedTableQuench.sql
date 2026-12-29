@@ -1661,6 +1661,11 @@ BEGIN
           JOIN _SchemaSmith_RebuildElection e
             ON e.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(t.TableName) USING utf8mb4) COLLATE utf8mb4_bin;
     END IF;
+    -- A rebuilt table has only its declared checks, so there is no same-named table-level one left to drop.
+    DELETE tl FROM _SchemaSmith_TableLevelColumnChecks tl
+      JOIN _SchemaSmith_Tables t ON t.TableKey = tl.TableKey
+      JOIN _SchemaSmith_RebuildElection e
+        ON e.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(t.TableName) USING utf8mb4) COLLATE utf8mb4_bin;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RebuildElection;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RebuildFacts;
@@ -1987,6 +1992,49 @@ BEGIN
     -- Output column modifications
     -- NOTE: Excludes columns that are changing their generated status since MySQL
     -- doesn't support that via ALTER MODIFY - those are handled in Step 3.5
+    --
+    -- MariaDB puts a changed column check, or a virtual column's new expression, in place without reading the rows. Only a
+    -- copy reads them, so such a table's MODIFY names ALGORITHM=COPY and a row that breaks the check refuses it. A
+    -- same-named table-level check is dropped in that statement, so a refusal leaves it in force.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyOptions;
+    CREATE TEMPORARY TABLE _SchemaSmith_ModifyOptions (
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+        DropChecks TEXT DEFAULT NULL,
+        CopyRows TINYINT NOT NULL DEFAULT 0
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    IF VERSION() LIKE '%MariaDB%' THEN
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        INSERT INTO _SchemaSmith_ModifyOptions (TableName, DropChecks, CopyRows)
+        SELECT m.TableName,
+               GROUP_CONCAT(CONCAT('DROP CONSTRAINT `', REPLACE(m.CheckToDrop, '`', '``'), '`, ') ORDER BY m.ColumnName SEPARATOR ''),
+               MAX(m.IsReplaced = 0 AND m.NeedsRows = 1)
+        FROM (SELECT c.TableName, c.ColumnName, tl.ConstraintName AS CheckToDrop,
+                     -- STEP 3.5's columns: the generated status or kind changes.
+                     IF((IFNULL(isc.GENERATION_EXPRESSION, '') != '') <> (IFNULL(TRIM(c.GeneratedExpression), '') != '')
+                        OR (IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND SchemaSmith_GeneratedKindChanged(isc.EXTRA, c.GeneratedType) = 1), 1, 0) AS IsReplaced,
+                     -- The check and generated-expression compares of the MODIFY passes below; keep them in step.
+                     IF((CAST(COALESCE(SchemaSmith_NormalizeCheckExpression(SchemaSmith_ColumnLevelCheck(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), SchemaSmith_StripBacktickWrapping(c.ColumnName))), '') AS BINARY)
+                             != CAST(COALESCE(SchemaSmith_NormalizeCheckExpression(c.CompareCheckExpression), '') AS BINARY)
+                         AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
+                               'CHECK', SchemaSmith_StripBacktickWrapping(c.ColumnName), 'expression',
+                               COALESCE(c.CompareCheckExpression, ''),
+                               COALESCE(SchemaSmith_NormalizeCheckExpression(SchemaSmith_ColumnLevelCheck(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), SchemaSmith_StripBacktickWrapping(c.ColumnName))), '')) = 0)
+                        OR (IFNULL(TRIM(c.GeneratedExpression), '') != ''
+                            AND CAST(TRIM(IFNULL(isc.GENERATION_EXPRESSION, '')) AS BINARY) != CAST(TRIM(c.GeneratedExpression) AS BINARY)
+                            AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName),
+                                  'COLUMN', SchemaSmith_StripBacktickWrapping(c.ColumnName), 'generated',
+                                  c.GeneratedExpression, IFNULL(isc.GENERATION_EXPRESSION, '')) = 0), 1, 0) AS NeedsRows
+                FROM _SchemaSmith_Columns c
+                INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+                INNER JOIN _SchemaSmith_CatColumns isc
+                    ON isc.TableKey = c.TableKey
+                    AND isc.ColumnKey = c.ColumnKey
+                LEFT JOIN _SchemaSmith_TableLevelColumnChecks tl ON tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey
+               WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL) m
+        GROUP BY m.TableName
+        HAVING MAX(m.IsReplaced = 0 AND (m.NeedsRows = 1 OR m.CheckToDrop IS NOT NULL)) = 1;
+    END IF;
+
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -1995,7 +2043,8 @@ BEGIN
         FROM _SchemaSmith_TableLevelColumnChecks tl
         JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
         JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
+        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL AND mo.DropChecks IS NULL
         ORDER BY c.TableName, c.ColumnName;
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'constraint', CONCAT(tl.TableName, '.', tl.ConstraintName), 'wouldDrop'
@@ -2007,9 +2056,11 @@ BEGIN
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
-                      ' ', GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', '))
+                      ' ', COALESCE(MAX(mo.DropChecks), ''), GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', '),
+                      IF(MAX(mo.CopyRows) = 1, ', ALGORITHM=COPY', ''))
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
         INNER JOIN _SchemaSmith_CatColumns isc
             ON isc.TableKey = c.TableKey
             AND isc.ColumnKey = c.ColumnKey
@@ -2217,10 +2268,11 @@ BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Drop check constraint: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
-                      ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`')
+                      ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`', IF(mo.DropChecks IS NULL, '', ', in one statement with the column'))
         FROM _SchemaSmith_TableLevelColumnChecks tl
         JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
         JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
         WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL
         ORDER BY c.TableName, c.ColumnName;
 
@@ -2232,8 +2284,16 @@ BEGIN
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         -- Staged, and written for each table once its ALTER has run: a refused or failed ALTER changed nothing.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColAudit;
-        CREATE TEMPORARY TABLE _SchemaSmith_ModifyColAudit (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(128) COLLATE utf8mb4_bin, ObjectName VARCHAR(512))
+        CREATE TEMPORARY TABLE _SchemaSmith_ModifyColAudit (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(128) COLLATE utf8mb4_bin, ObjectName VARCHAR(512),
+                                                             IsDroppedCheck TINYINT NOT NULL DEFAULT 0)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_ModifyColAudit (TableName, ObjectName, IsDroppedCheck)
+        SELECT SchemaSmith_StripBacktickWrapping(c.TableName), CONCAT(tl.TableName, '.', tl.ConstraintName), 1
+        FROM _SchemaSmith_TableLevelColumnChecks tl
+        JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
+        JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+        JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
+        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL AND mo.DropChecks IS NOT NULL;
         INSERT INTO _SchemaSmith_ModifyColAudit (TableName, ObjectName)
         SELECT SchemaSmith_StripBacktickWrapping(c.TableName), CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName))
         FROM _SchemaSmith_Columns c
@@ -2333,32 +2393,39 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_ModifyColStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
                                                             TableName VARCHAR(128) COLLATE utf8mb4_bin DEFAULT NULL,
-                                                            OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF')
+                                                            OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
+                                                            CopyRows TINYINT NOT NULL DEFAULT 0)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        -- The same-named table-level check goes first (a lower RowId drains first): from MariaDB 11.4.13 / 13.0.2 the
-        -- MODIFY below is refused with it in place (1826), and below that the two coexist and the column stays text.
+        -- The same-named table-level check goes with the MODIFY, or first (a lower RowId) where STEP 3.5 replaces the
+        -- column: from MariaDB 11.4.13 / 13.0.2 the column's own check is refused with it in place (1826), and below
+        -- that the two coexist and the column stays text.
         INSERT INTO _SchemaSmith_ModifyColStmts (Stmt)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
                       ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`')
         FROM _SchemaSmith_TableLevelColumnChecks tl
         JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
         JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
+        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL AND mo.DropChecks IS NULL
         ORDER BY c.TableName, c.ColumnName;
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'constraint', CONCAT(tl.TableName, '.', tl.ConstraintName), 'dropped'
         FROM _SchemaSmith_TableLevelColumnChecks tl
         JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
         JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
-        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL;
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
+        WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL AND mo.DropChecks IS NULL;
         CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
-        INSERT INTO _SchemaSmith_ModifyColStmts (Stmt, TableName, OnlineMode)
+        INSERT INTO _SchemaSmith_ModifyColStmts (Stmt, TableName, OnlineMode, CopyRows)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, ' ',
-                      GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', ')),
-               SchemaSmith_StripBacktickWrapping(c.TableName), MAX(t.OnlineMode)
+                      COALESCE(MAX(mo.DropChecks), ''),
+                      GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', '),
+                      IF(MAX(mo.CopyRows) = 1, ', ALGORITHM=COPY', '')),
+               SchemaSmith_StripBacktickWrapping(c.TableName), MAX(t.OnlineMode), COALESCE(MAX(mo.CopyRows), 0)
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+        LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
         INNER JOIN _SchemaSmith_CatColumns isc
             ON isc.TableKey = c.TableKey
             AND isc.ColumnKey = c.ColumnKey
@@ -2453,28 +2520,34 @@ BEGIN
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ModifyColStmts) INTO @v_modifycol_id;
         WHILE @v_modifycol_id IS NOT NULL DO
-            SELECT Stmt, OnlineMode, TableName INTO @exec_sql, @ss_online_mode, @ss_online_table FROM _SchemaSmith_ModifyColStmts WHERE RowId = @v_modifycol_id;
+            SELECT Stmt, OnlineMode, TableName, CopyRows INTO @exec_sql, @ss_online_mode, @ss_online_table, @ss_copy_rows FROM _SchemaSmith_ModifyColStmts WHERE RowId = @v_modifycol_id;
             -- Each table's statement is logged just before it runs, so its form line follows it.
             IF @ss_online_table IS NOT NULL THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), CONCAT('  Modify column: ', @exec_sql));
             END IF;
-            CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 1, 0, p_DatabaseName, @ss_online_table, @ss_online_form);
+            CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 1, IF(@ss_copy_rows = 1, 2, 0), p_DatabaseName, @ss_online_table, @ss_online_form);
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', a.ObjectName, 'dropped'
+              FROM _SchemaSmith_ModifyColAudit a
+             WHERE a.TableName = @ss_online_table AND a.IsDroppedCheck = 1;
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
             SELECT CONNECTION_ID(), 'column', a.ObjectName, 'modified', @ss_online_form
               FROM _SchemaSmith_ModifyColAudit a
-             WHERE a.TableName = @ss_online_table;
+             WHERE a.TableName = @ss_online_table AND a.IsDroppedCheck = 0;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ModifyColStmts WHERE RowId > @v_modifycol_id) INTO @v_modifycol_id;
         END WHILE;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColAudit;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColStmts;
     END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyOptions;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableLevelColumnChecks;
 
     -- =======================
     -- STEP 3.5: GENERATED STATUS CHANGES (via DROP+ADD)
     -- =======================
     -- No ALTER changes whether a column is generated, or its kind. The drop and the add are one statement: an ordinary
-    -- column's values go with its drop, so an expression the server refuses must change nothing (#929).
+    -- column's values go with its drop, so an expression the server refuses must change nothing (#929). MariaDB reads the
+    -- rows against the new column's own check only in a copy (see STEP 3).
     CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusColumns;
     CREATE TEMPORARY TABLE _SchemaSmith_GenStatusColumns (RowId INT AUTO_INCREMENT PRIMARY KEY)
@@ -2483,7 +2556,8 @@ BEGIN
            CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)) AS AuditName,
            CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`',
                   SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '` ') AS AlterTable,
-           CONCAT('DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') AS DropClause
+           CONCAT('DROP COLUMN `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') AS DropClause,
+           IF(VERSION() LIKE '%MariaDB%' AND c.CompareCheckExpression IS NOT NULL, ', ALGORITHM=COPY', '') AS CopyClause
     FROM _SchemaSmith_Columns c
     INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
     INNER JOIN _SchemaSmith_CatColumns isc
@@ -2513,7 +2587,7 @@ BEGIN
         ORDER BY g.TableName, g.ColumnName, a.Seq;
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT(AlterTable, DropClause, ', ADD COLUMN ', ColumnScript)
+        SELECT CONNECTION_ID(), CONCAT(AlterTable, DropClause, ', ADD COLUMN ', ColumnScript, CopyClause)
         FROM _SchemaSmith_GenStatusColumns
         ORDER BY TableName, ColumnName;
     ELSE
@@ -2527,7 +2601,7 @@ BEGIN
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_GenStatusStmts (TableName, Stmt)
         SELECT TableName, CONCAT(MIN(AlterTable), GROUP_CONCAT(DropClause ORDER BY ColumnName SEPARATOR ', '), ', ',
-                                 GROUP_CONCAT(CONCAT('ADD COLUMN ', ColumnScript) ORDER BY ColumnName SEPARATOR ', '))
+                                 GROUP_CONCAT(CONCAT('ADD COLUMN ', ColumnScript) ORDER BY ColumnName SEPARATOR ', '), MAX(CopyClause))
         FROM _SchemaSmith_GenStatusColumns
         GROUP BY TableName
         ORDER BY TableName;

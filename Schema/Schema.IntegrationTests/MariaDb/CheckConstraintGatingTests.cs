@@ -254,7 +254,8 @@ public class CheckConstraintGatingTests
         MakeTheTable(more: $", CONSTRAINT `CK_{TableName}_live` CHECK (`qty` >= 0)");
         SimulateBelow10222();
 
-        Assert.That(() => DeployWithout("BIGINT", "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },"), Throws.Exception.With.Message.Contains("CHECK"));
+        Assert.That(() => DeployWithout("BIGINT", "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },"), 
+            Throws.Exception.With.Message.EqualTo($"Table rebuild refused for {TableName}: undeclared check constraint CK_{TableName}_live would be lost. See the deploy log."));
 
         AssertNegativeQtyIsRefused();
     }

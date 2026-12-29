@@ -1359,6 +1359,7 @@ public static class ForgeKindler
                 // OnlineApply: each table's mode and its added columns' positions, and the INSTANT / INPLACE, LOCK=NONE
                 // ladder every converted ALTER runs through. Called by the table and index quenches below.
                 new("SchemaSmith_StageOnlineApply.sql"),
+                new("SchemaSmith_StageAddedColumnChecks.sql"),
                 new("SchemaSmith_ExecuteOnline.sql"),
                 new("SchemaSmith_ValidateTableOwnership.sql"),
                 new("SchemaSmith_MissingTableAndColumnQuench.sql"),

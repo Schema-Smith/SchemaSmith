@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MariaDB: a new or changed check on a column is checked against the rows already there",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: `--WhatIf` and `--Drift` need `EVENT` on the database when the package declares events",
       "packageFormat": false
     },

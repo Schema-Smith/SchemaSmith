@@ -775,6 +775,7 @@ BEGIN
         -- one-at-a-time before it folds them into a single ALTER per table).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Add missing columns to existing tables');
         CALL SchemaSmith_StageOnlineApply();
+        CALL SchemaSmith_StageAddedColumnChecks(p_DatabaseName);
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
@@ -783,11 +784,13 @@ BEGIN
                       -- not-yet-versioned table exactly as the ELSE branch's exec does (MariaDB 4124).
                       CASE WHEN ist.TABLE_TYPE = 'SYSTEM VERSIONED' THEN c.ColumnScript
                            ELSE REPLACE(c.ColumnScript, ' WITHOUT SYSTEM VERSIONING', '') END,
-                      COALESCE(op.Clause, ''),
-                      CASE WHEN t.OnlineMode <> 'OFF' THEN ' (online: ALGORITHM=INSTANT, else INPLACE, LOCK=NONE)' ELSE '' END)
+                      COALESCE(op.Clause, ''), IF(ac.RowId IS NULL, '', ', ALGORITHM=COPY'),
+                      CASE WHEN t.OnlineMode = 'OFF' THEN '' WHEN ac.RowId IS NOT NULL THEN ' (online: LOCK=NONE)'
+                           ELSE ' (online: ALGORITHM=INSTANT, else INPLACE, LOCK=NONE)' END)
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
         LEFT JOIN _SchemaSmith_OnlineColumnPositions op ON op.TableName = c.TableName AND op.ColumnName = c.ColumnName
+        LEFT JOIN _SchemaSmith_AddedColumnChecks ac ON ac.TableName = c.TableName AND ac.ColumnName = c.ColumnName
         LEFT JOIN _SchemaSmith_CatTables ist
             ON ist.TableKey = c.TableKey
         WHERE t.NewTable = 0
@@ -1211,6 +1214,7 @@ BEGIN
         -- Step 2: Add non-generated columns to existing tables
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Add missing columns to existing tables');
         CALL SchemaSmith_StageOnlineApply();
+        CALL SchemaSmith_StageAddedColumnChecks(p_DatabaseName);
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Add column: ',
@@ -1219,11 +1223,12 @@ BEGIN
                              -- Match the exec below: strip WITHOUT SYSTEM VERSIONING on a not-yet-versioned table.
                              CASE WHEN ist.TABLE_TYPE = 'SYSTEM VERSIONED' THEN c.ColumnScript
                                   ELSE REPLACE(c.ColumnScript, ' WITHOUT SYSTEM VERSIONING', '') END,
-                             COALESCE(op.Clause, '')),
+                             COALESCE(op.Clause, ''), IF(ac.RowId IS NULL, '', ', ALGORITHM=COPY')),
                       CASE WHEN COALESCE(c.VariantName, '') <> '' THEN CONCAT(' (variant: ', c.VariantName, ')') ELSE '' END)
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
         LEFT JOIN _SchemaSmith_OnlineColumnPositions op ON op.TableName = c.TableName AND op.ColumnName = c.ColumnName
+        LEFT JOIN _SchemaSmith_AddedColumnChecks ac ON ac.TableName = c.TableName AND ac.ColumnName = c.ColumnName
         LEFT JOIN _SchemaSmith_CatTables ist
             ON ist.TableKey = c.TableKey
         WHERE t.NewTable = 0
@@ -1235,9 +1240,10 @@ BEGIN
         -- Fold each table's missing-column adds into one multi-clause ALTER, materialize, execute.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AddColumnStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_AddColumnStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
-                                                            TableName VARCHAR(128) COLLATE utf8mb4_bin, Mode VARCHAR(8), Form VARCHAR(16))
+                                                            TableName VARCHAR(128) COLLATE utf8mb4_bin, Mode VARCHAR(8), Form VARCHAR(16),
+                                                            CopyRows TINYINT NOT NULL DEFAULT 0)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_AddColumnStmts (Stmt, TableName, Mode)
+        INSERT INTO _SchemaSmith_AddColumnStmts (Stmt, TableName, Mode, CopyRows)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, ' ',
                       -- Strip WITHOUT SYSTEM VERSIONING from the ADD COLUMN clause when the target table is
                       -- not (yet) system-versioned: MariaDB refuses that clause on an ALTER ADD COLUMN
@@ -1252,11 +1258,13 @@ BEGIN
                           CASE WHEN ist.TABLE_TYPE = 'SYSTEM VERSIONED' THEN c.ColumnScript
                                ELSE REPLACE(c.ColumnScript, ' WITHOUT SYSTEM VERSIONING', '') END,
                           COALESCE(op.Clause, ''))
-                          ORDER BY c.OrdinalPosition, c.RowId SEPARATOR ', ')),
-               c.TableName, t.OnlineMode
+                          ORDER BY c.OrdinalPosition, c.RowId SEPARATOR ', '),
+                      IF(MAX(ac.RowId) IS NULL, '', ', ALGORITHM=COPY')),
+               c.TableName, t.OnlineMode, IF(MAX(ac.RowId) IS NULL, 0, 1)
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
         LEFT JOIN _SchemaSmith_OnlineColumnPositions op ON op.TableName = c.TableName AND op.ColumnName = c.ColumnName
+        LEFT JOIN _SchemaSmith_AddedColumnChecks ac ON ac.TableName = c.TableName AND ac.ColumnName = c.ColumnName
         LEFT JOIN _SchemaSmith_CatTables ist
             ON ist.TableKey = c.TableKey
         WHERE t.NewTable = 0
@@ -1267,9 +1275,9 @@ BEGIN
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_AddColumnStmts) INTO @v_addcol_id;
         WHILE @v_addcol_id IS NOT NULL DO
-            SELECT Stmt, Mode, SchemaSmith_StripBacktickWrapping(TableName) INTO @exec_sql, @ss_online_mode, @ss_online_table
+            SELECT Stmt, Mode, SchemaSmith_StripBacktickWrapping(TableName), CopyRows INTO @exec_sql, @ss_online_mode, @ss_online_table, @ss_copy_rows
               FROM _SchemaSmith_AddColumnStmts WHERE RowId = @v_addcol_id;
-            CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 1, 0, p_DatabaseName, @ss_online_table, @ss_online_form);
+            CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 1, IF(@ss_copy_rows = 1, 2, 0), p_DatabaseName, @ss_online_table, @ss_online_form);
             UPDATE _SchemaSmith_AddColumnStmts SET Form = @ss_online_form WHERE RowId = @v_addcol_id;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_AddColumnStmts WHERE RowId > @v_addcol_id) INTO @v_addcol_id;
         END WHILE;
@@ -1289,6 +1297,7 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_OnlineColumnPositions;
 
     END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AddedColumnChecks;
 
 END//
 

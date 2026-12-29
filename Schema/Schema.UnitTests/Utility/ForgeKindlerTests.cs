@@ -621,7 +621,8 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_SetAsideRunIsLive (a key another running deploy has off is left to that deploy).
         // +2 = SchemaSmith_MoveForeignKeyIndex and SchemaSmith_FreeForeignKeyNames (an index with a moved foreign key's name that
         //   another key uses gives up the name).
-        Assert.That(mysql.Length, Is.EqualTo(130));
+        // +1 = SchemaSmith_StageAddedColumnChecks (the added columns whose own check MariaDB reads only in a table copy).
+        Assert.That(mysql.Length, Is.EqualTo(131));
     }
 
     [Test]
