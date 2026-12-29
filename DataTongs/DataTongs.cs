@@ -1135,8 +1135,15 @@ SELECT {selectColumns}
     // FOR JSON writes a float with 16 significant digits, where about one double in four needs 17, and a real with 8, where
     // some need 9. Style 3 (SQL Server 2016, as FOR JSON is) writes enough for both, but only as text, so the text is marked
     // and then written as the number it is. The mark is this process's own, so no stored value can hold it.
-    private static readonly string FloatMark = $"float-{Guid.NewGuid():N}:";
+    internal static readonly string FloatMark = $"float-{Guid.NewGuid():N}:";
     private static readonly Regex MarkedFloat = new($"\"{FloatMark}([-+.0-9e]+)\"", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static readonly Regex MarkedFloatBytes = new($"{FloatMark}([0-9A-F]{{16}})", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    // In the form style 3 gives, so the package is the same whichever version it was extracted from.
+    internal static string WriteFloatBytes(string rows) => MarkedFloatBytes.Replace(rows, m =>
+        BitConverter.Int64BitsToDouble(long.Parse(m.Groups[1].Value, NumberStyles.HexNumber, CultureInfo.InvariantCulture))
+            .ToString("e16", CultureInfo.InvariantCulture));
 
     // By the names as they are; a configured list may spell one in another case, which counts where no column has that spelling.
     private static Func<string, bool> FloatColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName)
@@ -1326,10 +1333,10 @@ ORDER BY {orderColumns};";
         if (columns.Count == 0) return "";
 
         // Style 3 (17 significant digits, lossless) is SQL Server 2016+, and an unknown style is an error, so it is
-        // chosen here rather than in the query. 2008-2014 get style 2, 16 digits, the closest they offer.
+        // chosen here rather than in the query. 2008-2014 offer 16 digits at most, so they give the value's bytes instead.
         cmd.CommandText = "SELECT CAST(PARSENAME(CAST(SERVERPROPERTY('ProductVersion') AS NVARCHAR(128)), 4) AS INT)";
-        var floatStyle = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) >= 13 ? 3 : 2;
-        var fragments = string.Join(",\r\n        ", columns.Select(c => BuildSqlServerXmlValueFragment(c, floatStyle)));
+        var exactFloatText = Convert.ToInt32(cmd.ExecuteScalar(), CultureInfo.InvariantCulture) >= 13;
+        var fragments = string.Join(",\r\n        ", columns.Select(c => BuildSqlServerXmlValueFragment(c, exactFloatText)));
 
         // QUOTED_IDENTIFIER ON is required for the XML data-type methods used below.
         cmd.CommandText = $@"
@@ -1350,11 +1357,12 @@ SELECT CAST((
 ";
         try
         {
-            return cmd.ExecuteScalar()?.ToString() ?? "";
+            var rows = cmd.ExecuteScalar()?.ToString() ?? "";
+            return exactFloatText ? rows : WriteFloatBytes(rows);
         }
         catch (Microsoft.Data.SqlClient.SqlException e) when (e.Number == XmlCannotHoldCharacter)
         {
-            throw new DataException(XmlCannotHoldMessage(cmd, columns, floatStyle, tableSchema, tableName, source, e.Message), e);
+            throw new DataException(XmlCannotHoldMessage(cmd, columns, exactFloatText, tableSchema, tableName, source, e.Message), e);
         }
     }
 
@@ -1362,7 +1370,7 @@ SELECT CAST((
     private static readonly Regex XmlRefusedCharacter = new(@"\(0x([0-9A-F]{4})\)", RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // SQL Server names no column in the refusal, so each column is tried alone to find the ones that hold such a character.
-    private static string XmlCannotHoldMessage(IDbCommand cmd, IEnumerable<ColumnInfo> columns, int floatStyle, string tableSchema,
+    private static string XmlCannotHoldMessage(IDbCommand cmd, IEnumerable<ColumnInfo> columns, bool exactFloatText, string tableSchema,
         string tableName, string source, string serverMessage)
     {
         var table = $"[{Identifier.EscapeDelimited(tableSchema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(tableName, Platform.SqlServer)}]";
@@ -1372,7 +1380,7 @@ SELECT CAST((
             cmd.CommandText = $@"
 SET QUOTED_IDENTIFIER ON;
 SELECT CAST((
-  SELECT (SELECT x.v AS [*] FROM (VALUES {BuildSqlServerXmlValueFragment(column, floatStyle)}) AS x(n, v) WHERE x.v IS NOT NULL FOR XML PATH('c'), TYPE)
+  SELECT (SELECT x.v AS [*] FROM (VALUES {BuildSqlServerXmlValueFragment(column, exactFloatText)}) AS x(n, v) WHERE x.v IS NOT NULL FOR XML PATH('c'), TYPE)
     FROM {source}
      FOR XML PATH('row'), ROOT('rows')
 ) AS NVARCHAR(MAX))";
@@ -1396,7 +1404,7 @@ SELECT CAST((
     // One VALUES tuple per column: ('ColName', <text-yielding expression over t.[ColName]>). The name
     // becomes a SQL string literal (for the @n attribute); the value expression uses the DB's native
     // text form so it matches the shred's typed .value(...). Geometry emits a second (SRID) tuple.
-    internal static string BuildSqlServerXmlValueFragment(ColumnInfo c, int floatStyle = 3)
+    internal static string BuildSqlServerXmlValueFragment(ColumnInfo c, bool exactFloatText = true)
     {
         var nameLiteral = c.Name.Replace("'", "''");
         var ident = $"[{c.Name.Replace("]", "]]")}]";
@@ -1414,7 +1422,9 @@ SELECT CAST((
             // any negative value and on a real, probed on SQL Server 2022. The longest value is 24 characters.
             case "float":
             case "real":
-                return $"(N'{nameLiteral}', CONVERT(VARCHAR(30), CAST(t.{ident} AS FLOAT), {floatStyle}))";
+                return exactFloatText
+                    ? $"(N'{nameLiteral}', CONVERT(VARCHAR(30), CAST(t.{ident} AS FLOAT), 3))"
+                    : $"(N'{nameLiteral}', '{FloatMark}' + CONVERT(VARCHAR(16), CAST(CAST(t.{ident} AS FLOAT) AS BINARY(8)), 2))";
             case "money":
             case "smallmoney":
                 return $"(N'{nameLiteral}', CONVERT(NVARCHAR(MAX), t.{ident}, 2))";
