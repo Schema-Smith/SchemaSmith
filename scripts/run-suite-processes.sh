@@ -215,7 +215,7 @@ for p in "${units[@]}"; do
   echo "-- $n: started $(date +%H:%M:%S)"
   dotnet test "$p/$n.csproj" --no-build --settings coverage.runsettings --collect "XPlat Code Coverage" \
     --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
-    -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory > "$results/$n.console.log" 2>&1 || status=1
+    -- RunConfiguration.TreatNoTestsAsError=true NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory > "$results/$n.console.log" 2>&1 || status=1
   "$py" -B scripts/suite_processes.py summary < "$results/$n.console.log"
   echo "-- $n: ended $(date +%H:%M:%S)"
 done
@@ -235,7 +235,7 @@ run_bin() {
     dotnet test "$(native "$dir/$n.dll")" --test-adapter-path "$(native "$collector_dir")" --filter "$filter" \
       --settings coverage.runsettings --collect "XPlat Code Coverage" --results-directory "$(native "$results")" \
       --logger "trx;LogFileName=$n.$bin.trx" \
-      -- NUnit.TestOutputXml="nunit/$n.$bin" NUnit.OutputXmlFolderMode=RelativeToResultDirectory > "$results/$n.$bin.console.log" 2>&1
+      -- RunConfiguration.TreatNoTestsAsError=true NUnit.TestOutputXml="nunit/$n.$bin" NUnit.OutputXmlFolderMode=RelativeToResultDirectory > "$results/$n.$bin.console.log" 2>&1
 }
 
 # Waits for the processes started for one group, in order, keeping each one's exit status.

@@ -354,7 +354,8 @@ for f in "${FLOORS[@]}"; do
     # A TRX per band and project, so a passing band's counts and durations can be read afterwards too.
     out=$(env $PORT_ENV $SSL_ENV dotnet test "$proj" "${build[@]}" \
             --filter "$tests" \
-            --results-directory "$TRX_DIR" --logger "trx;LogFileName=${name}-$(basename "$proj" .csproj).trx" 2>&1)
+            --results-directory "$TRX_DIR" --logger "trx;LogFileName=${name}-$(basename "$proj" .csproj).trx" \
+            -- RunConfiguration.TreatNoTestsAsError=true 2>&1)
     rc=$?
     [ -z "${SWEEP_TESTS:-}" ] || echo "$out"
     summary=$(echo "$out" | grep -aE '^(Passed|Failed|Skipped)!' | tail -1)

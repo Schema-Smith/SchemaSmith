@@ -66,7 +66,7 @@ run() {
   TMP="$(native "$tmp")" TEMP="$(native "$tmp")" TMPDIR="$tmp" \
     dotnet test "$target" "${build[@]}" --filter "Category=SqlServer&$filter" --results-directory "$results" \
       --logger "trx;LogFileName=$name.trx" "${extra[@]}" \
-      -- NUnit.TestOutputXml="nunit/$name" NUnit.OutputXmlFolderMode=RelativeToResultDirectory \
+      -- RunConfiguration.TreatNoTestsAsError=true NUnit.TestOutputXml="nunit/$name" NUnit.OutputXmlFolderMode=RelativeToResultDirectory \
       > "$results/$name.log" 2>&1
   local rc=$?
   echo "$rc" > "$status_dir/$name"

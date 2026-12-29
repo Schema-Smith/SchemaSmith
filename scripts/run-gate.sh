@@ -37,11 +37,17 @@ run_project() {
   n="$(basename "$p")"
   # NUnit's result XML as well (in $results/nunit): it times each fixture including its one-time setup and teardown.
   case "$n" in *IntegrationTests) scope=("${filter[@]}") ;; esac
+  # A run that matches no test is red. Without a database some integration projects have no test, and the listings say so.
+  local listed=("$results/listings/TestCategory=Validate/$n.txt" "$results/listings/TestCategory=NoDatabase/$n.txt")
+  if [ "${GATE_ENGINES:-}" = none ] && [ -f "${listed[0]}" ] && [ -f "${listed[1]}" ] && ! grep -q '^    ' "${listed[@]}"; then
+    echo "-- $n: no test runs without a database"
+    return 0
+  fi
   echo "-- $n: started $(date +%H:%M:%S)"
   # The whole console output is kept beside the TRX; only the summary lines are shown.
   dotnet test "$p/$n.csproj" --no-build "${scope[@]}" --settings coverage.runsettings "${coverage[@]}" \
     --results-directory "$results" --logger "trx;LogFileName=$n.trx" \
-    -- NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
+    -- RunConfiguration.TreatNoTestsAsError=true NUnit.TestOutputXml=nunit NUnit.OutputXmlFolderMode=RelativeToResultDirectory 2>&1 \
     | tee "$results/$n.console.log" | "$py" -B scripts/suite_processes.py summary
   # The filter would otherwise decide the script's exit status, and a red run would read as green. A failed one-time
   # teardown (a test database left behind) exits non-zero under a "Passed!" summary, so its lines are shown too.

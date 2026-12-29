@@ -115,7 +115,8 @@ for engine in $ENGINES; do
     out=$(env SCHEMASMITH_DISPOSABLE_SERVER=1 \
             "SmithySettings_${prefix}__Server=127.0.0.1" "SmithySettings_${prefix}__Port=$port" \
             "SmithySettings_${prefix}__User=$user" "SmithySettings_${prefix}__Password=$PASSWORD" ${extra_env[@]+"${extra_env[@]}"} \
-            dotnet test "$proj" -c Debug --no-build -nologo --filter "TestCategory=$category" 2>&1)
+            dotnet test "$proj" -c Debug --no-build -nologo --filter "TestCategory=$category" \
+              -- RunConfiguration.TreatNoTestsAsError=true 2>&1)
     rc=$?
     summary=$(echo "$out" | grep -aE '^(Passed!|Failed!)' | tail -1)
     # A filter that selects nothing prints no summary: that is a failure, not a pass.

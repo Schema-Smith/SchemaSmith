@@ -76,7 +76,8 @@ status=0
 for p in Schema/Schema.IntegrationTests SchemaQuench/SchemaQuench.IntegrationTests \
          SchemaTongs/SchemaTongs.IntegrationTests DataTongs/DataTongs.IntegrationTests; do
   n=$(basename "$p")
-  dotnet test "$p/$n.csproj" --no-build -c Debug --filter "Category=$1" > "/out/$n.log" 2>&1
+  dotnet test "$p/$n.csproj" --no-build -c Debug --filter "Category=$1" \
+    -- RunConfiguration.TreatNoTestsAsError=true > "/out/$n.log" 2>&1
   rc=$?
   echo "  $n (exit $rc): $(grep -E '^(Passed!|Failed!)' "/out/$n.log" | tail -1)"
   grep -E '^  Failed |TearDown failed|SetUp failed' "/out/$n.log" | head -10 | sed 's/^/    /'
