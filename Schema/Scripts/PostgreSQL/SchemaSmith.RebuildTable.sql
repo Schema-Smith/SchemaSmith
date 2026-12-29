@@ -38,6 +38,8 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."RebuildTable"(p_Schema TEXT, p_Table 
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
   -- directly (SchemaQuench/DatabaseQuench.cs), so "nested" is not a safe assumption to plan around.
   SET jit = 'off'
+  -- A read the table's policies would filter is an error here, never a shorter result: the copy drops what it did not read.
+  SET row_security = 'off'
 AS $$
 DECLARE
   v_SchemaRaw TEXT;
@@ -62,6 +64,8 @@ DECLARE
   v_SeqName TEXT;
   v_SeqPosition BIGINT;
   v_LockSql TEXT;
+  v_NoForceSql TEXT;
+  v_RowsHidden BOOLEAN;
   v_DropInboundFkSql TEXT;
   v_CreateShadowSql TEXT;
   v_ShadowPersistence TEXT;
@@ -343,6 +347,21 @@ BEGIN
       v_ObjectName;
   END IF;
 
+  -- FORCE ROW LEVEL SECURITY applies the policies to the owner, so the copy, both row counts and the reads below would see
+  -- only the rows this account may see. The old table is dropped, and the table-attribute pass sets FORCE on the new one
+  -- as declared; a failure rolls this back with the rest. A preview changes nothing, so it leaves the filtered reads out.
+  SELECT 'ALTER TABLE ' || v_Qualified || ' NO FORCE ROW LEVEL SECURITY;'
+    INTO v_NoForceSql
+    FROM pg_catalog.pg_class c
+    WHERE c.oid = v_Oid AND c.relrowsecurity AND c.relforcerowsecurity;
+  IF v_NoForceSql IS NOT NULL AND NOT p_WhatIf THEN
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_NoForceSql, FALSE);
+  END IF;
+  v_RowsHidden := p_WhatIf AND row_security_active(v_Oid);
+  IF v_RowsHidden THEN
+    RAISE NOTICE '  Note: row-level security hides rows of % from this account, so this preview cannot tell whether the table is empty or where a new sequence would start. The deploy reads and keeps every row.', v_ObjectName;
+  END IF;
+
   SELECT STRING_AGG(quote_ident(c."Name"), ', ' ORDER BY c."_RowId")
     INTO v_CopyColumnList
     FROM temp_columns c
@@ -355,7 +374,7 @@ BEGIN
 
   -- Nothing to copy AND rows to lose. Every live column is being removed, so the rows would survive only as
   -- empty shells -- and manufacturing those is a guess about intent, not a data-preserving rebuild.
-  IF v_CopyColumnList IS NULL THEN
+  IF v_CopyColumnList IS NULL AND NOT v_RowsHidden THEN
     EXECUTE 'SELECT EXISTS (SELECT 1 FROM ' || v_Qualified || ')' INTO v_HasRows;
     IF v_HasRows THEN
       RAISE EXCEPTION 'Table rebuild refused for %: no declared column also exists on the live table, so there is nothing to copy, and the table is not empty. Rebuilding would destroy every row. Use Before/After migration scripts if the rows are meant to survive a full column replacement.',
@@ -431,7 +450,10 @@ BEGIN
       -- case: IDENTITY_INSERT advances the counter to the highest value inserted, so 3a has nothing to do
       -- here.) Seed past the data instead. max() is the right authority in THIS case precisely because no
       -- counter ever existed to be more authoritative than it -- which is not true anywhere else.
-      EXECUTE 'SELECT MAX(' || quote_ident(v_Col."ColumnName") || ') FROM ' || v_Qualified INTO v_SeqPosition;
+      v_SeqPosition := NULL;
+      IF NOT v_RowsHidden THEN
+        EXECUTE 'SELECT MAX(' || quote_ident(v_Col."ColumnName") || ') FROM ' || v_Qualified INTO v_SeqPosition;
+      END IF;
       IF v_SeqPosition IS NOT NULL THEN
         v_SeqRestoreSql := COALESCE(v_SeqRestoreSql || CHR(10), '') ||
           'RAISE NOTICE ' || quote_literal('  Seeding new sequence past the copied data at ' || v_SeqPosition::TEXT || ' for ' || v_ObjectName || '.' || v_Col."ColumnName") || ';' || CHR(10) ||
@@ -551,6 +573,7 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   IF p_WhatIf THEN
     RAISE NOTICE '  Would rebuild table %', v_ObjectName;
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_NoForceSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_LockSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_DropInboundFkSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_CreateShadowSql, TRUE);

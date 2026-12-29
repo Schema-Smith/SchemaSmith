@@ -997,6 +997,8 @@ guessing:
 - Objects SchemaSmith does not manage — triggers and indexes you did not declare — live on the old
   table and do **not** survive. An in-place alter would have preserved them. Declared objects are
   rebuilt normally. On SQL Server and PostgreSQL the table's grants, owner and comments or extended properties are carried across.
+- On PostgreSQL every row is copied, including rows that [row-level security](table-json.md#row-level-security-policies-postgresql)
+  hides from the deploy account.
 - **Foreign keys other tables hold against it** come off for the swap. Each one is set aside and put back by
   the same deploy's foreign-key step as it was — trusted or untrusted and enabled or disabled on SQL Server,
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
