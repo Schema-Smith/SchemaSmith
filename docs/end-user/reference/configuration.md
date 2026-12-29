@@ -453,7 +453,7 @@ When a script fails, you see a short error summary on the console and in the pro
 
 > **Tip:** CI agents that capture stdout get the progress stream for free. If your pipeline step only saves stdout, you still have a readable transcript of successes and error summaries; archive the error log separately to keep each failure's full exception and, on SQL Server, the engine's line-numbered errors.
 
-**Output encoding.** In a terminal, the console output uses the terminal's own code page. When a program starts a tool on Windows without a console window and reads its output, as a CI agent, scheduler or service does, the output is UTF-8. The log files are always UTF-8.
+**Output encoding.** In a terminal, the console output uses the terminal's own code page. When a program starts a tool on Windows without a console window and reads its output, as a CI agent, scheduler or service does, the output is UTF-8. So is output piped or redirected in Git Bash, which reads UTF-8; piped output in PowerShell and the Command Prompt keeps the code page they read. The log files are always UTF-8.
 
 ### Structured logs
 

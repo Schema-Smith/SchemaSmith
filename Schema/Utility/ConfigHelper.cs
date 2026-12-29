@@ -193,25 +193,70 @@ public static class ConfigHelper
     public static bool JsonLogs { get; private set; }
 
     // A host that starts the tool without a window (a runner, a CI agent, a service) gives it a hidden console on the OEM
-    // code page, so a reader that takes the redirected output as UTF-8, as such hosts do, gets a garbled — or ─. A
-    // console with a window keeps its code page, which the shell reading it expects, and a writer a caller installed
-    // stays: only the system's own code-page writer of a redirected stream is replaced.
-    private static void Utf8OutputWithoutAConsoleWindow()
+    // code page, and Git Bash gives it one with a window, yet both read the redirected output as UTF-8, so a — or ─
+    // arrived garbled. PowerShell and the Command Prompt read the console's code page, so for them it stays. A writer a
+    // caller installed stays too: only the system's own code-page writer of a redirected stream is replaced.
+    private static void Utf8OutputForReadersOfUtf8()
     {
-        if (!OperatingSystem.IsWindows() || NativeConsole.GetConsoleWindow() != IntPtr.Zero) return;
-        if (Console.IsOutputRedirected && IsCodePageWriter(Console.Out))
+        if (!OperatingSystem.IsWindows()) return;
+        if (Console.IsOutputRedirected && IsCodePageWriter(Console.Out) && ReaderExpectsUtf8(NativeConsole.StandardOutput))
             Console.SetOut(new StreamWriter(Console.OpenStandardOutput(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
-        if (Console.IsErrorRedirected && IsCodePageWriter(Console.Error))
+        if (Console.IsErrorRedirected && IsCodePageWriter(Console.Error) && ReaderExpectsUtf8(NativeConsole.StandardError))
             Console.SetError(new StreamWriter(Console.OpenStandardError(), new System.Text.UTF8Encoding(false)) { AutoFlush = true });
     }
 
     private static bool IsCodePageWriter(TextWriter writer) => writer.Encoding.CodePage is not (65001 or 1200);
 
+    // The runtime of Git Bash names its pipes by its installation's key, as in \1888ae32e00d56aa-78504-pipe-nt-0x2 and
+    // \msys-1888ae32e00d56aa-pty0-to-master. MSYSTEM alone does not decide for a pipe: a PowerShell started in Git Bash
+    // inherits it and still reads the code page. A file has no such name, so there it does.
+    private static readonly Regex GitBashPipe =
+        new(@"^\\(?:(?:msys|cygwin)-)?[0-9a-f]{16}-(?:\d+-)?(?:pipe|pty\d+)-", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool ReaderExpectsUtf8(int standardHandle)
+    {
+        if (NativeConsole.GetConsoleWindow() == IntPtr.Zero) return true;
+        var handle = NativeConsole.GetStdHandle(standardHandle);
+        return NativeConsole.GetFileType(handle) switch
+        {
+            NativeConsole.DiskFile => !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("MSYSTEM")),
+            NativeConsole.Pipe => NativeConsole.PipeName(handle) is { } name && GitBashPipe.IsMatch(name),
+            _ => false,
+        };
+    }
+
     private static class NativeConsole
     {
+        internal const int StandardOutput = -11;
+        internal const int StandardError = -12;
+        internal const uint DiskFile = 1;
+        internal const uint Pipe = 3;
+        private const int FileNameInfo = 2;
+
         [System.Runtime.InteropServices.DllImport("kernel32.dll")]
         [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
         internal static extern IntPtr GetConsoleWindow();
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        internal static extern IntPtr GetStdHandle(int standardHandle);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        internal static extern uint GetFileType(IntPtr handle);
+
+        [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+        [System.Runtime.InteropServices.DefaultDllImportSearchPaths(System.Runtime.InteropServices.DllImportSearchPath.System32)]
+        private static extern int GetFileInformationByHandleEx(IntPtr handle, int infoClass, byte[] info, int size);
+
+        // FILE_NAME_INFO: the name's length in bytes, then the name. Null when Windows does not give one.
+        internal static string PipeName(IntPtr handle)
+        {
+            var info = new byte[4 + 2 * 1024];
+            if (GetFileInformationByHandleEx(handle, FileNameInfo, info, info.Length) == 0) return null;
+            var length = Math.Min(BitConverter.ToInt32(info, 0), info.Length - 4);
+            return System.Text.Encoding.Unicode.GetString(info, 4, length);
+        }
     }
 
     private static void UseUtf8Console()
@@ -273,7 +318,7 @@ public static class ConfigHelper
         {
             var config = FactoryContainer.Resolve<IConfigurationRoot>();
             if (config != null) return config;
-            Utf8OutputWithoutAConsoleWindow();
+            Utf8OutputForReadersOfUtf8();
 
             // Config bootstrap must read the REAL current directory, not a mockable isolator:
             // tests register a mock IDirectory for other components, and a mock's null
