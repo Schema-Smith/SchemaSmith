@@ -218,6 +218,27 @@ public class TableFileResolverTests
     }
 
     [Test]
+    public void Resolve_VariantSet_NoneActive_DoesNotTakeTheFileOfATableWithTheSameFileName()
+    {
+        var other = Path.Join(TablesDir, "a.b.c.json");
+        StubTablesFolder(
+            (other, TableJson("a.b", "c")),
+            (Path.Join(TablesDir, "a.b.c.One.json"), TableJson("a", "b.c", "One", "1=0")),
+            (Path.Join(TablesDir, "a.b.c.Two.json"), TableJson("a", "b.c", "Two", "1=0")));
+
+        var resolver = new TableFileResolver(TablesDir, Platform.SqlServer, isSchemaTemplate: false, _ => false);
+        var res = resolver.Resolve("a", "b.c");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(res.UngatedEmit, Is.True);
+            Assert.That(res.WritePath, Is.Not.EqualTo(other));
+            Assert.That(resolver.Resolve("a", "b.c").WritePath, Is.EqualTo(res.WritePath));
+            Assert.That(resolver.Resolve("a.b", "c").WritePath, Is.EqualTo(other));
+        });
+    }
+
+    [Test]
     public void Resolve_DifferentSchemaSameName_AreDistinctIdentities()
     {
         StubTablesFolder(

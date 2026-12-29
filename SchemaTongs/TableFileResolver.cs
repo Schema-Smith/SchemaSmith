@@ -102,7 +102,7 @@ public sealed class TableFileResolver
         var decision = VariantAttribution.Decide(matches, e => e.Gate, _isVariantActive);
         return decision.Action == VariantAction.RefreshActive
             ? new TableResolution(matches[decision.ActiveIndex].Path, UngatedEmit: false, matches[decision.ActiveIndex].DeclaredSchema)
-            : new TableResolution(Path.Join(_tablesDir, TableFileName.Canonical(schema, name, "", schemaLess)), UngatedEmit: true);
+            : new TableResolution(FreeFileFor(key, TableFileName.Canonical(schema, name, "", schemaLess)), UngatedEmit: true);
     }
 
     // A dot is legal in a name and also separates the names, so [a].[b.c] and [a.b].[c] come to one file name: the second
