@@ -1513,12 +1513,16 @@ Some changes can only be made by replacing an object: a table whose declared sha
 | Engine | Carried across |
 |---|---|
 | SQL Server | `GRANT` and `DENY` on the object and its columns, `WITH GRANT OPTION`, an owner set on the object (`ALTER AUTHORIZATION`), and extended properties on the object and its columns |
-| PostgreSQL | the ACL on the relation or routine and on each column, the owner, and `COMMENT ON` the object and its columns |
+| PostgreSQL | the ACL on the relation or routine and on each column, the owner, and `COMMENT ON` the object and its columns; around a table rebuild, the ACL on the sequence of a `serial` or identity column too |
 | MySQL, MariaDB | the grants on a procedure or function, and on a MariaDB package and its body; on MariaDB 13.1 and later each `DENY` on them |
 
 MySQL and MariaDB key a table's grants, and a MariaDB `DENY` on a table or view, by name, so a rebuilt table keeps them without help; only what sits on a routine is lost by a `DROP`, and only that is captured. A routine's `DENY` is put back before its grants, so the routine is never granted without it.
 
 **Where it applies.** Around a table rebuild, around the drop and re-create of an indexed view (SQL Server) and a materialized view (PostgreSQL), around a module dropped so a change can apply and then re-created from the package -- a schema-bound view or function blocking a column change ([`DropSchemaBoundDependents`](configuration.md#dropschemabounddependents)) or a changed function (SQL Server), and a view, materialized view or SQL-standard routine over a column whose type changes (PostgreSQL) -- and around any object script that drops its own procedure, function or view before creating it, or its MariaDB package -- the `DROP PROCEDURE IF EXISTS ... CREATE PROCEDURE` form that MySQL and MariaDB require, or the same shape on another engine. A script that alters in place (`CREATE OR ALTER`, `CREATE OR REPLACE`) loses nothing and needs nothing.
+
+**Default privileges (PostgreSQL).** `ALTER DEFAULT PRIVILEGES` gives a new object grants of its own, and the replacement is a new object. SchemaQuench takes off what they give a role that did not have it on the old one, so a `REVOKE` you ran stays in force. One exception: where the script that creates a view or routine holds a `GRANT` itself, what default privileges give the object stays.
+
+**When the deploy stops in between.** A module dropped for a column change gets its grants back as soon as the deploy stops, if the deploy had already created it again. If it had not, the log lists the statements to run once the module is back, because the next deploy creates it without them. A deploy that is killed or loses its connection can do neither.
 
 **What you see.** The log names the object as its permissions are put back, and the run manifest records a `reapplied` row for it. Under `WhatIf` the manifest records `wouldReapply` instead; around a rebuild or a view's re-create the statements are printed, and for an object script the log says `Would re-apply the grants on <module> after <script>` (`the grants and denies` when a MariaDB `DENY` is among them).
 

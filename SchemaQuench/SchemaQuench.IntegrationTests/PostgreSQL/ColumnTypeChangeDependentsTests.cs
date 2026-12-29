@@ -132,6 +132,134 @@ public class ColumnTypeChangeDependentsTests : ObjectScriptDeployFixture
         }
     }
 
+    private const string RoleAndSchema = """
+        DROP SCHEMA IF EXISTS tcd_dp CASCADE;
+        DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'tcd_dp_reader') THEN CREATE ROLE tcd_dp_reader NOLOGIN; END IF; END $$;
+        CREATE SCHEMA tcd_dp
+        """;
+    private const string DropRoleAndSchema = "DROP SCHEMA IF EXISTS tcd_dp CASCADE; DROP OWNED BY tcd_dp_reader; DROP ROLE tcd_dp_reader";
+
+    private void WriteOwnSchema(string type, string grantedScriptTail = "", string viewColumns = "id, a", string stop = null, bool matviewKeepsB = true)
+    {
+        WritePackage("""
+            { "FolderPath": "Views", "QuenchSlot": "Objects", "ObjectType": "Views" },
+            { "FolderPath": "Procedures", "QuenchSlot": "AfterTablesObjects", "ObjectType": "Procedures" },
+            { "FolderPath": "Stop", "QuenchSlot": "AfterTablesScripts" }
+            """, "Views", "Procedures", "Stop", "Materialized Views");
+        WriteFile("Tables", "tcd_dp.t.json", $$"""
+            { "Schema": "tcd_dp", "Name": "t",
+              "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": false }, { "Name": "a", "DataType": "{{type}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "pk_tcd_dp_t", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+            """);
+        WriteFile("Views", "tcd_dp.v_plain.sql", $"CREATE OR REPLACE VIEW tcd_dp.v_plain AS SELECT {viewColumns} FROM tcd_dp.t;");
+        WriteFile("Views", "tcd_dp.v_granting.sql", "CREATE OR REPLACE VIEW tcd_dp.v_granting AS SELECT id, a FROM tcd_dp.t;" + grantedScriptTail);
+        WriteFile("Procedures", "tcd_dp.p.sql", $"DROP PROCEDURE IF EXISTS tcd_dp.p();\nCREATE PROCEDURE tcd_dp.p() LANGUAGE sql AS $$ SELECT '{type}' $$;");
+        WriteFile("Materialized Views", "tcd_dp.mv.json", $$"""
+            { "Schema": "tcd_dp", "Name": "mv", "Definition": "SELECT id, a{{(matviewKeepsB ? ", id AS b" : "")}} FROM tcd_dp.t" }
+            """);
+        if (stop != null) WriteFile("Stop", "stop.sql", stop);
+    }
+
+    private object CanRead(string relation) => Scalar($"SELECT has_table_privilege('tcd_dp_reader', 'tcd_dp.{relation}', 'SELECT')");
+
+    // A view, a materialized view and a procedure the deploy creates again get what default privileges grant, which the old
+    // ones did not have. Where the script itself grants, the role keeps the access.
+    [Test]
+    public void AnObjectCreatedAgain_GivesARoleNothingItDidNotHave_UnlessItsScriptGrants()
+    {
+        Exec(RoleAndSchema);
+        try
+        {
+            WriteOwnSchema("integer");
+            Deploy();
+            Exec("REVOKE EXECUTE ON PROCEDURE tcd_dp.p() FROM PUBLIC");
+            Exec("ALTER DEFAULT PRIVILEGES IN SCHEMA tcd_dp GRANT SELECT ON TABLES TO tcd_dp_reader; ALTER DEFAULT PRIVILEGES IN SCHEMA tcd_dp GRANT EXECUTE ON ROUTINES TO tcd_dp_reader");
+
+            WriteOwnSchema("bigint", "\nGRANT SELECT ON tcd_dp.v_granting TO tcd_dp_reader;");
+            Deploy();
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'tcd_dp.v_plain'::regclass AND attname = 'a'"), Is.EqualTo("bigint"), "setup: the views are created again");
+                Assert.That(CanRead("v_plain"), Is.False, "view");
+                Assert.That(CanRead("mv"), Is.False, "materialized view");
+                Assert.That(Scalar("SELECT has_function_privilege('tcd_dp_reader', 'tcd_dp.p()', 'EXECUTE')"), Is.False, "procedure");
+                Assert.That(CanRead("v_granting"), Is.True, "the package grants it");
+            });
+        }
+        finally
+        {
+            Exec(DropRoleAndSchema);
+        }
+    }
+
+    [Test]
+    public void AMaterializedViewThatLosesAColumnWithAComment_IsCreatedAgain()
+    {
+        Exec(RoleAndSchema);
+        try
+        {
+            WriteOwnSchema("integer");
+            Deploy();
+            Exec("COMMENT ON COLUMN tcd_dp.mv.b IS 'leaves'; COMMENT ON COLUMN tcd_dp.mv.a IS 'stays'");
+            WriteOwnSchema("integer", matviewKeepsB: false);
+            Deploy();
+            Assert.That(Scalar("SELECT string_agg(attname || ':' || COALESCE(col_description(attrelid, attnum), ''), ',' ORDER BY attnum) FROM pg_attribute WHERE attrelid = 'tcd_dp.mv'::regclass AND attnum > 0"), Is.EqualTo("id:,a:stays"));
+        }
+        finally
+        {
+            Exec(DropRoleAndSchema);
+        }
+    }
+
+    // The grants are known to the deploy that dropped the view and to nothing after it.
+    [Test]
+    public void ADeployThatStopsAfterTheTables_PutsBackTheGrantsOfTheViewsItCreatedAgain()
+    {
+        Exec(RoleAndSchema);
+        try
+        {
+            WriteOwnSchema("integer");
+            Deploy();
+            Exec("GRANT SELECT ON tcd_dp.v_plain TO tcd_dp_reader; COMMENT ON VIEW tcd_dp.v_plain IS 'by hand'");
+            WriteOwnSchema("bigint", stop: "DO $$ BEGIN RAISE EXCEPTION 'stops here'; END $$;");
+            Deploy(expectSuccess: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar("SELECT format_type(atttypid, atttypmod) FROM pg_attribute WHERE attrelid = 'tcd_dp.v_plain'::regclass AND attname = 'a'"), Is.EqualTo("bigint"), "setup: the view is created again");
+                Assert.That(CanRead("v_plain"), Is.True);
+                Assert.That(Scalar("SELECT obj_description('tcd_dp.v_plain'::regclass, 'pg_class')"), Is.EqualTo("by hand"));
+            });
+        }
+        finally
+        {
+            Exec(DropRoleAndSchema);
+        }
+    }
+
+    [Test]
+    public void ADeployThatStopsWithADroppedViewMissing_ListsItsGrants()
+    {
+        Exec(RoleAndSchema);
+        try
+        {
+            WriteOwnSchema("integer");
+            Deploy();
+            Exec("GRANT SELECT ON tcd_dp.v_plain TO tcd_dp_reader");
+            WriteOwnSchema("bigint", viewColumns: "id, a, not_there");
+            var stopped = Deploy(expectSuccess: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Count("SELECT count(*) FROM pg_views WHERE schemaname = 'tcd_dp' AND viewname = 'v_plain'"), Is.EqualTo(0), "setup: the view is missing");
+                Assert.That(string.Join("\n", stopped.Log), Does.Contain("tcd_dp.v_plain was dropped for a change and is without its grants").And.Contain("GRANT SELECT ON TABLE tcd_dp.v_plain TO tcd_dp_reader;"));
+            });
+        }
+        finally
+        {
+            Exec(DropRoleAndSchema);
+        }
+    }
+
     // PG-091: a change PostgreSQL will not cast on its own (text to integer) needs USING, which the table JSON cannot say.
     // The documented recipe is a guarded Before script; the table pass then finds the column already at its type.
     [Test]

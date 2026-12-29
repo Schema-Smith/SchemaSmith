@@ -713,6 +713,115 @@ COMMENT ON COLUMN ""{schema}"".""KeepsGrants"".""Val"" IS 'kept column';");
         }
     }
 
+    // Default privileges reach the replacement, which the deploy creates, and not a table made or changed before them.
+    [Test]
+    public void Rebuild_GivesARoleNothingItDidNotHave_WhereDefaultPrivilegesWould()
+    {
+        var schema = NewSchema("RbDefaults");
+        var role = "rb_defaults_" + Guid.NewGuid().ToString("N")[..8];
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            Exec(cmd, $@"
+CREATE ROLE ""{role}"" NOLOGIN;
+CREATE SCHEMA ""{schema}"";
+CREATE TABLE ""{schema}"".""NeverGranted"" (""Id"" SERIAL NOT NULL, ""Val"" TEXT NULL);
+ALTER DEFAULT PRIVILEGES IN SCHEMA ""{schema}"" GRANT SELECT, INSERT ON TABLES TO ""{role}"" WITH GRANT OPTION;
+ALTER DEFAULT PRIVILEGES IN SCHEMA ""{schema}"" GRANT USAGE ON SEQUENCES TO ""{role}"";
+CREATE TABLE ""{schema}"".""Revoked"" (""Id"" SERIAL NOT NULL, ""Val"" TEXT NULL);
+REVOKE ALL ON ""{schema}"".""Revoked"" FROM ""{role}"";
+GRANT SELECT ON ""{schema}"".""Revoked"" TO ""{role}"";
+REVOKE ALL ON SEQUENCE ""{schema}"".""Revoked_Id_seq"" FROM ""{role}"";");
+            foreach (var table in new[] { "NeverGranted", "Revoked" })
+            {
+                var before = PrivilegesFor(cmd, schema, table, role);
+                var oidBefore = Oid(cmd, schema, table);
+                Rebuild(cmd, SerialJson(schema, table), schema, table);
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Oid(cmd, schema, table), Is.Not.EqualTo(oidBefore), table + ": setup: the table is replaced");
+                    Assert.That(PrivilegesFor(cmd, schema, table, role), Is.EqualTo(before), table);
+                    Assert.That(Scalar(cmd, $@"SELECT has_sequence_privilege('{role}', '""{schema}"".""{table}_Id_seq""', 'USAGE')"), Is.False, table + "'s sequence");
+                });
+            }
+        }
+        finally
+        {
+            DropRoleAndSchema(cmd, schema, role);
+        }
+    }
+
+    // Without USAGE on the sequence, a role that may insert into the table fails on the column's default.
+    [Test]
+    public void Rebuild_KeepsTheGrantsOnASerialColumnsSequence()
+    {
+        var schema = NewSchema("RbSeqGrant");
+        var role = "rb_seq_" + Guid.NewGuid().ToString("N")[..8];
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            Exec(cmd, $@"
+CREATE ROLE ""{role}"" NOLOGIN;
+CREATE SCHEMA ""{schema}"";
+CREATE TABLE ""{schema}"".""Seq"" (""Id"" SERIAL NOT NULL, ""Val"" TEXT NULL);
+GRANT USAGE ON SEQUENCE ""{schema}"".""Seq_Id_seq"" TO ""{role}"";");
+            var oidBefore = Oid(cmd, schema, "Seq");
+            Rebuild(cmd, SerialJson(schema, "Seq"), schema, "Seq");
+            Assert.Multiple(() =>
+            {
+                Assert.That(Oid(cmd, schema, "Seq"), Is.Not.EqualTo(oidBefore), "setup: the table is replaced");
+                Assert.That(Scalar(cmd, $@"SELECT has_sequence_privilege('{role}', '""{schema}"".""Seq_Id_seq""', 'USAGE')"), Is.True);
+            });
+        }
+        finally
+        {
+            DropRoleAndSchema(cmd, schema, role);
+        }
+    }
+
+    [Test]
+    public void Rebuild_RemovingAColumnThatHasACommentAndAGrant_Succeeds_AndKeepsTheOthers()
+    {
+        var schema = NewSchema("RbGoneCol");
+        var role = "rb_gone_" + Guid.NewGuid().ToString("N")[..8];
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            CreateGrantedTable(cmd, schema, role);
+            Exec(cmd, $@"
+ALTER TABLE ""{schema}"".""KeepsGrants"" ADD COLUMN ""Gone"" TEXT NULL;
+GRANT SELECT (""Gone"") ON ""{schema}"".""KeepsGrants"" TO ""{role}"";
+COMMENT ON COLUMN ""{schema}"".""KeepsGrants"".""Gone"" IS 'leaves with the column';");
+
+            Rebuild(cmd, TwoColumnJson(schema, "KeepsGrants"), schema, "KeepsGrants");
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Strings(cmd, $"SELECT column_name FROM information_schema.columns WHERE table_schema = '{schema}' AND table_name = 'KeepsGrants' ORDER BY ordinal_position"), Is.EqualTo(new List<string> { "Id", "Val" }));
+                Assert.That(PrivilegesFor(cmd, schema, "KeepsGrants", role), Is.EqualTo(new List<string> { "INSERT WITH GRANT OPTION", "SELECT", "UPDATE (Val)" }));
+                Assert.That(ColumnComment(cmd, schema, "KeepsGrants", "Val"), Is.EqualTo("kept column"));
+            });
+        }
+        finally
+        {
+            DropRoleAndSchema(cmd, schema, role);
+        }
+    }
+
+    private static string SerialJson(string schema, string table) => $$"""
+        {
+            "Schema": "{{schema}}",
+            "Name": "{{table}}",
+            "Columns": [
+                {"Name": "Id", "DataType": "SERIAL", "Nullable": false},
+                {"Name": "Val", "DataType": "TEXT", "Nullable": true}
+            ]
+        }
+        """;
+
     [Test]
     public void Rebuild_KeepsTheOwner()
     {

@@ -46,15 +46,17 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
         foreach (var drop in Drops) Exec(drop);
     }
 
-    private void WritePackage(int actorLength, bool withView)
-    {
-        WritePackage("""{ "FolderPath": "SchemaBound Views", "QuenchSlot": "AfterTablesObjects", "ObjectType": "SchemaBoundViews" }""", "SchemaBound Views");
-        WriteFile("Tables", "sbc_audit.json", $$"""
+    private static string TableJson(int actorLength) => $$"""
             { "Name": "[sbc_audit]", "Schema": "[dbo]",
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
                            { "Name": "[actor]", "DataType": "VARCHAR({{actorLength}})", "Nullable": false } ],
               "Indexes": [ { "Name": "[PK_sbc_audit]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
-            """);
+            """;
+
+    private void WritePackage(int actorLength, bool withView)
+    {
+        WritePackage("""{ "FolderPath": "SchemaBound Views", "QuenchSlot": "AfterTablesObjects", "ObjectType": "SchemaBoundViews" }""", "SchemaBound Views");
+        WriteFile("Tables", "sbc_audit.json", TableJson(actorLength));
         if (withView) WriteFile("SchemaBound Views", "vw_sbc_actors.sql", ViewScript);
     }
 
@@ -101,6 +103,31 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
                 "the stop names the view and why; log: " + string.Join("\n", result.Log.Where(l => l != null && l.StartsWith("ERROR"))));
             Assert.That(ActorLength(), Is.EqualTo(50), "and the column is left as it was");
             Assert.That(result.Audit.Any(r => r.Action == "dropped"), Is.False, "nothing is dropped; audit: " + result.DescribeAudit());
+        });
+    }
+
+    // The grant is known to the deploy that dropped the view and to nothing after it.
+    [Test]
+    public void ADeployThatStopsAfterTheTables_PutsBackTheGrantOfTheViewItCreatedAgain()
+    {
+        WritePackage(50, withView: true);
+        Deploy();
+        Exec("IF USER_ID('sbc_reader') IS NULL CREATE USER sbc_reader WITHOUT LOGIN; GRANT SELECT ON [dbo].[vw_sbc_actors] TO sbc_reader");
+
+        WritePackage("""
+            { "FolderPath": "SchemaBound Views", "QuenchSlot": "AfterTablesObjects", "ObjectType": "SchemaBoundViews" },
+            { "FolderPath": "Stop", "QuenchSlot": "AfterTablesScripts" }
+            """, "SchemaBound Views", "Stop");
+        WriteFile("Tables", "sbc_audit.json", TableJson(100));
+        WriteFile("SchemaBound Views", "vw_sbc_actors.sql", ViewScript);
+        WriteFile("Stop", "stop.sql", "THROW 50000, 'stops here', 1;");
+        Deploy(expectSuccess: false, dropSchemaBoundDependents: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ActorLength(), Is.EqualTo(100), "setup: the column change lands");
+            Assert.That(ViewCount(), Is.EqualTo(1), "setup: the view is back");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.database_permissions WHERE class = 1 AND major_id = OBJECT_ID('dbo.vw_sbc_actors') AND grantee_principal_id = USER_ID('sbc_reader') AND permission_name = 'SELECT'"), Is.EqualTo(1));
         });
     }
 

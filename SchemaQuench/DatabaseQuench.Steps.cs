@@ -431,6 +431,7 @@ public partial class DatabaseQuench
         {
             if (!completed && _computedColumnsMayBeOff) PutBackComputedColumnsAfterAFailure(lanes.Table);
             if (!completed && _foreignKeysMayBeOff) PutBackForeignKeysAfterAFailure(lanes.Table);
+            if (!completed) PutBackGrantsAfterAFailure(lanes.Table);
         }
     }
 

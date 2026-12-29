@@ -3829,8 +3829,8 @@ ORDER BY po.ObjectName"
             }
             if (ProbeScriptStamp(destCmd, dependent, DatabaseScriptSlot.AfterTablesObject) is { } stamp) RecordScriptStamp(destCmd, stamp);
         }
-        ReapplyCapturedPermissions(destCmd, _droppedDependentPermissions);
-        _droppedDependentPermissions.Clear();
+        // One whose script failed here is created by a later pass: its grants wait for ReapplyPreservedModulePermissions.
+        ReapplyCapturedPermissions(destCmd, _droppedDependentPermissions, onlyWhereItExists: true);
     }
 
     // What ModifiedTableQuench may drop and expect this run to put back: the views and routines the package scripts, and
@@ -3845,11 +3845,16 @@ ORDER BY po.ObjectName"
         if (basePlatform is not (Platform.SqlServer or Platform.PostgreSQL)) return;
         static string Literal(string s) => "'" + (s ?? "").Replace("'", "''") + "'";
         var declared = new HashSet<(string Schema, string Name)>();
+        var granting = new HashSet<(string Schema, string Name)>();
         foreach (var script in _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts))
             if (ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is { Name: not null } id)
-                declared.Add(basePlatform == Platform.SqlServer
+            {
+                var module = basePlatform == Platform.SqlServer
                     ? (DeclaredObjects.Bare(id.Schema ?? "dbo"), DeclaredObjects.Bare(id.Name))
-                    : (id.Schema ?? "public", id.Name));
+                    : (id.Schema ?? "public", id.Name);
+                declared.Add(module);
+                if (GrantsSomething(script)) granting.Add(module);
+            }
         if (basePlatform == Platform.PostgreSQL)
             foreach (var view in JsonObjects(IterationMaterializedViewSchema))
                 declared.Add((view["Schema"]?.ToString() ?? "public", view["Name"]?.ToString() ?? ""));
@@ -3867,10 +3872,10 @@ ORDER BY po.ObjectName"
         }
         else
         {
-            sql.Append("DROP TABLE IF EXISTS temp_declared_modules; CREATE TEMPORARY TABLE temp_declared_modules (\"Schema\" TEXT, \"Name\" TEXT); ")
+            sql.Append("DROP TABLE IF EXISTS temp_declared_modules; CREATE TEMPORARY TABLE temp_declared_modules (\"Schema\" TEXT, \"Name\" TEXT, \"Grants\" BOOLEAN); ")
                .Append("CREATE TEMPORARY TABLE IF NOT EXISTS temp_preserved_module_permissions (\"ObjectType\" TEXT, \"Schema\" TEXT, \"Name\" TEXT, \"Script\" TEXT);");
             if (declared.Count > 0)
-                sql.Append(" INSERT INTO temp_declared_modules VALUES ").Append(string.Join(", ", declared.Select(d => $"({Literal(d.Schema)}, {Literal(d.Name)})"))).Append(';');
+                sql.Append(" INSERT INTO temp_declared_modules VALUES ").Append(string.Join(", ", declared.Select(d => $"({Literal(d.Schema)}, {Literal(d.Name)}, {SqlFlag(granting.Contains(d))})"))).Append(';');
             var attachments = _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts).SelectMany(s => PostgreSqlAttachment.In(s.Batches)).Distinct().ToList();
             sql.Append(" DROP TABLE IF EXISTS temp_declared_attachments; CREATE TEMPORARY TABLE temp_declared_attachments (\"Kind\" TEXT, \"Schema\" TEXT, \"OnTable\" TEXT, \"Name\" TEXT);");
             if (attachments.Count > 0)
@@ -3892,26 +3897,52 @@ ORDER BY po.ObjectName"
     // re-created them: the after-tables object pass, and on PostgreSQL the materialized-view pass.
     private void ReapplyPreservedModulePermissions(IDbCommand tableCommand)
     {
+        ReapplyCapturedPermissions(tableCommand, _droppedDependentPermissions);
         if (!_modulePermissionsStaged) return;
         var basePlatform = _product.Platform.GetBasePlatform();
-        var preserved = new List<PreservedModulePermissions>();
         ClearParameters(tableCommand);
-        tableCommand.CommandText = basePlatform == Platform.SqlServer
-            ? "SELECT [ObjectType], [Schema], [Name], [Script] FROM #PreservedModulePermissions"
-            : "SELECT \"ObjectType\", \"Schema\", \"Name\", \"Script\" FROM temp_preserved_module_permissions";
-        using (var reader = tableCommand.ExecuteReader())
-            while (reader.Read())
-                preserved.Add(new PreservedModulePermissions(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+        var preserved = ReadPreservedModulePermissions(tableCommand);
         if (preserved.Count == 0) return;
         ReapplyCapturedPermissions(tableCommand, preserved);
         tableCommand.CommandText = basePlatform == Platform.SqlServer ? "DELETE FROM #PreservedModulePermissions" : "DELETE FROM temp_preserved_module_permissions";
         tableCommand.ExecuteNonQuery();
     }
 
-    private void ReapplyCapturedPermissions(IDbCommand command, IEnumerable<PreservedModulePermissions> preserved)
+    private List<PreservedModulePermissions> ReadPreservedModulePermissions(IDbCommand tableCommand)
+    {
+        var basePlatform = _product.Platform.GetBasePlatform();
+        var preserved = new List<PreservedModulePermissions>();
+        tableCommand.CommandText = basePlatform == Platform.SqlServer
+            ? "SELECT [ObjectType], [Schema], [Name], [Script] FROM #PreservedModulePermissions"
+            : "SELECT \"ObjectType\", \"Schema\", \"Name\", \"Script\" FROM temp_preserved_module_permissions";
+        using (var reader = tableCommand.ExecuteReader())
+            while (reader.Read())
+                preserved.Add(new PreservedModulePermissions(reader.GetString(0), reader.GetString(1), reader.GetString(2), reader.GetString(3)));
+        return preserved;
+    }
+
+    // A deploy that stops after it dropped a module puts the grants back on the one it created again. Only this session
+    // holds them, so for a module that is still missing the log gets the statements.
+    private void PutBackGrantsAfterAFailure(IDbCommand tableCommand)
+    {
+        if (_whatIfOnly || tableCommand is not { Connection.State: ConnectionState.Open }) return;
+        try
+        {
+            if (_modulePermissionsStaged) _droppedDependentPermissions.AddRange(ReadPreservedModulePermissions(tableCommand));
+            ReapplyCapturedPermissions(tableCommand, _droppedDependentPermissions, onlyWhereItExists: true);
+        }
+        catch (System.Data.Common.DbException e) { SafeProgressLogError($"    The grants of an object dropped for a change could not be put back: {e.Message}"); }
+        catch (InvalidOperationException e) { SafeProgressLogError($"    The grants of an object dropped for a change could not be put back: {e.Message}"); }
+        catch (RunFailedException e) { SafeProgressLogError($"    The grants of an object dropped for a change could not be put back: {e.Message}"); }
+        foreach (var item in _droppedDependentPermissions)
+            SafeProgressLogError($"    {item.Schema}.{item.Name} was dropped for a change and is without its grants. The next deploy creates it without them. Run this once it is back:\n{item.Script.TrimEnd()}");
+    }
+
+    // The items put back leave the list.
+    private void ReapplyCapturedPermissions(IDbCommand command, List<PreservedModulePermissions> preserved, bool onlyWhereItExists = false)
     {
         var sqlServer = _product.Platform.GetBasePlatform() == Platform.SqlServer;
-        foreach (var item in preserved)
+        foreach (var item in preserved.ToList())
         {
             var objectName = sqlServer ? $"[{item.Schema.Replace("]", "]]")}].[{item.Name.Replace("]", "]]")}]" : QuoteIdent(item.Schema) + "." + QuoteIdent(item.Name);
             command.CommandText = sqlServer
@@ -3919,6 +3950,8 @@ ORDER BY po.ObjectName"
                 : $"SELECT CASE WHEN to_regclass('{EscapeSqlLiteral(objectName)}') IS NOT NULL OR EXISTS (SELECT 1 FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = '{EscapeSqlLiteral(item.Schema)}' AND p.proname = '{EscapeSqlLiteral(item.Name)}') THEN 1 ELSE 0 END";
             if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0)
             {
+                if (onlyWhereItExists) continue;
+                preserved.Remove(item);
                 _progressLog.Warn($"{objectName} was dropped for a column change and this run did not re-create it, so its grants were not put back.");
                 continue;
             }
@@ -3926,6 +3959,7 @@ ORDER BY po.ObjectName"
                 ? $"EXEC SchemaSmith.ReapplyPermissions @Script = N'{EscapeSqlLiteral(item.Script)}', @ObjectType = N'{item.ObjectType}', @ObjectName = N'{EscapeSqlLiteral(objectName)}', @WhatIf = 0"
                 : $"CALL \"SchemaSmith\".\"ReapplyPermissions\"('{EscapeSqlLiteral(item.Script)}', '{item.ObjectType}', '{EscapeSqlLiteral(objectName)}', FALSE)";
             ExecuteNonQueryHandlingMessages(command);
+            preserved.Remove(item);
         }
     }
 
@@ -4307,8 +4341,8 @@ ORDER BY po.ObjectName"
         if (basePlatform == Platform.MySQL && identity.Kind == ModuleKind.View) return null;
         try
         {
-            var captured = CapturedPermissions(destCmd, identity, identity.Kind);
-            if (identity.Kind == ModuleKind.Package && CapturedPermissions(destCmd, identity, ModuleKind.PackageBody) is { } ofTheBody)
+            var captured = CapturedPermissions(destCmd, identity, identity.Kind, GrantsSomething(script));
+            if (identity.Kind == ModuleKind.Package && CapturedPermissions(destCmd, identity, ModuleKind.PackageBody, GrantsSomething(script)) is { } ofTheBody)
             {
                 if (identity.CreatesPackageBody) captured = DeniesFirst(captured, ofTheBody);
                 else _packageBodyPermissions[identity.Name] = ofTheBody;
@@ -4331,7 +4365,10 @@ ORDER BY po.ObjectName"
         }
     }
 
-    private string CapturedPermissions(IDbCommand destCmd, ModuleScriptIdentity identity, ModuleKind kind)
+    private static bool GrantsSomething(SqlScript script) =>
+        script.Batches.Any(b => System.Text.RegularExpressions.Regex.IsMatch(b, @"\bGRANT\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant));
+
+    private string CapturedPermissions(IDbCommand destCmd, ModuleScriptIdentity identity, ModuleKind kind, bool scriptGrants)
     {
         object value = null;
         Quietly(() =>
@@ -4343,6 +4380,12 @@ ORDER BY po.ObjectName"
                 _ => $"CALL SchemaSmith_CapturePermissions('{EscapeMySqlLiteral(_databaseName)}', '{EscapeMySqlLiteral(identity.Name)}', '{ModuleKindWord(kind)}')"
             };
             value = destCmd.ExecuteScalar();
+            if (scriptGrants || _product.Platform.GetBasePlatform() != Platform.PostgreSQL) return;
+            // A run without kindling may meet the helpers of an earlier version, which lack this one.
+            destCmd.CommandText = "SELECT to_regproc('\"SchemaSmith\".\"ModuleDefaultPrivilegeChanges\"') IS NOT NULL";
+            if (destCmd.ExecuteScalar() is not true) return;
+            destCmd.CommandText = $"SELECT \"SchemaSmith\".\"ModuleDefaultPrivilegeChanges\"('{EscapeSqlLiteral(identity.Schema)}', '{EscapeSqlLiteral(identity.Name)}')";
+            if (destCmd.ExecuteScalar() is string changes) value = (value as string) + changes;
         });
         return value == null || value is DBNull ? null : value.ToString();
     }

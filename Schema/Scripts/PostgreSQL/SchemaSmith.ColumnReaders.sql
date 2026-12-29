@@ -177,6 +177,8 @@ BEGIN
       SELECT cap."ObjectType", cap."Schema", cap."Name", cap."Script"
         FROM (SELECT CASE dep."Kind" WHEN 'materialized view' THEN 'matview' ELSE dep."Kind" END AS "ObjectType", dep."Schema", dep."Name",
                      COALESCE("SchemaSmith"."CapturePermissions"(dep."Schema", dep."Name", UPPER(dep."Kind" COLLATE "C")), '') ||
+                     CASE WHEN dep."Kind" = 'materialized view' OR EXISTS (SELECT 1 FROM temp_declared_modules m WHERE m."Schema" = dep."Schema" AND m."Name" = dep."Name" AND m."Grants") THEN ''
+                          ELSE COALESCE("SchemaSmith"."ModuleDefaultPrivilegeChanges"(dep."Schema", dep."Name"), '') END ||
                      COALESCE((SELECT STRING_AGG('DO ' || QUOTE_LITERAL('BEGIN IF NOT EXISTS (SELECT 1 FROM ' ||
                                                  CASE v."Kind" WHEN 'trigger' THEN 'pg_trigger WHERE tgrelid = ' ELSE 'pg_rewrite WHERE ev_class = ' END ||
                                                  QUOTE_LITERAL(QUOTE_IDENT(v."Schema") || '.' || QUOTE_IDENT(v."OnTable")) || '::regclass AND ' ||

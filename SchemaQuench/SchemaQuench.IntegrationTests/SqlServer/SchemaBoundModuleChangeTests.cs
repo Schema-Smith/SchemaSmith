@@ -50,8 +50,8 @@ public class SchemaBoundModuleChangeTests : ObjectScriptDeployFixture
 
     private static readonly string[] Drops =
     [
-        "IF OBJECT_ID('dbo.sb_filter') IS NOT NULL DROP SECURITY POLICY [dbo].[sb_filter]", "DROP FUNCTION IF EXISTS [dbo].[fn_sb_rep]",
-        "DROP VIEW IF EXISTS [dbo].[vw_sb_hand]", "DROP VIEW IF EXISTS [dbo].[VW_SB_ORDERS]", "DROP VIEW IF EXISTS [dbo].[vw_sb_orders]", "DROP VIEW IF EXISTS [dbo].[vw_sb_const]", "DROP VIEW IF EXISTS [dbo].[iv_sb_orders]", "DROP TABLE IF EXISTS [dbo].[sb_orders]",
+        "IF OBJECT_ID('dbo.sb_filter') IS NOT NULL DROP SECURITY POLICY [dbo].[sb_filter]",
+        "DROP VIEW IF EXISTS [dbo].[vw_sb_hand]", "DROP VIEW IF EXISTS [dbo].[VW_SB_ORDERS]", "DROP VIEW IF EXISTS [dbo].[vw_sb_orders]", "DROP VIEW IF EXISTS [dbo].[vw_sb_const]", "DROP FUNCTION IF EXISTS [dbo].[fn_sb_rep]", "DROP VIEW IF EXISTS [dbo].[iv_sb_orders]", "DROP TABLE IF EXISTS [dbo].[sb_orders]",
         "DROP FUNCTION IF EXISTS [dbo].[fn_sb_price]", "DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'SchemaBoundChangeProduct'"
     ];
 
@@ -195,6 +195,35 @@ public class SchemaBoundModuleChangeTests : ObjectScriptDeployFixture
             Assert.That(FunctionDefinition(), Does.Contain("* 3"), "the changed body must have been applied");
             Assert.That(Count("SELECT COUNT(*) FROM sys.database_permissions WHERE class = 1 AND major_id = OBJECT_ID('dbo.vw_sb_orders') AND grantee_principal_id = USER_ID('sb_perm_user') AND permission_name = 'SELECT'"), Is.EqualTo(1),
                 "the grant the DROP took off the schema-bound view has to come back with it");
+        });
+    }
+
+    // The view's script needs a function that a later script creates, so its first try fails and a later pass creates it.
+    [Test]
+    public void AChangedFunction_UnderAViewWhoseScriptFailsAtFirst_PutsTheViewBackWithItsGrant()
+    {
+        void Package(int factor, string extraColumn, bool withExtra)
+        {
+            WritePackage("""{ "FolderPath": "Modules", "QuenchSlot": "Objects", "ObjectType": "Functions" }""", "Modules");
+            WriteFile("Modules", "fn_sb_price.sql", FunctionScript(factor));
+            WriteFile("Modules", "vw_sb_const.sql",
+                $"SET ANSI_NULLS ON\r\nSET QUOTED_IDENTIFIER ON\r\nGO\r\n\r\nCREATE OR ALTER VIEW [dbo].[vw_sb_const] WITH SCHEMABINDING AS SELECT dbo.fn_sb_price(2) AS price{extraColumn}\r\nGO\r\n");
+            if (withExtra)
+                WriteFile("Modules", "zz_fn_sb_rep.sql",
+                    "SET ANSI_NULLS ON\r\nSET QUOTED_IDENTIFIER ON\r\nGO\r\n\r\nCREATE OR ALTER FUNCTION [dbo].[fn_sb_rep](@rep INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @rep END\r\nGO\r\n");
+        }
+        Package(2, "", withExtra: false);
+        Deploy();
+        Exec("IF USER_ID('sb_perm_user') IS NULL CREATE USER sb_perm_user WITHOUT LOGIN; GRANT SELECT ON [dbo].[vw_sb_const] TO sb_perm_user");
+
+        Package(3, ", dbo.fn_sb_rep(1) AS rep", withExtra: true);
+        var result = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count("SELECT COUNT(*) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.vw_sb_const')"), Is.EqualTo(2), "setup: the new view is there");
+            Assert.That(Count("SELECT COUNT(*) FROM sys.database_permissions WHERE class = 1 AND major_id = OBJECT_ID('dbo.vw_sb_const') AND grantee_principal_id = USER_ID('sb_perm_user') AND permission_name = 'SELECT'"), Is.EqualTo(1));
+            Assert.That(string.Join("\n", result.Log), Does.Not.Contain("its grants were not put back"));
         });
     }
 
