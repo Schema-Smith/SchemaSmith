@@ -45,6 +45,9 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _identification.Clear();
         _createdBy = null;
         _otherCaseFolderFor = null;
+        _noteColumnIn.Clear();
+        _gates.Clear();
+        _expectedExit = 0;
         Db = $"shareddb_{Guid.NewGuid():N}"[..20];
         _root = Path.Join(Path.GetTempPath(), $"SharedDb_{Guid.NewGuid():N}");
         Exec(AdminDatabase, CreateDatabaseSql(Db));
@@ -83,6 +86,64 @@ public abstract class TemplatesSharingADatabaseSharedTests
             Assert.That(Rows("p_b"), Is.EqualTo(1), "a later deploy leaves the moved table alone");
             Assert.That(Rows("p_a"), Is.EqualTo(1), "a later deploy leaves the other template's table alone");
         });
+    }
+
+    // Each template took what its own file leaves out as removed from the product: Main dropped the column only Tenant declares,
+    // with its values, and Tenant added it again empty, on every deploy and with exit code 0.
+    [Test]
+    public void TwoTemplatesDeclaringOneTableDifferently_AreRefused_BeforeEitherChangesIt()
+    {
+        _noteColumnIn.Add("Tenant");
+        Deploy("v1", ("Tenant", ["p_a"]));
+        Exec(Db, $"INSERT INTO {Qualified("p_a")} (id, code, note) VALUES (1, 'keep me', 'and me')");
+        _expectedExit = 2;
+
+        Deploy("v2", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"), "the column only Tenant declares keeps its value");
+            Assert.That(ErrorsNaming("p_a"), Has.Some.Contains(Path.Join("Templates", "Main", "Tables")).And.Some.Contains(Path.Join("Templates", "Tenant", "Tables")), "the refusal names both files");
+        });
+    }
+
+    // Tenant's columns go just the same when only Main is run.
+    [Test]
+    public void ARunScopedToOneTemplate_IsRefusedForATableTheOtherDeclaresDifferently()
+    {
+        _noteColumnIn.Add("Tenant");
+        Deploy("v1", ("Tenant", ["p_a"]));
+        Exec(Db, $"INSERT INTO {Qualified("p_a")} (id, code, note) VALUES (1, 'keep me', 'and me')");
+        _expectedExit = 2;
+
+        Deploy("v2", templates: ["Main"], ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+
+        Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"));
+    }
+
+    [Test]
+    public void TwoTemplatesDeclaringOneTableAlike_DeployAgainAndAgain()
+    {
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+        AddRow("p_a");
+
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+
+        Assert.That(Rows("p_a"), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void TwoTemplatesDeclaringOneTableDifferently_Deploy_WhenOnlyOneDeclarationApplies()
+    {
+        _noteColumnIn.Add("Tenant");
+        _gates["Main"] = "1 = 0";
+        _gates["Tenant"] = "1 = 1";
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+        Exec(Db, $"INSERT INTO {Qualified("p_a")} (id, code, note) VALUES (1, 'keep me', 'and me')");
+
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
+
+        Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"));
     }
 
     // Linux keeps the two folders apart, and the table in the second one was dropped as no longer declared.
@@ -224,6 +285,26 @@ public abstract class TemplatesSharingADatabaseSharedTests
     private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
     private (string Template, string Database)? _createdBy;
     private string? _otherCaseFolderFor;
+    private readonly System.Collections.Generic.HashSet<string> _noteColumnIn = [];
+    private readonly System.Collections.Generic.Dictionary<string, string> _gates = [];
+    private int _expectedExit;
+
+    private string TableJsonIn(string template, string table)
+    {
+        var json = Newtonsoft.Json.Linq.JObject.Parse(TableJson(table));
+        if (_noteColumnIn.Contains(template))
+        {
+            var columns = (Newtonsoft.Json.Linq.JArray)json["Columns"]!;
+            var note = columns[1].DeepClone();
+            note["Name"] = note["Name"]!.ToString().Replace("code", "note");
+            columns.Add(note);
+        }
+        if (_gates.TryGetValue(template, out var gate)) json["ShouldApplyExpression"] = gate;
+        return json.ToString();
+    }
+
+    private System.Collections.Generic.List<string> ErrorsNaming(string text) =>
+        _progressLog.ReceivedCalls().Where(c => c.GetMethodInfo().Name == "Error").Select(c => c.GetArguments()[0]?.ToString() ?? "").Where(m => m.Contains(text, StringComparison.Ordinal)).ToList();
 
     protected void Deploy(string version, params (string Template, string[] Tables)[] layout) => Deploy(version, [], layout);
 
@@ -254,7 +335,8 @@ public abstract class TemplatesSharingADatabaseSharedTests
             try
             {
                 Program.Main([]);
-                _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+                if (_expectedExit == 0) _environment.DidNotReceive().Exit(Arg.Is<int>(code => code != 0));
+                else _environment.Received().Exit(_expectedExit);
             }
             finally
             {
@@ -293,7 +375,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
             {
                 var place = table == _otherCaseFolderFor ? Path.Join(package, "Templates", template, "tables") : folder;
                 Directory.CreateDirectory(place);
-                File.WriteAllText(Path.Join(place, TableFileName(table)), TableJson(table));
+                File.WriteAllText(Path.Join(place, TableFileName(table)), TableJsonIn(template, table));
             }
             WriteMore(template, Path.Join(package, "Templates", template));
         }

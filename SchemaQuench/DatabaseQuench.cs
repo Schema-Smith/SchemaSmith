@@ -163,6 +163,9 @@ public partial class DatabaseQuench
     /// <summary>The events the product's other templates declare in this database, which the drop by absence leaves alone.</summary>
     public IReadOnlyList<string> EventsDeclaredElsewhere { get; init; } = [];
 
+    /// <summary>The product's other templates that deploy to this database, each with its iteration schema or "".</summary>
+    public IReadOnlyList<(Template Template, string Schema)> TemplatesSharingTheDatabase { get; init; } = [];
+
     // #417. NULL is the unmanaged contract, so an unset default is the SQL literal, never '' -- an empty string
     // names a filegroup that does not exist and would fail every CDC table in the template.
     private string TemplateCdcFilegroup =>
@@ -1397,7 +1400,7 @@ public partial class DatabaseQuench
     // Creating the schema is a change too, and comes before the version is read for the tokens a gate may use.
     private void RefuseDuplicateDeclarationsBeforeTheSchemaIsCreated(IDbCommand command)
     {
-        if (DuplicateCandidates.Count == 0) return;
+        if (DuplicateCandidates.Count == 0 && TablesOthersDeclareDifferently.Count == 0) return;
         var version = TargetVersionDetector.Detect(command, _product.Platform, _databaseName);
         PrepareVersionScriptTokens(version.ServerComparable, version.CompatibilityLevel);
         RefuseDuplicateDeclarations(command, "Nothing in this database was changed.");
@@ -1422,12 +1425,22 @@ public partial class DatabaseQuench
 
     // A gate may read what the deploy's first scripts create or change, so candidates with one are asked again before the
     // first step that works on declared objects.
-    private bool DuplicatesMayDependOnTheFirstScripts => DuplicateCandidates.Any(c => c.Any(d => d.Gates.Count > 0));
+    private bool DuplicatesMayDependOnTheFirstScripts => DuplicateCandidates.Concat(TablesOthersDeclareDifferently).Any(c => c.Any(d => d.Gates.Count > 0));
+
+    private List<List<DeclaredObject>> _tablesOthersDeclareDifferently;
+
+    private List<List<DeclaredObject>> TablesOthersDeclareDifferently => _tablesOthersDeclareDifferently ??=
+        _updateTables ? TablesDeclaredDifferently.Candidates(_template, _schemaName, TemplatesSharingTheDatabase, _product.Platform) : [];
 
     private void RefuseDuplicateDeclarations(IDbCommand command, string whatChanged)
     {
-        if (DuplicateCandidates.Count == 0) return;
+        if (DuplicateCandidates.Count == 0 && TablesOthersDeclareDifferently.Count == 0) return;
         var version = int.Parse(_versionScriptTokens.First(t => t.Key == "ServerMajorVersion").Value, CultureInfo.InvariantCulture);
+        var tables = DuplicateDeclarations.Messages(command, _product.Platform, version, TablesOthersDeclareDifferently, ResolveFolderGateExpression);
+        if (tables.Count > 0)
+            throw new RunFailedException($"Template '{_template.Name}' and another template of the product declare the same table differently in this database: "
+                                         + $"{string.Join("; ", tables)}. Each would drop the columns, indexes and constraints that only the other declares. Declare the table in one "
+                                         + $"template, give both files the same definition, or make their ShouldApplyExpressions exclusive. {whatChanged}");
         var messages = DuplicateDeclarations.Messages(command, _product.Platform, version, DuplicateCandidates, ResolveFolderGateExpression);
         if (messages.Count == 0) return;
         throw new RunFailedException($"Template '{_template.Name}' declares an object more than once for this target: {string.Join("; ", messages)}. "

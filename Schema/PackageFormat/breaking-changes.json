@@ -3,6 +3,16 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "Two templates that declare one table differently in the same database are refused",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],
+      "where": "Tables/*.json",
+      "properties": [ "Name" ],
+      "fingerprint": "The same table in the Tables folders of two templates that deploy to one database, where one file has a column, index or constraint the other lacks, or gives one another type or option. Until 2027.1.0 each template dropped what only the other declares; from 2027.1.0 the deploy is refused.",
+      "rewrite": "Put every column, index and constraint in one template's file and delete the other, or give both files the same definition."
+    },
+    {
+      "release": "Unreleased",
       "entry": "MariaDB before 10.2.22: a table with a CHECK is not rebuilt, and a column with its own is not changed",
       "packageFormat": false
     },

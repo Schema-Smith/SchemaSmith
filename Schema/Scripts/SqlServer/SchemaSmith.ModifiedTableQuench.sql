@@ -118,7 +118,8 @@ BEGIN TRY
       WHERE po.[IndexName] = ''
 
   -- A table another template of the product declares here is still in the product (#753): every pass below that drops,
-  -- reports or audits a table for leaving the product reads #TableProperties, so it is left out here.
+  -- reports or audits a table for leaving the product reads #TableProperties, so it is left out here. One this template
+  -- declares too stays: no such pass takes it, and without its row it would be marked as the product's a second time.
   IF @TablesDeclaredElsewhere IS NOT NULL
     DELETE tp
       FROM #TableProperties tp
@@ -126,6 +127,7 @@ BEGIN TRY
                       FROM @TablesDeclaredElsewhere.nodes('/t') d(t)
                       WHERE SchemaSmith.fn_StripBracketWrapping(d.t.value('@s', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(tp.[Schema])
                         AND SchemaSmith.fn_StripBracketWrapping(d.t.value('@n', 'NVARCHAR(256)')) COLLATE DATABASE_DEFAULT = tp.TableName)
+        AND NOT EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = tp.[Schema] AND t.[Name] = QUOTENAME(tp.TableName))
 
   -- Filegroup placement (#filegroups): an EXISTING table (NewTable = 0) whose declared filegroup differs
   -- from where it is currently deployed is a MOVE -- SQL Server rebuild territory (Table Rebuild Triggers,

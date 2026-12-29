@@ -2004,6 +2004,9 @@ public class ProductQuench
         return declared.Distinct().ToList();
     }
 
+    internal IReadOnlyList<(Template Template, string Schema)> TemplatesSharingTheDatabaseOf(Template template, WorkUnit unit) =>
+        TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Distinct().Select(e => (_templatesByName[e.Template], e.Schema)).ToList();
+
     internal IReadOnlyList<string> EventsDeclaredElsewhere(Template template, WorkUnit unit)
     {
         if (!DropsRemovedEvents) return [];
@@ -2651,6 +2654,7 @@ public class ProductQuench
             CaptureWouldDrop = _protectedMode,
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             EventsDeclaredElsewhere = EventsDeclaredElsewhere(template, unit),
+            TemplatesSharingTheDatabase = TemplatesSharingTheDatabaseOf(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
             DropSchemaBoundDependents = PackageSettings.Resolve(_config, SettingsKeys.DropSchemaBoundDependents, _product, template),

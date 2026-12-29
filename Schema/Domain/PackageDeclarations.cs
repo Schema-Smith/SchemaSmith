@@ -89,10 +89,13 @@ internal static class PackageDeclarations
             new(kind, null, null, Plain(schema), Plain(name), template.FileRelativeToPackage(declaration), Gates(gate));
     }
 
+    public static DeclaredObject OfTable(Template template, Table table) =>
+        new(Table, null, null, Plain((table as IDeliverableTable)?.Schema), Plain(table.Name),
+            template.FileRelativeToPackage(table), Gates(table.ShouldApplyExpression));
+
     private static IEnumerable<DeclaredObject> InTable(Template template, Table table)
     {
-        var self = new DeclaredObject(Table, null, null, Plain((table as IDeliverableTable)?.Schema), Plain(table.Name),
-            template.FileRelativeToPackage(table), Gates(table.ShouldApplyExpression));
+        var self = OfTable(template, table);
         var parts = (table.Columns ?? []).Select(c => (Column, c.Name, c.ShouldApplyExpression))
             .Concat((table.Indexes ?? []).Select(i => (Index, i.Name, i.ShouldApplyExpression)))
             .Concat((table.ForeignKeys ?? []).Select(f => (ForeignKey, f.Name, f.ShouldApplyExpression)))
