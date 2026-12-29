@@ -7,7 +7,7 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.MariaDb;
 
 [Category("MariaDb")]
-public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTests
+public class TemplatesSharingADatabaseTests : MySqlFamilyTemplatesSharingADatabaseSharedTests
 {
     protected override Platform Platform => Platform.MariaDb;
     protected override string ProductPlatform => "MariaDb";

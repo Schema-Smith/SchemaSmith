@@ -160,6 +160,9 @@ public partial class DatabaseQuench
     /// </summary>
     public bool DropRemovedEvents { get; init; }
 
+    /// <summary>The events the product's other templates declare in this database, which the drop by absence leaves alone.</summary>
+    public IReadOnlyList<string> EventsDeclaredElsewhere { get; init; } = [];
+
     // #417. NULL is the unmanaged contract, so an unset default is the SQL literal, never '' -- an empty string
     // names a filegroup that does not exist and would fail every CDC table in the template.
     private string TemplateCdcFilegroup =>
@@ -2299,6 +2302,19 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
         tableCommand.ExecuteNonQuery();
     }
 
+    // As the tables' list above. A name may hold a version token, which the deploy that declares the event resolves too.
+    private void SetEventsDeclaredElsewhere(IDbCommand tableCommand)
+    {
+        tableCommand.CommandText = "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_EventsDeclaredElsewhere; " +
+                                   "CREATE TEMPORARY TABLE _SchemaSmith_EventsDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, Name VARCHAR(256) NOT NULL) " +
+                                   "ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci";
+        tableCommand.ExecuteNonQuery();
+        if (EventsDeclaredElsewhere.Count == 0) return;
+        tableCommand.CommandText = "INSERT INTO _SchemaSmith_EventsDeclaredElsewhere (Name) VALUES " +
+                                   string.Join(", ", EventsDeclaredElsewhere.Select(n => $"('{EscapeMySqlLiteral(SubstituteVersionTokens(n))}')"));
+        tableCommand.ExecuteNonQuery();
+    }
+
     // MySQL: where each existing declared table lives, for the placement helpers to answer from (see MySqlLivePlacement).
     internal void CaptureLivePlacement(IDbCommand tableCommand)
     {
@@ -2483,6 +2499,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         }
 
         SafeProgressLog("  Quenching scheduled events");
+        if (DropRemovedEvents) SetEventsDeclaredElsewhere(tableCommand);
         var whatIf = _whatIfOnly ? 1 : 0;
         var dropRemoved = DropRemovedEvents ? 1 : 0;
         tableCommand.CommandText =

@@ -28,7 +28,13 @@ public class TablesDeclaredElsewhereTests
 
     private static log4net.ILog _progress;
 
-    private static void WithProbe(System.Action<Probe> body, string platform = "SqlServer")
+    private static SqlServerTemplate WithEvents(SqlServerTemplate template, params string[] events)
+    {
+        foreach (var name in events) template.Events.Add(new Schema.Domain.MySQL.MySqlEvent { Name = name });
+        return template;
+    }
+
+    private static void WithProbe(System.Action<Probe> body, bool dropEvents = false, bool preventDrop = false, string platform = "SqlServer")
     {
         var package = Path.Join(Path.GetTempPath(), "TablesDeclaredElsewhere");
         var file = Substitute.For<IFile>();
@@ -36,7 +42,8 @@ public class TablesDeclaredElsewhereTests
         file.Exists(productPath).Returns(true);
         file.ReadAllText(productPath).Returns($$"""{ "Name": "P", "Platform": "{{platform}}", "ScriptFolders": [] }""");
         FactoryContainer.Register<IConfigurationRoot>(new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string> { ["SchemaPackagePath"] = package, ["Target:Server"] = "primary" }).Build());
+            .AddInMemoryCollection(new Dictionary<string, string> { ["SchemaPackagePath"] = package, ["Target:Server"] = "primary",
+                ["DropEventsRemovedFromProduct"] = dropEvents ? "true" : null, ["PreventDrop"] = preventDrop ? "true" : null }).Build());
         var directory = Substitute.For<IDirectory>();
         directory.Exists(package).Returns(true);
         FactoryContainer.Register(file);
@@ -255,6 +262,58 @@ public class TablesDeclaredElsewhereTests
                 Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.Empty);
             });
         });
+    }
+
+    // #858: a template that declares nothing still drops the product's events, so one template with events is enough to map.
+    [Test]
+    public void ATemplatesEvents_AreListedForEveryOtherTemplateInItsDatabase_AlsoOneThatDeclaresNothing()
+    {
+        WithProbe(probe =>
+        {
+            var main = WithEvents(Template("Main", ("[dbo]", "[p_a]")), "ev_m");
+            var scripts = Template("Scripts");
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.MapTemplateDatabases([main, scripts]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(probe.EventsDeclaredElsewhere(scripts, Unit("Scripts", "D")), Is.EqualTo(new[] { "ev_m" }));
+                Assert.That(probe.EventsDeclaredElsewhere(scripts, Unit("Scripts", "E")), Is.Empty, "an event is kept only where it is declared");
+                Assert.That(probe.EventsDeclaredElsewhere(main, Unit("Main", "D")), Is.Empty, "a template's own events are not another's");
+            });
+        }, dropEvents: true);
+    }
+
+    [TestCase(false, false)]
+    [TestCase(true, true)]
+    public void WhereNoEventIsDroppedByAbsence_ATemplateWithEventsIsNotEnumeratedAgain(bool dropEvents, bool preventDrop)
+    {
+        WithProbe(probe =>
+        {
+            probe.MapTemplateDatabases([WithEvents(Template("Main"), "ev_m"), Template("Scripts")]);
+
+            Assert.That(probe.Enumerated, Is.Empty);
+        }, dropEvents, preventDrop);
+    }
+
+    [TestCase(false, "its events")]
+    [TestCase(true, "its tables and events")]
+    public void ATemplateNeverListed_WhoseEventsWereKept_IsWarnedOfOnce(bool withTable, string kept)
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var broken = WithEvents(withTable ? Template("Broken", ("[dbo]", "[p_b]")) : Template("Broken"), "ev_b");
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Failing.Add("Broken");
+            probe.MapTemplateDatabases([main, broken]);
+            probe.TablesDeclaredElsewhere(main, Unit("Main", "D"));
+            Assert.That(probe.EventsDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { "ev_b" }));
+            probe.WarnOfTemplatesNeverMapped();
+
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                $"Template Broken: its databases could not be listed, so the other templates kept {kept} in every database they deployed to."));
+        }, dropEvents: true);
     }
 
     private sealed class Probe : ProductQuench

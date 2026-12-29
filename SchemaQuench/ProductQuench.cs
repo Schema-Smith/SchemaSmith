@@ -1876,7 +1876,8 @@ public class ProductQuench
     private IReadOnlyCollection<string> _packageTemplates = [];
     internal ICheckpointing Checkpointing => _checkpointing;
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
-    private readonly HashSet<string> _keptForUnmapped = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _tablesKeptForUnmapped = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _eventsKeptForUnmapped = new(StringComparer.Ordinal);
     private bool _quietEnumeration;
 
     private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
@@ -1898,18 +1899,28 @@ public class ProductQuench
         _templatesByDatabase.Clear();
         _templatesByName.Clear();
         _unmappedTemplates.Clear();
-        _keptForUnmapped.Clear();
-        // A template a table scope left with no table still declares the ones it left out.
-        var withTables = templates.Where(t => (t.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(t.Name) is { Count: > 0 })
-                                              && !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
-        if (withTables.Count < 2) return;
+        _tablesKeptForUnmapped.Clear();
+        _eventsKeptForUnmapped.Clear();
+        var identified = templates.Where(t => !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
+        // Only a template with tables drops a table, so tables need two such templates. One that declares nothing still
+        // drops the product's events, so for events a single template that declares some is enough.
+        var tablesMatter = identified.Count(DeclaresTables) > 1;
+        var eventsMatter = DropsRemovedEvents && templates.Count > 1;
 
-        foreach (var template in withTables)
+        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (eventsMatter && t.Events.Count > 0)))
         {
             _templatesByName[template.Name] = template;
             MapTemplate(template);
         }
     }
+
+    // A template a table scope left with no table still declares the ones it left out.
+    private bool DeclaresTables(Template template) =>
+        template.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(template.Name) is { Count: > 0 };
+
+    // An event is a template-scoped object with no setting of its own, so the environment decides alone. Off under PreventDrop,
+    // as every drop by absence is.
+    private bool DropsRemovedEvents => !_protectedMode && (ConfigBool(_config, SettingsKeys.DropEventsRemovedFromProduct) ?? false);
 
     // A template's databases may be named in a database, or in data, that an earlier template creates in this deploy, so
     // one that could not be listed before is listed again once another template has deployed.
@@ -1919,11 +1930,21 @@ public class ProductQuench
             MapTemplate(_templatesByName[name]);
     }
 
-    // Said only of a template whose tables were kept for it and whose databases could still not be listed at the end.
+    // Said only of a template whose tables or events were kept for it and whose databases could still not be listed at the end.
     internal void WarnOfTemplatesNeverMapped()
     {
-        foreach (var name in _unmappedTemplates.Where(_keptForUnmapped.Contains))
-            _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its tables in every database they deployed to.");
+        foreach (var name in _unmappedTemplates)
+        {
+            var kept = (_tablesKeptForUnmapped.Contains(name), _eventsKeptForUnmapped.Contains(name)) switch
+            {
+                (true, true) => "tables and events",
+                (true, false) => "tables",
+                (false, true) => "events",
+                _ => null
+            };
+            if (kept != null)
+                _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its {kept} in every database they deployed to.");
+        }
     }
 
     private void MapTemplate(Template template)
@@ -1972,15 +1993,24 @@ public class ProductQuench
 
         foreach (var (name, schema) in TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Distinct())
             Add(_templatesByName[name], schema, skipIterationTables: false);
-        foreach (var name in _unmappedTemplates.Where(n => n != template.Name))
+        foreach (var name in _unmappedTemplates.Where(n => n != template.Name && DeclaresTables(_templatesByName[n])))
         {
-            _keptForUnmapped.Add(name);
+            _tablesKeptForUnmapped.Add(name);
             Add(_templatesByName[name], "", skipIterationTables: true);
         }
         // A table scope's left-out tables are this template's too: the deploy must neither change nor drop them.
         foreach (var table in TablesLeftOut.GetValueOrDefault(template.Name) ?? [])
             declared.Add((TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, unit.SchemaName ?? ""), table.Name));
         return declared.Distinct().ToList();
+    }
+
+    internal IReadOnlyList<string> EventsDeclaredElsewhere(Template template, WorkUnit unit)
+    {
+        if (!DropsRemovedEvents) return [];
+        var unmapped = _unmappedTemplates.Where(n => n != template.Name && _templatesByName[n].Events.Count > 0).ToList();
+        _eventsKeptForUnmapped.UnionWith(unmapped);
+        return TemplatesIn(unit.Server, unit.DatabaseName).Select(e => e.Template).Where(n => n != template.Name).Concat(unmapped)
+            .Distinct().SelectMany(n => _templatesByName[n].Events).Select(e => e.Name).Distinct().ToList();
     }
 
     internal virtual List<WorkUnit> EnumerateWorkUnitsForTemplate(Template template, bool previewOnly = false)
@@ -2620,14 +2650,11 @@ public class ProductQuench
             ReadsChangeAudit = _updateTables,
             CaptureWouldDrop = _protectedMode,
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
+            EventsDeclaredElsewhere = EventsDeclaredElsewhere(template, unit),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
             DropSchemaBoundDependents = PackageSettings.Resolve(_config, SettingsKeys.DropSchemaBoundDependents, _product, template),
-            // Environment-level only for now: an event is a template-scoped object, so there is no
-            // per-table or per-object level for this to cascade from. Forced OFF under the no-drop
-            // protection tier (PreventDrop) exactly like every other drop-by-absence pass -- the tier's
-            // contract is that nothing is dropped for being absent from the product, events included.
-            DropRemovedEvents = !_protectedMode && (ConfigBool(_config, SettingsKeys.DropEventsRemovedFromProduct) ?? false),
+            DropRemovedEvents = DropsRemovedEvents,
             DeploymentRecord = _deploymentRecord,
             ServerFacts = command => ServerFactsFor(unit.Server, command)
         };

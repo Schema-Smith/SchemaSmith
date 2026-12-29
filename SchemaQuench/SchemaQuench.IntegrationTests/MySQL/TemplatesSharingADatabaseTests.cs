@@ -7,7 +7,7 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.MySQL;
 
 [Category("MySQL")]
-public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTests
+public class TemplatesSharingADatabaseTests : MySqlFamilyTemplatesSharingADatabaseSharedTests
 {
     protected override Platform Platform => Platform.MySQL;
     protected override string ProductPlatform => "MySQL";

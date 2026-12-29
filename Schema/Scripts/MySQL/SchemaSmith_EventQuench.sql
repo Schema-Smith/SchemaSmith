@@ -286,6 +286,7 @@ BEGIN
     -- Opt-in, and scoped to events SchemaSmith OWNS. An event created by hand -- or by a scripted Events/
     -- .sql file, which is still fully supported -- has no ownership row and is invisible here. Without
     -- that scoping, turning the flag on would delete every event the package happens not to mention.
+    -- The caller lists the events the product's other templates declare in this database, and they stay.
     --
     -- Every comparison over a stored string is CONVERT(x USING utf8mb4) COLLATE utf8mb4_general_ci, and it
     -- needs BOTH halves. Two different engines break it two different ways:
@@ -298,6 +299,8 @@ BEGIN
     -- COLLATE without CONVERT fixes only 11.4; CONVERT without COLLATE fixes only the parameter case. The
     -- pair is what makes the drop path work on every supported MySQL and MariaDB.
     IF p_DropEventsRemovedFromProduct = 1 THEN
+        CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_EventsDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, Name VARCHAR(256) NOT NULL)
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_EventsToDrop;
         CREATE TEMPORARY TABLE _SchemaSmith_EventsToDrop (Id INT AUTO_INCREMENT PRIMARY KEY, Name VARCHAR(64) NOT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_EventsToDrop (Name)
@@ -308,7 +311,9 @@ BEGIN
                AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Events e
                                 WHERE CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci
-                                  AND e.ShouldApply = 1);
+                                  AND e.ShouldApply = 1)
+               AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_EventsDeclaredElsewhere d
+                                WHERE CONVERT(d.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci);
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT('  Kept event ', po.ObjectName, ': it is recorded for product [', po.ProductName, '], not [', p_ProductName,
@@ -320,7 +325,9 @@ BEGIN
                AND CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) <> CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
                AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Events e
                                 WHERE CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci
-                                  AND e.ShouldApply = 1);
+                                  AND e.ShouldApply = 1)
+               AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_EventsDeclaredElsewhere d
+                                WHERE CONVERT(d.Name USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(po.ObjectName USING utf8mb4) COLLATE utf8mb4_general_ci);
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT('  Drop event `', SchemaSmith_EscapeBackticks(Name), '` (removed from product)') FROM _SchemaSmith_EventsToDrop ORDER BY Id;

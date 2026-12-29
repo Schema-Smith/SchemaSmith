@@ -250,6 +250,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
                 config[$"Target:TemplateTargets:{creator}:CreateIfMissing"] = "true";
             }
             config["SchemaPackagePath"] = package;
+            foreach (var (name, value) in Settings) config[name] = value;
             try
             {
                 Program.Main([]);
@@ -259,12 +260,21 @@ public abstract class TemplatesSharingADatabaseSharedTests
             {
                 TemplateTargetsTestSupport.ClearTargetFilters(config);
                 TemplateTargetsTestSupport.ClearTemplateTargets(config);
+                foreach (var (name, _) in Settings) config[name] = null;
                 config["SchemaPackagePath"] = string.Empty;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();
             }
         }
     }
+
+    protected virtual (string Name, string Value)[] Settings => [];
+
+    protected virtual void WriteMore(string template, string templateFolder) { }
+
+    protected System.Collections.Generic.List<string> ProgressNaming(string text) =>
+        _progressLog.ReceivedCalls().Where(c => c.GetMethodInfo().Name is "Info" or "Warn")
+            .Select(c => c.GetArguments()[0]?.ToString() ?? "").Where(m => m.Contains(text, StringComparison.Ordinal)).ToList();
 
     private string WritePackage(string version, params (string Template, string[] Tables)[] layout)
     {
@@ -285,6 +295,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
                 Directory.CreateDirectory(place);
                 File.WriteAllText(Path.Join(place, TableFileName(table)), TableJson(table));
             }
+            WriteMore(template, Path.Join(package, "Templates", template));
         }
         File.WriteAllText(Path.Join(package, "Product.json"),
             $$"""
