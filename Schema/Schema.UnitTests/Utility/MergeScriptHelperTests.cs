@@ -1176,6 +1176,14 @@ public class MergeScriptHelperTests
         Assert.That(script, Does.Contain("`testdb`.`testtable`"), "a delivery is built where the view is missing");
     }
 
+    [TestCase("  `doc` longtext DEFAULT NULL CHECK (json_valid(`doc`)),", "doc", TestName = "AColumnsOwnJsonCheck_IsFound")]
+    [TestCase("  CONSTRAINT `ck` CHECK (`doc` is null or json_valid(`doc`))", "doc", TestName = "ATablesJsonCheck_IsFound")]
+    [TestCase("  `it's` longtext DEFAULT 'a' COMMENT 'b' CHECK (json_valid(`it's`)),", "it's", TestName = "AnApostropheInAName_OpensNoLiteral")]
+    [TestCase("  `doc` longtext COMMENT 'was CHECK (json_valid(`doc`)), isn''t now',", "", TestName = "ACommentThatSpellsACheck_IsNotOne")]
+    [TestCase("  `ok` int GENERATED ALWAYS AS (json_valid(`doc`)) VIRTUAL,", "", TestName = "AGeneratedColumnOverJsonValid_IsNotACheck")]
+    public void JsonChecksAreReadFromTheTablesDefinition(string line, string expected) =>
+        Assert.That(string.Join(",", MergeScriptHelper.JsonCheckColumnsInDefinition("CREATE TABLE `t` (\n  `id` int(11) NOT NULL,\n" + line + "\n) ENGINE=InnoDB")), Is.EqualTo(expected));
+
     [Test]
     public void BuildMergeScript_MariaDbWithTheCheckView_StillLooksForJsonChecks()
     {

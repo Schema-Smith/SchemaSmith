@@ -38,6 +38,19 @@ BEGIN
         RETURN 'system versioning is enabled';
     END IF;
 
+    -- Before 10.2.22 a check can be listed but not read, so the replacement would be built without it.
+    IF SchemaSmith_SupportsCheckConstraints() = 0 THEN
+        SELECT COUNT(*) INTO v_Count
+        FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+        WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3))
+          AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = v_TableKey AND (@@lower_case_table_names = 2 OR tc.TABLE_NAME = CONVERT(v_TableKey USING utf8mb3))
+          AND tc.CONSTRAINT_TYPE = 'CHECK';
+
+        IF v_Count > 0 THEN
+            RETURN 'it has CHECK constraints, unreadable before MariaDB 10.2.22';
+        END IF;
+    END IF;
+
     -- INFORMATION_SCHEMA.PERIODS is MariaDB 11.4 -- the application-time period FEATURE arrived in 10.4.3,
     -- but the catalog table exposing it did not follow until 11.4. Unlike a missing COLUMN (deferred to
     -- execution, which is what lets SchemaSmith_IndexIsVisible / SchemaSmith_ColumnSrid guard with an early

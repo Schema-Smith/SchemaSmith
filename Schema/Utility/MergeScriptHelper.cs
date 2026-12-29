@@ -2840,9 +2840,13 @@ ORDER BY c.ORDINAL_POSITION;
                 .IndexOf("MariaDB", StringComparison.OrdinalIgnoreCase) >= 0 ? "y" : "n";
         });
         if (isMariaDb != "y") return result;
-        // The view arrived in MariaDB 10.2.22; below it every delivery failed reading it.
+        // The view arrived in MariaDB 10.2.22; below it only the table's own definition shows a check.
         var hasCheckView = Memoized("hasCheckConstraintsView", () => ForgeKindler.ReportsCheckConstraints(cmd) ? "y" : "n");
-        if (hasCheckView != "y") return result;
+        if (hasCheckView != "y")
+        {
+            result.UnionWith(JsonCheckColumnsInDefinition(ReadTableDefinitionMySql(cmd, databaseName, tableName)));
+            return result;
+        }
 
         BindIdentifierParameters(cmd, ("@db", databaseName), ("@table", tableName));
         cmd.CommandText = @"
@@ -2865,6 +2869,40 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         }
         return result;
     }
+
+    // Null when there is no such table, as the catalog view would answer with no row.
+    private static string ReadTableDefinitionMySql(IDbCommand cmd, string databaseName, string tableName)
+    {
+        cmd.Parameters.Clear();
+        cmd.CommandText = $"SHOW CREATE TABLE `{databaseName.Replace("`", "``")}`.`{tableName.Replace("`", "``")}`";
+        try
+        {
+            using var reader = cmd.ExecuteReader();
+            return reader.Read() && !reader.IsDBNull(1) ? reader.GetString(1) : null;
+        }
+        catch (MySqlConnector.MySqlException e) when (e.ErrorCode == MySqlConnector.MySqlErrorCode.NoSuchTable)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>The columns a <c>SHOW CREATE TABLE</c> text checks with <c>json_valid</c>. A comment or default that only
+    /// spells such a check is a string literal and does not count.</summary>
+    internal static IEnumerable<string> JsonCheckColumnsInDefinition(string definition)
+    {
+        if (definition == null) yield break;
+        foreach (var line in MySqlStringLiteralRegex.Replace(definition, m => m.Groups["name"].Success ? m.Value : "''").Split('\n'))
+        {
+            var check = line.IndexOf(" CHECK (", StringComparison.OrdinalIgnoreCase);
+            if (check < 0) continue;
+            foreach (Match match in JsonValidColumnRegex.Matches(line, check))
+                yield return match.Groups[1].Value;
+        }
+    }
+
+    // A quoted name first, so an apostrophe inside one does not open a literal.
+    private static readonly Regex MySqlStringLiteralRegex =
+        new(@"(?<name>`(?:[^`]|``)*`)|'(?:[^'\\]|''|\\.)*'", RegexOptions.CultureInvariant | RegexOptions.Compiled | RegexOptions.Singleline, TimeSpan.FromSeconds(10));
 
     // Matches MariaDB's auto-generated JSON check clause `json_valid(`<col>`)`, capturing the column name.
     private static readonly Regex JsonValidColumnRegex =

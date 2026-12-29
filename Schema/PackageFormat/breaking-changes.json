@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "MariaDB before 10.2.22: a table with a CHECK is not rebuilt, and a column with its own is not changed",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: replacing a masked column, or rebuilding its table, needs `UNMASK`",
       "packageFormat": false
     },

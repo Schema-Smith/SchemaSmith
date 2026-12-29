@@ -23,6 +23,7 @@ public abstract class DatabaseNameCaseSharedTests
     private const string Table = "dbcase_t", Changed = "dbcase_d", Parent = "dbcase_p", Event = "dbcase_ev", Routine = "dbcase_r";
     private IDbConnection _connection;
     private string _twin = "", _account = "";
+    private object _twinChecks;
 
     [OneTimeSetUp]
     public void CreateTheTwin()
@@ -46,7 +47,11 @@ public abstract class DatabaseNameCaseSharedTests
             Exec($"CREATE PROCEDURE `{db}`.`{Routine}`() SELECT 1");
         }
         Exec($"GRANT EXECUTE ON PROCEDURE `{_twin}`.`{Routine}` TO {_account}");
+        // None before MySQL 8.0.16, which reads a CHECK and keeps nothing of it.
+        _twinChecks = Scalar(TwinChecks);
     }
+
+    private string TwinChecks => $"SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_NAME = 'ck_dbcase_changed' AND BINARY TABLE_SCHEMA = '{_twin}'";
 
     [OneTimeTearDown]
     public void DropTheTwin()
@@ -119,8 +124,8 @@ public abstract class DatabaseNameCaseSharedTests
         {
             Assert.That(Columns(MainDb), Is.EqualTo("id,here"));
             Assert.That(Columns(_twin), Is.EqualTo("id,there,gone"));
-            Assert.That(Scalar($"SELECT COUNT(*) FROM information_schema.TABLE_CONSTRAINTS WHERE CONSTRAINT_NAME = 'ck_dbcase_changed' AND BINARY TABLE_SCHEMA = '{_twin}'"),
-                Is.EqualTo(Scalar("SELECT SchemaSmith_SupportsCheckConstraints()")), "the other database keeps its check");
+            Assert.That(Scalar(TwinChecks),
+                Is.EqualTo(_twinChecks), "the other database keeps its check");
         });
     }
 

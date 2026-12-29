@@ -168,6 +168,97 @@ public class CheckConstraintGatingTests
         Assert.That(Deploy, Throws.Exception.With.Message.Contains("MariaDB 10.2.22"));
     }
 
+    // The server enforces these checks and cannot say what they are, so nothing SchemaSmith removes can be put back.
+    private void MakeTheTable(string qty = "INT NULL", string more = "") =>
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, `qty` {qty}{more}, CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+
+    private void DeployWithout(string qtyType = "INT", string rebuild = "", bool whatIf = false) =>
+        Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", {rebuild} \"Engine\": \"InnoDB\", \"Columns\": [ "
+             + $"{{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }}, {{ \"Name\": \"`qty`\", \"DataType\": \"{qtyType}\", \"Nullable\": true }} ], "
+             + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
+
+    private void AssertNegativeQtyIsRefused() =>
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+
+    private string QtyType()
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = $"SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}' AND COLUMN_NAME = 'qty'";
+        return $"{cmd.ExecuteScalar()}";
+    }
+
+    [Test]
+    public void Below10222_ATablesUndeclaredCheck_IsKept()
+    {
+        MakeTheTable(more: $", CONSTRAINT `CK_{TableName}_live` CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        DeployWithout();
+
+        AssertNegativeQtyIsRefused();
+        Assert.That(CheckAuditCount("dropped"), Is.Zero);
+    }
+
+    [Test]
+    public void Below10222_AnUnchangedColumnWithItsOwnCheck_IsLeftAlone()
+    {
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        DeployWithout();
+
+        AssertNegativeQtyIsRefused();
+    }
+
+    // A column is changed by restating it, and the statement cannot restate a check that cannot be read.
+    [Test]
+    public void Below10222_AChangedColumnWithItsOwnCheck_IsRefused_AndKeepsBoth()
+    {
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        Assert.That(() => DeployWithout("BIGINT"), Throws.Exception.With.Message.Contains("CHECK"));
+
+        AssertNegativeQtyIsRefused();
+        Assert.That(QtyType(), Is.EqualTo("int"));
+        Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}%qty%10.2.22%'"),
+            Is.GreaterThanOrEqualTo(1), "the log names the column and the version that can");
+    }
+
+    [Test]
+    public void Below10222_APreviewOfAChangedColumnWithItsOwnCheck_SaysItWouldBeRefused()
+    {
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        DeployWithout("BIGINT", whatIf: true);
+
+        Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Would refuse%{TableName}%qty%'"),
+            Is.GreaterThanOrEqualTo(1));
+    }
+
+    [Test]
+    public void Below10222_AColumnWithItsOwnCheck_IsNotMovedInPlace()
+    {
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`qty` INT NULL CHECK (`qty` >= 0), `id` INT NOT NULL, CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+        SimulateBelow10222();
+
+        Assert.That(() => DeployWithout(rebuild: "\"OnlineApply\": \"Prefer\", \"RebuildPolicy\": { \"OnOrderMismatch\": true },"), Throws.Exception.With.Message.Contains("CHECK"));
+
+        AssertNegativeQtyIsRefused();
+    }
+
+    [Test]
+    public void Below10222_ARebuildOfATableWithAnyCheck_IsRefused()
+    {
+        MakeTheTable(more: $", CONSTRAINT `CK_{TableName}_live` CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        Assert.That(() => DeployWithout("BIGINT", "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },"), Throws.Exception.With.Message.Contains("CHECK"));
+
+        AssertNegativeQtyIsRefused();
+    }
+
     [Test]
     public void At10222_TheCheckIsCreated()
     {

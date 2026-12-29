@@ -542,6 +542,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
           AND NOT (VERSION() LIKE '%MariaDB%'
                    AND EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
                                 WHERE col.TableKey = tc.TableKey AND col.ColumnKey = tc.ConstraintKey))
+          -- MariaDB before 10.2.22 enforces checks and cannot say what they are, so an extracted package never declares one.
+          AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0)
           -- A check named after one of the table's DECLARED periods is that period's backing constraint (MariaDB
           -- names it after the period), on every version: the package itself says so, so the catalog's blind spot
           -- below 11.4 (next clause) does not apply to a period the package manages.
@@ -606,6 +608,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
           AND NOT (VERSION() LIKE '%MariaDB%'
                    AND EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
                                 WHERE col.TableKey = tc.TableKey AND col.ColumnKey = tc.ConstraintKey))
+          -- MariaDB before 10.2.22 enforces checks and cannot say what they are, so an extracted package never declares one.
+          AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0)
           -- A check named after one of the table's DECLARED periods is that period's backing constraint (MariaDB
           -- names it after the period), on every version: the package itself says so, so the catalog's blind spot
           -- below 11.4 (next clause) does not apply to a period the package manages.

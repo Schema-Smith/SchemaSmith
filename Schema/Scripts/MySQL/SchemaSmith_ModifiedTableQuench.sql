@@ -1234,10 +1234,29 @@ BEGIN
         DEALLOCATE PREPARE stmt;
     END IF;
 
+    -- A column is changed by restating it whole, and before MariaDB 10.2.22 its own check cannot be read to be restated.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_UnreadableChecks;
+    CREATE TEMPORARY TABLE _SchemaSmith_UnreadableChecks (
+        TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        ColumnNames VARCHAR(128),
+        ColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (TableName, ColumnKey)
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0 THEN
+        INSERT IGNORE INTO _SchemaSmith_UnreadableChecks (TableName, ColumnNames, ColumnKey)
+        SELECT c.TableName, SchemaSmith_StripBacktickWrapping(c.ColumnName), c.ColumnKey
+        FROM _SchemaSmith_Columns c
+        INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+            ON SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = c.ColumnKey
+        WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+          AND tc.CONSTRAINT_TYPE = 'CHECK';
+    END IF;
+
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RebuildFacts;
     CREATE TEMPORARY TABLE _SchemaSmith_RebuildFacts (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         ModificationPasses INT NOT NULL DEFAULT 0,
+        UnreadableChecks TEXT DEFAULT NULL,
         HasColumnDrop TINYINT NOT NULL DEFAULT 0,
         HasOrderMismatch TINYINT NOT NULL DEFAULT 0
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1252,8 +1271,10 @@ BEGIN
     -- counting work a rebuild does not save would fire rebuilds that cost data movement and buy nothing.
     CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
-    INSERT INTO _SchemaSmith_RebuildFacts (TableName, ModificationPasses)
-    SELECT c.TableName, COUNT(*)
+    INSERT INTO _SchemaSmith_RebuildFacts (TableName, ModificationPasses, UnreadableChecks)
+    SELECT c.TableName, COUNT(*),
+           GROUP_CONCAT((SELECT uc.ColumnNames FROM _SchemaSmith_UnreadableChecks uc
+                          WHERE uc.TableName = c.TableName AND uc.ColumnKey = c.ColumnKey) ORDER BY c.ColumnName SEPARATOR ', ')
     FROM _SchemaSmith_Columns c
     INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
     INNER JOIN _SchemaSmith_CatColumns isc
@@ -1325,6 +1346,17 @@ BEGIN
                            WHERE tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey))
       )
     GROUP BY c.TableName;
+
+    IF EXISTS (SELECT 1 FROM (SELECT TableName, UnreadableChecks AS ColumnNames FROM _SchemaSmith_RebuildFacts WHERE UnreadableChecks IS NOT NULL) u) THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse to change ', '  Refused to change '), SchemaSmith_StripBacktickWrapping(u.TableName), ' (', u.ColumnNames,
+               '): the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the change would remove it. Change the column in a script that restates the CHECK, or upgrade the server.')
+        FROM (SELECT TableName, UnreadableChecks AS ColumnNames FROM _SchemaSmith_RebuildFacts WHERE UnreadableChecks IS NOT NULL) u;
+        IF p_WhatIf = 0 THEN
+            SET @ss_msg = 'A changed column has a CHECK this server cannot read back, which the change would remove. See the deploy log.';
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
+    END IF;
 
     -- ALWAYS fires on ANY detected column change, which includes a column present live but absent from
     -- the package: a rebuild delivers that removal as part of building the replacement from the declared
@@ -1516,6 +1548,19 @@ BEGIN
                               OR (gc.IsAutoIncrement = 0 AND gc.DefaultValue IS NOT NULL AND TRIM(gc.DefaultValue) LIKE '(%' AND SchemaSmith_SupportsDefaultExpression() = 0)))
       AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_RebuildElection e
                        WHERE e.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(t.TableName) USING utf8mb4) COLLATE utf8mb4_bin);
+
+    -- Moving a column restates it as well.
+    IF EXISTS (SELECT 1 FROM (SELECT uc.TableName, GROUP_CONCAT(uc.ColumnNames ORDER BY uc.ColumnKey SEPARATOR ', ') AS ColumnNames FROM _SchemaSmith_UnreadableChecks uc INNER JOIN _SchemaSmith_OnlineReorder o ON o.TableName = uc.TableName GROUP BY uc.TableName) u) THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse to reorder ', '  Refused to reorder '), SchemaSmith_StripBacktickWrapping(u.TableName), ' (', u.ColumnNames,
+               '): the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the change would remove it. Change the column in a script that restates the CHECK, or upgrade the server.')
+        FROM (SELECT uc.TableName, GROUP_CONCAT(uc.ColumnNames ORDER BY uc.ColumnKey SEPARATOR ', ') AS ColumnNames FROM _SchemaSmith_UnreadableChecks uc INNER JOIN _SchemaSmith_OnlineReorder o ON o.TableName = uc.TableName GROUP BY uc.TableName) u;
+        IF p_WhatIf = 0 THEN
+            SET @ss_msg = 'A changed column has a CHECK this server cannot read back, which the change would remove. See the deploy log.';
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
+    END IF;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_UnreadableChecks;
 
     -- p_WhatIf goes straight through: SchemaSmith_RebuildTable prints its whole sequence and records
     -- 'wouldRebuild' without executing anything, and it applies its refusals in BOTH modes. So a policy

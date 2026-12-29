@@ -1232,7 +1232,10 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         var mariaDb = isMariaDb ?? IsMariaDb(cmd);
         if (mariaDb) MarkJsonReadAsText(cmd, databaseName, tableName, columns);
         var jsonObjectArgs = columns.Select(c => FormatColumnForJsonObject(c, mariaDb)).ToList();
-        var jsonObjectClause = string.Join(",\n            ", jsonObjectArgs);
+        var row = columns.Any(c => c.JsonNotNested) ? RowFromParts(columns, jsonObjectArgs)
+            : $@"JSON_OBJECT(
+            {string.Join(",\n            ", jsonObjectArgs)}
+        )";
         var whereClause = string.IsNullOrWhiteSpace(filter) ? "" : $"WHERE {filter}";
 
         var qualifiedTable = $"`{Identifier.EscapeDelimited(databaseName, Platform.MySQL)}`.`{Identifier.EscapeDelimited(tableName, Platform.MySQL)}`";
@@ -1241,9 +1244,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         // rows came back NULL, with only a warning, once they passed max_allowed_packet (4 MiB by default on MySQL 5.7), and
         // a NULL was written as an empty table.
         cmd.CommandText = $@"
-SELECT JSON_OBJECT(
-            {jsonObjectClause}
-        ) AS row_json
+SELECT {row} AS row_json
 FROM {qualifiedTable}
 {whereClause}
 ORDER BY {orderColumns};";
@@ -1272,11 +1273,22 @@ ORDER BY {orderColumns};";
         foreach (var column in columns.Where(c => json.Contains(c.Name)))
         {
             var name = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
-            cmd.CommandText = $"SELECT JSON_OBJECT('v', {name}), {name} FROM `{Identifier.EscapeDelimited(databaseName, Platform.MySQL)}`." +
+            cmd.CommandText = $"SELECT JSON_OBJECT('v', {name}), {name}, JSON_OBJECT({MySqlNameMatch.Literal("v")}, JSON_COMPACT({name})), CONVERT(JSON_COMPACT({name}) USING utf8mb4) FROM `{Identifier.EscapeDelimited(databaseName, Platform.MySQL)}`." +
                               $"`{Identifier.EscapeDelimited(tableName, Platform.MySQL)}` WHERE {name} IS NOT NULL LIMIT 1";
             using var reader = cmd.ExecuteReader();
             column.JsonReadAsText = reader.Read() && JsonText.IsStringOf(reader.GetString(0), "v", reader.GetString(1));
+            column.JsonNotNested = column.JsonReadAsText && JsonText.IsStringOf(reader.GetString(2), "v", reader.GetString(3));
         }
+    }
+
+    // MariaDB before 10.2.22 makes even JSON_COMPACT's result a string when JSON_OBJECT converts any argument beside it. There the
+    // row is put together from one object per column, in the order and form JSON_OBJECT gives.
+    private static string RowFromParts(List<ColumnInfo> columns, List<string> jsonObjectArgs)
+    {
+        var parts = columns.Zip(jsonObjectArgs, (column, args) => column.JsonReadAsText
+            ? $"JSON_QUOTE({MySqlNameMatch.Literal(column.Name)}), ': ', COALESCE(JSON_COMPACT(`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`), 'null')"
+            : $"SUBSTRING(JSON_OBJECT({args}), 2, CHAR_LENGTH(JSON_OBJECT({args})) - 2)");
+        return $"CONCAT('{{', {string.Join(", ', ', ", parts)}, '}}')";
     }
 
     private static bool IsMariaDb(IDbCommand cmd)
@@ -1684,5 +1696,6 @@ SELECT c.column_name, c.udt_name
         public bool ZeroFill { get; init; }
         public int DatetimePrecision { get; init; }
         public bool JsonReadAsText { get; set; }
+        public bool JsonNotNested { get; set; }
     }
 }

@@ -5064,6 +5064,8 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                 catch (MySqlException ex) when (ex.Number != LockWaitTimeout) { /* the catalog answers */ }
             }
 
+            WarnChecksNotRead(command, targetSchema);
+
             // What a stopped rebuild left: not cast as a table of its own, and a key it still holds is cast at its table.
             var namesIgnoreCase = NamesIgnoreCase(command);
             var shadowComments = ShadowNamedTableComments(command, targetSchema,
@@ -5499,6 +5501,22 @@ SELECT cc.name AS [Name],
     // named another object or none, and a character outside the code page was lost.
     internal static string SqlServerTableLiteral(string schema, string table) =>
         $"N'{EscapeSql($"[{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(table, Platform.SqlServer)}]")}'";
+
+    // MariaDB before 10.2.22 lists a check by name only. MySQL before 8.0.16 keeps none, so it lists none.
+    private void WarnChecksNotRead(IDbCommand command, string targetSchema)
+    {
+        command.CommandText = $@"
+SELECT TABLE_NAME, CONSTRAINT_NAME FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS
+ WHERE TABLE_SCHEMA = {MySqlLiteral(targetSchema)} AND CONSTRAINT_TYPE = 'CHECK' AND SchemaSmith_SupportsCheckConstraints() = 0
+ ORDER BY TABLE_NAME, CONSTRAINT_NAME";
+        using var reader = command.ExecuteReader();
+        while (reader.Read())
+        {
+            if (NotListedToCast($"{reader["TABLE_NAME"]}", targetSchema)) continue;
+            _progressLog.Warn($"    {targetSchema}.{reader["TABLE_NAME"]}.{reader["CONSTRAINT_NAME"]} is a CHECK, which this server cannot read back (MariaDB 10.2.22 can); not extracted");
+            _stats.SkippedObjects++;
+        }
+    }
 
     // Index kinds a package cannot declare yet (vector indexes) are left out of the table file, so each one is named and
     // counted as skipped. XML indexes (selective ones included), spatial and JSON indexes have lists of their own, and the
