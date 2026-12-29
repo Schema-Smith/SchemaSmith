@@ -125,6 +125,34 @@ public abstract class ProductScriptFailureSharedTests
         });
     }
 
+    // The scripts after it run in the same session, and the first of them to start a transaction committed what it had done.
+    [Test]
+    public void AMergeScriptThatFails_LeavesNoChangeBehind_WhateverRunsAfterIt()
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("Only a merge script for MySQL and MariaDB opens a transaction of its own.");
+        var table = $"`{MainDb}`.`qk_{Guid.NewGuid():N}`";
+        AdminExec($"CREATE TABLE {table} (id INT PRIMARY KEY, n INT NOT NULL) ENGINE = InnoDB");
+        AdminExec($"INSERT INTO {table} VALUES (1, 5)");
+        File.WriteAllText(Path.Join(_package, "Before", "07_populate.sql"),
+            $"{MergeScriptHelper.ScriptTransactionMySql}\nUPDATE {table} SET n = 8 WHERE id = 1;\nINSERT INTO {table} VALUES (1, 9);\nCOMMIT;");
+        File.WriteAllText(Path.Join(_package, "Before", "08_later.sql"), "START TRANSACTION; COMMIT;");
+        try
+        {
+            var log = Run(new Dictionary<string, string>());
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(_exitCode, Is.EqualTo(2), string.Join(" | ", log));
+                Assert.That(string.Join(" | ", log), Does.Contain("07_populate").And.Not.Contain("08_later"));
+                Assert.That(AdminScalar($"SELECT n FROM {table}"), Is.EqualTo(5));
+            });
+        }
+        finally
+        {
+            AdminExec($"DROP TABLE {table}");
+        }
+    }
+
     // The progress log's ERROR lines from one whole run.
     private List<string> Run(IReadOnlyDictionary<string, string> settings)
     {

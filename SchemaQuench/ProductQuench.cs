@@ -2749,6 +2749,8 @@ public class ProductQuench
                     needDBReset = true;
                     RenewLockTimeout(destCmd);
                 }
+                else if (destCmd.Connection is not { State: not ConnectionState.Open })
+                    GeneratedScriptContent.EndFailedMerge(destCmd, _product.Platform, script.Batches);
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;

@@ -185,11 +185,6 @@ public class DataDeliveryProcessor : IDataDelivery
 
         foreach (var table in tablesToDeliver.ToList())
         {
-            var matchedBy = MatchColumnNames(context, table, appliedByTable[table].Select(a => a.Delivery));
-            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, tableNamed, platform, matchedBy);
-            deferred.AddRange(DataDeliveryHelper.SelfReferencingNullableColumns(table, platform, matchedBy)
-                .Where(c => !deferred.Contains(c, StringComparer.OrdinalIgnoreCase)));
-            tableEdges[table] = (requiredDeps, deferred);
             var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
 
             foreach (var (index, delivery) in appliedByTable[table])
@@ -240,6 +235,12 @@ public class DataDeliveryProcessor : IDataDelivery
                     contentFileErrors.Add($"{tableKey}: Error reading content file: '{contentPath}' - {ex.Message}");
                 }
             }
+
+            var matchedBy = MatchColumnNames(context, table, appliedByTable[table].Select(a => (a.Delivery, ContentOf(tableDataMap, table, a.Index, a.Delivery))));
+            var (requiredDeps, deferred) = DataDeliveryHelper.ClassifyFKEdges(table, tableNamed, platform, matchedBy);
+            deferred.AddRange(DataDeliveryHelper.SelfReferencingNullableColumns(table, platform, matchedBy)
+                .Where(c => !deferred.Contains(c, StringComparer.OrdinalIgnoreCase)));
+            tableEdges[table] = (requiredDeps, deferred);
         }
 
         if (contentFileErrors.Count > 0)
@@ -416,13 +417,20 @@ public class DataDeliveryProcessor : IDataDelivery
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     // Only a table with references needs them; a key read from the server costs a query.
-    private static List<string> MatchColumnNames(DataDeliveryContext context, IDeliverableTable table, IEnumerable<DataDelivery> deliveries)
+    private static List<string> MatchColumnNames(DataDeliveryContext context, IDeliverableTable table, IEnumerable<(DataDelivery Delivery, DeliveryContent Content)> deliveries)
     {
         if (!table.DeliverableForeignKeys.Any()) return [];
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
-        return deliveries.Select(d => !string.IsNullOrWhiteSpace(d.MatchColumns) ? d.MatchColumns
-                : context.WhatIf || context.Command == null ? ""
-                : context.ScriptHelper.GetKeyColumns(context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name))
+        var reads = !context.WhatIf && context.Command != null;
+        var schemaOrDb = reads ? GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName) : "";
+        return deliveries.Select(d =>
+            {
+                var keys = !string.IsNullOrWhiteSpace(d.Delivery.MatchColumns) ? d.Delivery.MatchColumns
+                    : reads ? context.ScriptHelper.GetKeyColumns(context.Command, schemaOrDb, table.Name) : "";
+                return reads && platform.GetBasePlatform() == Platform.MySQL
+                    ? MergeScriptHelper.KeysMatchedByMySql(context.Command, schemaOrDb, table.Name, keys, d.Content.Data, IsXml(d.Delivery), d.Delivery.Columns)
+                    : keys;
+            })
             .SelectMany(keys => Identifier.SplitDelimitedList(keys ?? "", platform))
             .Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), platform)).ToList();
     }

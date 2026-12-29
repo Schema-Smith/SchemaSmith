@@ -2343,7 +2343,7 @@ ORDER BY rulename;";
         bool InData(string name) => columns.Any(c => string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
         var keys = ParseKeyColumnsMySql(keyColumns);
         if (keys.Count > 0 && keys.All(InData)) return keyColumns;
-        var known = keys.Count == 0 ? [] : ContentKeys.ColumnNames(Platform.MySQL, cmd, databaseName, tableName);
+        var known = keys.Count == 0 ? [] : AllColumnNamesMySql(cmd, databaseName, tableName);
         var unknown = known.Count == 0 ? [] : keys.Where(k => !known.Contains(k, StringComparer.OrdinalIgnoreCase)).ToList();
         if (unknown.Count > 0)
             throw new InvalidOperationException($"The rows cannot be matched by {string.Join(", ", unknown.Select(MyQuote))}: table {MyQuote(tableName)} has no such column.");
@@ -2363,6 +2363,34 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                 parts.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), !reader.IsDBNull(2) && reader.GetString(2) == "YES", !reader.IsDBNull(3)));
         var index = parts.GroupBy(p => p.Index).FirstOrDefault(g => g.All(p => p.Column != null && !p.Prefix && InData(p.Column)));
         return index == null ? "" : string.Join(",", index.Select(p => (p.Nullable ? "*" : "") + MyQuote(p.Column)));
+    }
+
+    /// <summary>The key columns a delivery of <paramref name="tableData"/> will match its rows by. What is wrong with the data or the key is for the delivery to report.</summary>
+    internal static string KeysMatchedByMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, string tableData, bool isXml, string declaredColumns)
+    {
+        databaseName = Identifier.Unwrap(databaseName.Trim(), Platform.MySQL);
+        tableName = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
+        var columns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false);
+        if (columns.Count == 0) return keyColumns;
+        try
+        {
+            var (_, dataKeys) = AlignContent(tableData, isXml, false, declaredColumns, false, Platform.MySQL, tableName, columns.Select(c => c.Name).ToList());
+            return KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns.Where(c => dataKeys == null || dataKeys.Contains(c.Name)).ToList());
+        }
+        catch (InvalidOperationException) { return keyColumns; }
+        catch (Newtonsoft.Json.JsonException) { return keyColumns; }
+        catch (System.Xml.XmlException) { return keyColumns; }
+    }
+
+    // The generated ones too, which no delivery writes and a key can hold.
+    private static List<string> AllColumnNamesMySql(IDbCommand cmd, string databaseName, string tableName)
+    {
+        BindIdentifierParameters(cmd, ("@db", databaseName), ("@table", tableName));
+        cmd.CommandText = $"SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE {MySqlNameMatch.Folded("c.TABLE_SCHEMA", "@db")} AND {MySqlNameMatch.Folded("c.TABLE_NAME", "@table")};";
+        var names = new List<string>();
+        using var reader = cmd.ExecuteReader();
+        while (reader.Read()) names.Add(reader.GetString(0));
+        return names;
     }
 
     /// <summary>
@@ -2420,14 +2448,20 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private static string AndReadWhole(MySqlColumnInfo c) => MisreadMySql(c) is { } misread ? $" AND NOT {misread}" : "";
 
         // An UPDATE takes any one of the delivered rows that match a row; the other engines' MERGE refuses to change it twice.
-        // The CAST is an error in an UPDATE under strict mode, and the server's message quotes the text.
-        private const string OnlyRowOfItsKey = "IF(jt.`_ss_same_key` > 1, CAST('two rows of the data have the same key' AS DECIMAL), 1)";
+        // The CAST is an error in an UPDATE under strict mode, and the server's message quotes the text. Without strict mode it
+        // is a warning, and the subquery's second row is the error.
+        private const string OnlyRowOfItsKey = "IF(jt.`_ss_same_key` > 1, " + SameKeyError + "jt.`_ss_same_key` UNION ALL SELECT 0), 1)";
+        private const string SameKeyError = "CAST('two rows of the data have the same key' AS DECIMAL) + (SELECT ";
+
+        private List<MySqlColumnInfo> Updatable => _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+
+        public bool Updates => _keys.Count > 0 && Updatable.Count > 0;
 
         /// <summary>Updates the rows whose key is in the data and whose values differ from it.</summary>
         public string Update()
         {
-            var updatable = _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
-            if (_keys.Count == 0 || updatable.Count == 0) return "";
+            if (!Updates) return "";
+            var updatable = Updatable;
             var source = $"(\n  SELECT jt.*, COUNT(*) OVER (PARTITION BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "jt").Delivered))}) AS `_ss_same_key`\n  FROM {_source}) AS jt";
             // STRAIGHT_JOIN reads the delivered rows first and finds each by its key. A script for another server compares a
             // text key under a collation that server's column may not have, which no index answers and an UPDATE cannot hash,
@@ -2484,8 +2518,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         }
 
         // The chunked form's delete runs once, against the keys every chunk left in a temporary table.
-        public string CreateKeyTable(string name = MySqlDeleteKeyTable) =>
-            $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList()) + "\n";
+        public string CreateKeyTable(string name = MySqlDeleteKeyTable, bool withChanges = false) =>
+            $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList(), withChanges) + "\n";
 
         public bool HasKey => _keys.Count > 0;
 
@@ -2508,13 +2542,23 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
 
         private string IsAdded(string name) => $"EXISTS (SELECT 1 FROM `{name}` K WHERE {Match("K")})";
 
-        public string KeepKeys() =>
-            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))})\n " +
-            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}\nFROM {_source};\n";
+        // With the changes, run before the chunk's update: how many rows each delivered one is about to change.
+        public string KeepKeys(bool withChanges = false) =>
+            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))}{(withChanges ? $", {ChangesColumn}" : "")})\n " +
+            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}" +
+            (withChanges ? $",\n  (SELECT COUNT(*) FROM {_table} Target WHERE {Match("jt")} AND NOT ({string.Join("\n      AND ", Updatable.Select(Unchanged))}))" : "") +
+            $"\nFROM {_source};\n";
+
+        // Each chunk's update sees its own rows only, so two rows of one key in different chunks are found here, before the commit.
+        public string RefuseKeysInTwoChunks() =>
+            $"SET @_ss_same_key = (SELECT COUNT(*) FROM (SELECT 1 FROM `{MySqlDeleteKeyTable}` K\n  GROUP BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "K").Delivered))}\n" +
+            $"  HAVING COUNT(*) > 1 AND SUM(K.{ChangesColumn}) > 0) d);\n" +
+            $"UPDATE `{MySqlDeleteKeyTable}` SET {ChangesColumn} = IF(@_ss_same_key > 0, {SameKeyError}@_ss_same_key UNION ALL SELECT 0), 0) LIMIT 1;\n";
+
+        public static string DropKeyTable() => $"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;\n";
 
         public string DeleteByKeyTable(string mergeFilter) =>
-            $"DELETE Target FROM {_table} Target\nWHERE {NotIn($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true)}" + Filter(mergeFilter) +
-            $"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;\n";
+            $"DELETE Target FROM {_table} Target\nWHERE {NotIn($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true)}" + Filter(mergeFilter);
 
         private static string Filter(string mergeFilter) =>
             (string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"\nAND ({mergeFilter})") + ";\n";
@@ -2630,12 +2674,14 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // Key-column DDL for the delete-key temp table. A text key takes its column's length (a fixed 255 cut a longer key short,
         // and two keys sharing their first 255 characters then matched each other); other types reuse the mapping JSON_TABLE
         // uses, so a key compares identically whichever row source produced it.
-        private static string BuildDeleteKeyTableDdlMySql(string name, List<MySqlColumnInfo> keys)
+        private const string ChangesColumn = "`_ss_changes`";
+
+        private static string BuildDeleteKeyTableDdlMySql(string name, List<MySqlColumnInfo> keys, bool withChanges)
         {
             var defs = keys.Select(k => MySqlCharacterTypes.Contains(k.DataType)
                 ? $"{MyQuote(k.Name)} {(k.CharMaxLength is > 0 and <= 4000 ? $"VARCHAR({k.CharMaxLength})" : "LONGTEXT")} CHARACTER SET utf8mb4"
                 : $"{MyQuote(k.Name)} {GetMySqlTypeForJsonTable(k)}");
-            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}\n) ROW_FORMAT=DYNAMIC;";
+            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}{(withChanges ? $",\n  {ChangesColumn} DECIMAL(65,0)" : "")}\n) ROW_FORMAT=DYNAMIC;";
         }
 
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
@@ -3122,28 +3168,31 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         (json ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
 
     // Emits the MariaDB 10.2-10.5 shred as one SET and its statements per chunk, so the quadratic
-    // positional scan is bounded by the chunk instead of the whole table. When the merge deletes,
-    // each chunk also appends its keys to a temp table and a single DELETE runs against the
-    // completed set afterwards -- see MySqlDeleteKeyTable for why that cannot be chunked.
+    // positional scan is bounded by the chunk instead of the whole table. When the merge updates or
+    // deletes, each chunk also appends its keys to a temp table; a check for keys in two chunks and a single
+    // DELETE run against the completed set -- see MySqlDeleteKeyTable for why the delete cannot be chunked.
     internal static string BuildChunkedMergeMySql(RowMergeMySql merge, bool mergeUpdate, bool mergeDelete,
         IReadOnlyList<string> payloadRows, string mergeFilter, string mark = "")
     {
         var sb = new StringBuilder();
         sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:\n");
         sb.Append("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.\n");
-        if (mergeDelete) sb.Append(merge.CreateKeyTable()).Append('\n');
+        var updates = mergeUpdate && merge.Updates;
+        if (updates || mergeDelete) sb.Append(merge.CreateKeyTable(withChanges: updates)).Append('\n');
 
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
             sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {DataLiteral($"{mark}'{EscapeMySqlPayload(chunk)}'", "", mark.Length > 0)};\n");
-            if (mergeUpdate) sb.Append(merge.Update());
+            if (updates || mergeDelete) sb.Append(merge.KeepKeys(updates));
+            if (updates) sb.Append(merge.Update());
             sb.Append(merge.Insert());
-            if (mergeDelete) sb.Append(merge.KeepKeys());
             sb.Append('\n');
         }
 
+        if (updates) sb.Append(merge.RefuseKeysInTwoChunks());
         if (mergeDelete) sb.Append(merge.DeleteByKeyTable(mergeFilter));
+        if (updates || mergeDelete) sb.Append(RowMergeMySql.DropKeyTable());
         return sb.ToString();
     }
 

@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Text.RegularExpressions;
 using Microsoft.Extensions.Configuration;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
@@ -295,6 +296,83 @@ public abstract class ExtractThenDeploySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // Without strict mode an error in an UPDATE can be a warning, which left the row as it was and said nothing.
+    [Test]
+    public void TwoRowsThatWouldChangeTheSameRow_StopTheDeployWithoutStrictModeToo([Values("delivery", "inline")] string path)
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("Only MySQL and MariaDB have a mode in which an error is a warning.");
+        CreateTable("one", "INT", "100", path);
+        Assert.That(Extract("Json", path, [("one", null)]), Is.Null);
+        ChangeTheTarget("one");
+        var file = Directory.GetFiles(Path.Join(TemplateDir, path == "inline" ? "Populate" : "Data")).Single();
+        var written = File.ReadAllText(file);
+        var doubled = Regex.Replace(written, "(\"id\": ?\"?)2", "${1}1");
+        Assert.That(doubled, Is.Not.EqualTo(written), "setup: the second row was not found in " + written);
+        File.WriteAllText(file, doubled);
+        WriteFile("Populate", "A mode.sql", "SET SESSION sql_mode = ''");
+
+        var run = Deploy(deliverData: true, updateTables: false, expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Rows("one"), Is.EqualTo("1,0,3"));
+            Assert.That(Errors(run), Does.Contain(Prefix + "one"), string.Join(" | ", run.Log));
+        });
+    }
+
+    // MariaDB before 10.6 reads the rows in parts, and the two are not in one part.
+    [TestCase("Insert/Update")]
+    [TestCase("Insert/Update/Delete")]
+    public void TwoRowsFarApartThatWouldChangeTheSameRow_StopTheDelivery(string mergeType)
+    {
+        CreateTable("one", "INT", "100", "delivery");
+        var between = string.Concat(Enumerable.Range(10, 150).Select(i => $$"""{"id":{{i}},"n":{{i}},"v":0,"p":0},"""));
+        Deliver("one", mergeType, $$"""[{"id":1,"n":8,"v":1,"p":2},{{between}}{"id":1,"n":9,"v":2,"p":2}]""");
+
+        var run = Deploy(deliverData: true, updateTables: false, expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Rows("one"), Is.EqualTo("1,5,100|2,6,100"));
+            Assert.That(Errors(run), Does.Contain(Prefix + "one"));
+        });
+    }
+
+    // Two keys the column's collation keeps apart are two rows, though they are in different parts and one row changes.
+    [Test]
+    public void ManyRowsWhoseKeysDifferInCaseOnly_AreDelivered_AndAChangedOneIsUpdated()
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("The keys' collation is set as MySQL and MariaDB spell it.");
+        CreateTable("text", "VARCHAR(20)", "''", "delivery");
+        Exec($"ALTER TABLE {Table(Prefix + "text")} MODIFY v VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin NOT NULL");
+        static string RowsWith(int changed) => "[" + string.Join(",", Enumerable.Range(1, 160).Select(i =>
+            $$"""{"id":{{i + 1000}},"n":{{(i == 1 ? changed : i)}},"v":"{{(i > 80 ? "A" + (i - 80) : "a" + i)}}","p":0}""")) + "]";
+
+        foreach (var changed in new[] { 1, 7, 7 })
+        {
+            Deliver("text", "Insert/Update/Delete", RowsWith(changed), "v");
+            Deploy(deliverData: true, updateTables: false);
+            Assert.That(Rows("text").Split('|'), Has.Length.EqualTo(160).And.Contains($"1001,{changed},a1").And.Contains("1081,81,A1"));
+        }
+    }
+
+    // The server computes such a key, so the data does not hold it, and the rows are matched by the unique index it does hold.
+    [TestCase("Insert")]
+    [TestCase("Insert/Update")]
+    public void AGeneratedKeyColumn_DoesNotStopTheDelivery(string mergeType)
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("Measured on MySQL and MariaDB, whose delivery falls back to another key.");
+        CreateTable("one", "INT", "100", "delivery");
+        Exec($"ALTER TABLE {Table(Prefix + "one")} DROP PRIMARY KEY, ADD UNIQUE KEY by_id (id), ADD COLUMN g INT GENERATED ALWAYS AS (id + 1) STORED, ADD UNIQUE KEY by_g (g)");
+        Deliver("one", mergeType, """[{"id":1,"n":8,"v":1},{"id":3,"n":9,"v":2}]""", "g");
+
+        for (var i = 1; i <= 2; i++)
+        {
+            var run = Deploy(deliverData: true, updateTables: false, expectSuccess: false);
+            Assert.That(Rows("one"), Is.EqualTo(mergeType == "Insert" ? "1,5,100|2,6,100|3,9,2" : "1,8,1|2,6,100|3,9,2"), $"deploy {i}. {Errors(run)}");
+        }
+    }
+
     // The first of two passes writes a reference as NULL. In a match column that NULL matched no row, so each deploy added one.
     [TestCase("p,n", "Insert/Update")]
     [TestCase("*p,n", "Insert/Update")]
@@ -315,6 +393,29 @@ public abstract class ExtractThenDeploySharedTests : ObjectScriptDeployFixture
             {
                 Assert.That(Errors(run), Is.Empty, $"deploy {i}");
                 Assert.That(Rows("one", "p"), Is.EqualTo("9,1,1|1,2,2"), $"deploy {i}");
+            });
+        }
+    }
+
+    // The same where the data leaves the key to the server, and the rows are matched by a unique index that holds the reference.
+    [TestCase("text")]
+    [TestCase("one")]
+    public void AReferenceInTheIndexTheRowsAreMatchedByInstead_IsNeverWrittenAsNull(string references)
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("SQL Server and PostgreSQL refuse rows without their match column.");
+        CreateTable("text", "INT NULL", "0", "delivery");
+        CreateTable("one", "INT NULL", "0", "twopass", references: references);
+        Exec($"SET foreign_key_checks = 0; ALTER TABLE {Table(Prefix + "one")} MODIFY id INT NOT NULL AUTO_INCREMENT, ADD UNIQUE KEY by_p_n (p, n); SET foreign_key_checks = 1");
+        Deliver("text", "Insert/Update", """[{"id":1,"n":5,"v":0},{"id":2,"n":9,"v":9}]""");
+        Deliver("one", "Insert/Update", """[{"n":7,"v":1,"p":2},{"n":8,"v":2,"p":1}]""");
+
+        for (var i = 1; i <= 2; i++)
+        {
+            var run = Deploy(deliverData: true, updateTables: false, expectSuccess: false);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Errors(run), Is.Empty, $"deploy {i}");
+                Assert.That(Rows("one"), Is.EqualTo("1,5,0|2,6,0|3,7,1|4,8,2"), $"deploy {i}");
             });
         }
     }
