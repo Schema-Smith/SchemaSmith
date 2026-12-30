@@ -101,6 +101,40 @@ gate: BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateDefined;
     END IF;
 
+    -- A foreign key in another database holds what it references, and is not this deploy's to drop: refuse by name before
+    -- this step drops anything, in a preview too (#1106). A drift check only counts the change. This read covers every
+    -- database on the server, so it runs only when there is something to drop.
+    IF COALESCE(@ss_drift_check, 0) = 0 AND EXISTS (SELECT 1 FROM _SchemaSmith_Destructive) THEN
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeysElsewhere;
+        CREATE TEMPORARY TABLE _SchemaSmith_KeysElsewhere (
+            RowId INT AUTO_INCREMENT PRIMARY KEY,
+            ChildSchema VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ChildTable VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            KeyName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ParentKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+            ParentColumnKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_KeysElsewhere (ChildSchema, ChildTable, KeyName, ParentKey, ParentColumnKey)
+        SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME), SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME)
+          FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+         WHERE kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+           AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) <> v_DbKey;
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT DISTINCT CONNECTION_ID(), CONCAT('  Refused: ', IF(d.Kind = 'table drop', 'table ', 'column '), d.ObjectName, ' is no longer in the package, but foreign key `',
+                                                SchemaSmith_EscapeBackticks(k.KeyName), '` on `', SchemaSmith_EscapeBackticks(k.ChildSchema), '`.`', SchemaSmith_EscapeBackticks(k.ChildTable),
+                                                '`, in another database, references it. Drop that key first, or keep the ', IF(d.Kind = 'table drop', 'table', 'column'), ' in the package.')
+          FROM _SchemaSmith_Destructive d
+          JOIN _SchemaSmith_KeysElsewhere k ON k.ParentKey = d.TableKey
+           AND (d.Kind = 'table drop' OR k.ParentColumnKey = SchemaSmith_NameKeyCI(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2)));
+        IF ROW_COUNT() > 0 THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeysElsewhere;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
+            -- Keep < 128 chars, as below.
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A foreign key in another database references what this step would drop; nothing in it was dropped. See the log.';
+        END IF;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeysElsewhere;
+    END IF;
+
     -- A column whose type change rounds or cuts values without an error (SchemaSmith_ColumnChangeLoss), and one whose
     -- generated status changes, which STEP 3.5 drops and adds again: a plain column's stored values are replaced by the
     -- expression's, a generated one comes back plain and empty. Without a strict sql_mode -- the one the kindled routines

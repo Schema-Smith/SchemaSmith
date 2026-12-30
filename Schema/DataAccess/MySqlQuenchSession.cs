@@ -49,6 +49,9 @@ public sealed record MySqlQuenchSession
     /// <summary>warn or fail.</summary>
     public string UnsupportedFeaturePolicy { get; init; } = "warn";
 
+    /// <summary>A drift check counts a drop that a foreign key in another database would stop; a deploy and a preview refuse it.</summary>
+    public bool DriftCheck { get; init; }
+
     /// <summary>One statement that sets every variable the table procedures read.</summary>
     public string SetStatement()
     {
@@ -71,6 +74,7 @@ public sealed record MySqlQuenchSession
              + ", @ss_drop_foreign_keys_removed = " + (DropForeignKeysRemovedFromProduct ? "1" : "0")
              + ", @ss_capture_would_drop = " + (CaptureWouldDrop ? "1" : "0")
              + ", @ss_online_apply = " + Literal(online)
+             + ", @ss_drift_check = " + (DriftCheck ? "1" : "0")
              + ", @schemasmith_destructive_policy = " + Literal(destructive.Policy)
              + ", @schemasmith_accept_destructive = " + Literal(destructive.AcceptedForSql)
              + ", @schemasmith_unsupported_policy = " + Literal(unsupported);

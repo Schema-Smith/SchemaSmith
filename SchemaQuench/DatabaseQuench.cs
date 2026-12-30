@@ -2396,6 +2396,7 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
             OnlineApply = OnlineApply,
             Destructive = _destructive,
             CaptureWouldDrop = CaptureWouldDrop,
+            DriftCheck = IsDrift,
             DropPeriodsRemovedFromProduct = DropPeriodsRemovedFromProduct,
             DropForeignKeysRemovedFromProduct = _dropRemovedForeignKeys,
             SystemVersioningAlterHistory = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory] ?? "",
