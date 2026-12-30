@@ -12,10 +12,15 @@
 # registries on your own server without ever touching a same-named database it didn't
 # create.
 #
+# Name one engine (sqlserver, postgres, mysql or mariadb) to set up that engine only.
+#
 # -Reset drops and recreates the three registry databases (re-seeded). Only databases the
 # labs created are ever dropped -- see Remove-LabDatabase.
 [CmdletBinding()]
-param([switch] $Reset)
+param(
+    [Parameter(Position = 0)] [ValidateSet('sqlserver', 'postgres', 'mysql', 'mariadb')] [string] $Engine,
+    [switch] $Reset
+)
 
 . "$PSScriptRoot\..\lab-sql.ps1"
 
@@ -79,7 +84,15 @@ function Get-DdlSql {
     }
 }
 
-$engines = Get-LabEngines
+$only = $Engine
+$engines = @(Get-LabEngines)
+if ($only) {
+    if ($engines -notcontains $only) {
+        Write-Host "'$only' isn't the engine your own server is set up for ($($engines -join ', ')). Re-run use-my-server.ps1, or leave the name out."
+        exit 1
+    }
+    $engines = @($only)
+}
 foreach ($engine in $engines) {
     Write-Host -NoNewline ("{0,-12} " -f $labels[$engine])
     try {

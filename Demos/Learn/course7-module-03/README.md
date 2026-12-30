@@ -18,10 +18,10 @@ and 2 first.
 
   ```bash
   # from course7-module-03
-  ../lab-sql.sh sqlserver master "IF DB_ID('fleet_tenant_006') IS NOT NULL BEGIN ALTER DATABASE [fleet_tenant_006] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [fleet_tenant_006] END"
-  ../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS fleet_tenant_006"
-  ../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
-  ../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+  bash -c '. ../lab-sql.sh && lab_remove_db sqlserver fleet_tenant_006'
+  bash -c '. ../lab-sql.sh && lab_remove_db postgres fleet_tenant_006'
+  bash -c '. ../lab-sql.sh && lab_remove_db mysql fleet_tenant_006'
+  bash -c '. ../lab-sql.sh && lab_remove_db mariadb fleet_tenant_006'
   ```
 - The CLI is on your PATH — `schemaquench --version` answers **2.8.0** or later.
 
@@ -111,6 +111,17 @@ engine reports `4`:
 ../lab-sql.sh mariadb fleet_tenant_006 "SELECT COUNT(*) FROM information_schema.tables WHERE table_schema = DATABASE() AND table_name IN ('Customer','Product','SalesOrder','OrderItem')"
 ```
 
+The deploy made `fleet_tenant_006`, so it doesn't carry the lab's mark yet. Add it now (the line for your engine): on your
+own server, the clean-up and `course7-setup`'s `--reset` drop only a database that has it.
+
+```bash
+# from course7-module-03
+bash -c '. ../lab-sql.sh && lab_add_stamp sqlserver fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_add_stamp postgres fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_add_stamp mysql fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_add_stamp mariadb fleet_tenant_006'
+```
+
 Onboarding a tenant went from "run this DDL, then run the deploy" down to one deploy. Add the tenant to
 the roster, quench, done.
 
@@ -137,13 +148,13 @@ Set it up. First drop `fleet_tenant_006` again, so there is something to provisi
 
 ```bash
 # from course7-module-03
-../lab-sql.sh sqlserver master "IF DB_ID('fleet_tenant_006') IS NOT NULL BEGIN ALTER DATABASE [fleet_tenant_006] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [fleet_tenant_006] END"
+bash -c '. ../lab-sql.sh && lab_remove_db sqlserver fleet_tenant_006'
 ../lab-sql.sh sqlserver master "IF SUSER_ID('fleet_reader') IS NULL CREATE LOGIN fleet_reader WITH PASSWORD = 'FleetReader_2026', CHECK_POLICY = OFF"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db postgres fleet_tenant_006'
 ../lab-sql.sh postgres postgres "CREATE ROLE fleet_reader LOGIN PASSWORD 'FleetReader_2026' NOCREATEDB"
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db mysql fleet_tenant_006'
 ../lab-sql.sh mysql information_schema "CREATE USER IF NOT EXISTS 'fleet_reader'@'%' IDENTIFIED BY 'FleetReader_2026'; GRANT SELECT ON *.* TO 'fleet_reader'@'%'"
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db mariadb fleet_tenant_006'
 ../lab-sql.sh mariadb information_schema "CREATE USER IF NOT EXISTS 'fleet_reader'@'%' IDENTIFIED BY 'FleetReader_2026'; GRANT SELECT ON *.* TO 'fleet_reader'@'%'"
 ```
 
@@ -217,13 +228,13 @@ five-tenant baseline:
 
 ```bash
 # from course7-module-03
-../lab-sql.sh sqlserver master "IF DB_ID('fleet_tenant_006') IS NOT NULL BEGIN ALTER DATABASE [fleet_tenant_006] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [fleet_tenant_006] END"
+bash -c '. ../lab-sql.sh && lab_remove_db sqlserver fleet_tenant_006'
 ../lab-sql.sh sqlserver master "IF SUSER_ID('fleet_reader') IS NOT NULL DROP LOGIN fleet_reader"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db postgres fleet_tenant_006'
 ../lab-sql.sh postgres postgres "DROP ROLE IF EXISTS fleet_reader"
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db mysql fleet_tenant_006'
 ../lab-sql.sh mysql information_schema "DROP USER IF EXISTS 'fleet_reader'@'%'"
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db mariadb fleet_tenant_006'
 ../lab-sql.sh mariadb information_schema "DROP USER IF EXISTS 'fleet_reader'@'%'"
 ```
 

@@ -27,6 +27,8 @@ points at is itself a table you query, not a literal value.
   ./setup-registry.sh            # every engine
   ./setup-registry.sh postgres   # or just yours: sqlserver, postgres, mysql or mariadb
   ```
+
+  In PowerShell, `.\setup-registry.ps1` does the same: it takes an engine's name too, and `-Reset` for `--reset`.
 - The CLI is on your PATH — `schemaquench --version` answers **2.7.0** or later.
 
 Each engine folder ships the same native `Shop` `Package/` — its `Template.json` now carries
