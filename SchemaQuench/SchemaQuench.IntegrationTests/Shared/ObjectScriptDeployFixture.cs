@@ -260,6 +260,9 @@ public abstract class ObjectScriptDeployFixture
         public string Describe() => $"exit {ExitCode}; {Refusal}; changes: "
                                     + string.Join(", ", Report?.Targets.SelectMany(t => t.Changes).Select(c => $"{c.ObjectType} {c.ObjectName} {c.Action}") ?? [])
                                     + "; " + string.Join(" | ", Log.Where(l => l != null && (l.StartsWith("ERROR") || l.StartsWith("WARN") || l.Contains("rift"))));
+
+        /// <summary>The names in the summary's preventDrop manifest.</summary>
+        public string[] Suppressed() => Newtonsoft.Json.Linq.JObject.Parse(SummaryJson).SelectTokens("preventDrop.wouldDrop[*].objectName").Select(n => (string)n).ToArray();
     }
 
     /// <summary>

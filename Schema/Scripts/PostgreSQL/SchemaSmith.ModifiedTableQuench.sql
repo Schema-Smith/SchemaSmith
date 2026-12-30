@@ -125,6 +125,8 @@ BEGIN
                               FROM pg_matviews mv
                               WHERE mv.schemaname = tp."Schema"
                                 AND mv.matviewname = tp."TableName");
+      INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+        SELECT pg_backend_pid(), 'policy', tp."TableSchema" || '.' || tp."TableName" || '.' || tp."Name", 'dropSuppressed' FROM temp_policies tp WHERE tp."Kept";
     END IF;
     -- The policies on declared tables that the package does not declare, for DestructiveChangeGate. They are dropped later, by
     -- MissingIndexesAndConstraintsQuench, or here with a table that is rebuilt: so they are read before any rebuild.

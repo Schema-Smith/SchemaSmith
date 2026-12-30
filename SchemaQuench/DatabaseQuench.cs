@@ -1859,6 +1859,9 @@ DECLARE @TableDefinitions XML = '{EscapeSqlLiteral(IterationTableXml)}',
                 // block it had to be escaped into the statement text, which made a large product send
                 // tens of megabytes of JSON for PostgreSQL to parse as SQL on every work unit. The temp
                 // tables it builds are session-scoped either way, so every later step still reads them.
+                // Set here and not with the session, so a script's RESET ALL cannot take it away: KeepUndeclaredProtections reads it.
+                tableCommand.CommandText = $"SET schemasmith.prevent_drop = '{(CaptureWouldDrop ? "on" : "off")}'";
+                tableCommand.ExecuteNonQuery();
                 PrepareParameterizedTableJson(tableCommand,
                     $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLowerInvariant()});",
                     IterationTableSchema, "Parse Table Json");

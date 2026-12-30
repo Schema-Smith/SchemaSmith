@@ -1793,7 +1793,7 @@ Ownership is reconciled against the live catalog each run: a mark whose table is
 
 - **The two definitions are the same:** the same columns, indexes and constraints, with the same types and options. Their order, descriptions, `VariantName`, the table's `ShouldApplyExpression`, `DataDelivery`, `OldName`, and the settings `PreventDrop`, `RebuildPolicy`, `OnlineApply` and `Drop...RemovedFromProduct` may differ.
 - **Only one of them applies to the database,** by its `ShouldApplyExpression`.
-- **The settings keep what a file leaves out.** With `DropColumnsRemovedFromProduct` off, for example, the two files may each have columns the other lacks. The setting that counts is that of the template whose file lacks the part. A column, index or option that both files declare must still be the same in both, and a part no setting keeps, such as a row-level security policy, must be in both. Of an [index-only](schema-packages.md) template's tables only the indexes and statistics count.
+- **The settings keep what a file leaves out.** With `DropColumnsRemovedFromProduct` off, for example, the two files may each have columns the other lacks. The setting that counts is that of the template whose file lacks the part. A column, index or option that both files declare must still be the same in both, and a row-level security policy, which only `PreventDrop` keeps, must be in both without it. Of an [index-only](schema-packages.md) template's tables only the indexes and statistics count.
 
 **Indexed views in a shared database (SQL Server).** An indexed view belongs to the template that declares it, named in its `SchemaSmith_Template` extended property, and a template drops only its own views.
 

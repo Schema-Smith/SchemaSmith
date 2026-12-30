@@ -546,12 +546,13 @@
            elem ->> 'Name' AS "TableName",
            pelem ->> 'Name' AS "Name",
            UPPER(NULLIF(pelem ->> 'Permissive', '') COLLATE "C") AS "Permissive",
-           UPPER(COALESCE(pelem ->> 'Command', 'ALL') COLLATE "C") AS "Command",
+           UPPER(NULLIF(pelem ->> 'Command', '') COLLATE "C") AS "Command",
            NULLIF(pelem ->> 'Roles', '') AS "Roles",
            COALESCE(pelem ->> 'UsingExpression', '') AS "UsingExpression",
            COALESCE(pelem ->> 'WithCheckExpression', '') AS "WithCheckExpression",
            COALESCE(pelem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
-           COALESCE(pelem ->> 'VariantName', '') AS "VariantName"
+           COALESCE(pelem ->> 'VariantName', '') AS "VariantName",
+           FALSE AS "Kept"  -- not declared: KeepUndeclaredProtections adds it from the server under PreventDrop
       FROM my_tables, JSON_ARRAY_ELEMENTS(arr) WITH ORDINALITY AS te(elem, ord)
       CROSS JOIN LATERAL JSON_ARRAY_ELEMENTS((elem ->> 'Policies')::JSON) AS pelem(value)
      WHERE te.ord IN (SELECT "_RowId" FROM temp_tables);

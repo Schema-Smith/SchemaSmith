@@ -123,8 +123,8 @@ BEGIN
     RAISE EXCEPTION 'Destructive change refused (DestructiveChangePolicy is fail): %. Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, %', v_list,
       CASE WHEN EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused' AND "Kind" <> 'policy drop')
            THEN 'restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.'
-                || CASE WHEN EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused' AND "Kind" = 'policy drop') THEN ' Neither setting keeps a policy.' ELSE '' END
-           ELSE 'or restore it to the package. No setting keeps a policy the package does not declare.' END
+                || CASE WHEN EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused' AND "Kind" = 'policy drop') THEN ' Of the two, only PreventDrop keeps a policy.' ELSE '' END
+           ELSE 'restore it to the package, or keep it with PreventDrop.' END
       USING HINT = v_detail;
   END IF;
 

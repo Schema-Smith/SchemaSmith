@@ -107,7 +107,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         Assert.Multiple(() =>
         {
             Assert.That(refused.Failure?.Error, Does.Contain("Destructive change refused").And.Contain($"policy public.{Kept}.dc_by_hand dropped"), refused.Failure?.Error);
-            Assert.That(refused.Failure?.Error, Does.Contain("AcceptDestructive").And.Not.Contain("DropColumnsRemovedFromProduct").And.Not.Contain("PreventDrop"), "neither keeps a policy");
+            Assert.That(refused.Failure?.Error, Does.Contain("AcceptDestructive").And.Not.Contain("DropColumnsRemovedFromProduct").And.Contain("keep it with PreventDrop"), "the setting that keeps a policy, and not the one that does not");
             Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"), "the policy still hides its rows");
         });
 
@@ -121,14 +121,18 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     {
         MakeTwoPolicies(DeclaredPolicy);
         WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a", "b").Replace("\"b\", \"DataType\": \"integer\"", "\"b\", \"DataType\": \"bigint\"").Replace("\"Indexes\"", $"\"RowLevelSecurity\": true, \"Policies\": [ {DeclaredPolicy} ], \"RebuildPolicy\": {{ \"Mode\": \"ALWAYS\" }}, \"Indexes\""));
+        string Table() => Convert.ToString(Scalar($"SELECT 'public.{Kept}'::regclass::oid::TEXT"));
+        var table = Table();
 
         var refused = Deploy(expectSuccess: false, settings: Policy("fail"));
         Assert.Multiple(() =>
         {
-            Assert.That(refused.Log, Has.Some.Contains("ebuild"), "setup: the table is elected for a rebuild; log: " + string.Join("\n", refused.Log));
             Assert.That(refused.Failure?.Error, Does.Contain($"policy public.{Kept}.dc_by_hand dropped"), refused.Failure?.Error);
             Assert.That(PoliciesOnKept(), Is.EqualTo("dc_by_hand,dc_declared"));
         });
+
+        Deploy(settings: Policy("fail", $"public.{Kept}.dc_by_hand"));
+        Assert.That(Table(), Is.Not.EqualTo(table), "setup: the change is one that rebuilds the table");
     }
 
     // The rows a column drop on a partitioned table takes are every leaf's, at any depth.

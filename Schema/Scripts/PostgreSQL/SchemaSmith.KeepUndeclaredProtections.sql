@@ -5,7 +5,8 @@
 -- What a package leaves out about row-level security stays as it is on the server: the working set takes the live value, so
 -- every later step reads it as declared, and a warning names it. A declared value that lets more rows be read is warned of
 -- too. The parse calls it last, so every step of a run, a resumed one included, starts from the answer; a table is read under
--- its declared name, or under OldName while its rename is still to come.
+-- its declared name, or under OldName while its rename is still to come. With PreventDrop on (schemasmith.prevent_drop, which
+-- the caller of the parse sets) a policy the package does not declare is taken from the server whole, so no step drops it for good.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."KeepUndeclaredProtections"()
 LANGUAGE plpgsql
 SET jit = 'off'
@@ -47,17 +48,19 @@ BEGIN
 
   FOR v_Line IN
     SELECT '  WARNING: Kept policy ' || p."TableSchema" || '.' || p."TableName" || '.' || p."Name" || ' ' ||
-           CONCAT_WS(' and ', CASE WHEN p."KeptKind" THEN 'RESTRICTIVE' END, CASE WHEN p."KeptRoles" THEN 'for ' || p."LiveRoles" END) ||
-           ': the package does not set ' || CONCAT_WS(' and ', CASE WHEN p."KeptKind" THEN 'Permissive' END, CASE WHEN p."KeptRoles" THEN 'Roles' END) ||
-           '. ' || CONCAT_WS(', ', CASE WHEN p."KeptKind" THEN '"Permissive": "PERMISSIVE" makes it permissive' END, CASE WHEN p."KeptRoles" THEN '"Roles": "PUBLIC" applies it to every role' END) AS "Text"
+           CONCAT_WS(' and ', CASE WHEN p."KeptKind" THEN 'RESTRICTIVE' END, CASE WHEN p."KeptCommand" THEN 'on ' || p."LiveCommand" END, CASE WHEN p."KeptRoles" THEN 'for ' || p."LiveRoles" END) ||
+           ': the package does not set ' || CONCAT_WS(' and ', CASE WHEN p."KeptKind" THEN 'Permissive' END, CASE WHEN p."KeptCommand" THEN 'Command' END, CASE WHEN p."KeptRoles" THEN 'Roles' END) ||
+           '. ' || CONCAT_WS(', ', CASE WHEN p."KeptKind" THEN '"Permissive": "PERMISSIVE" makes it permissive' END, CASE WHEN p."KeptCommand" THEN '"Command": "ALL" applies it to every command' END, CASE WHEN p."KeptRoles" THEN '"Roles": "PUBLIC" applies it to every role' END) AS "Text"
       FROM (SELECT tp."TableSchema", tp."TableName", tp."Name",
                    tp."Permissive" IS NULL AND UPPER(pol.permissive COLLATE "C") <> 'PERMISSIVE' AS "KeptKind",
+                   tp."Command" IS NULL AND UPPER(pol.cmd COLLATE "C") <> 'ALL' AS "KeptCommand",
+                   UPPER(pol.cmd COLLATE "C") AS "LiveCommand",
                    tp."Roles" IS NULL AND NOT 'public' = ANY(pol.roles) AS "KeptRoles",
                    (SELECT STRING_AGG(QUOTE_IDENT(r), ', ' ORDER BY o) FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)) AS "LiveRoles"
               FROM temp_policies tp
               JOIN temp_live_protections c ON c."Schema" = tp."TableSchema" AND c."Name" = tp."TableName"
               JOIN pg_policies pol ON pol.schemaname = c."Schema" AND pol.tablename = c."LiveName" AND pol.policyname = tp."Name") p
-     WHERE p."KeptKind" OR p."KeptRoles"
+     WHERE p."KeptKind" OR p."KeptCommand" OR p."KeptRoles"
      ORDER BY p."TableSchema", p."TableName", p."Name"
   LOOP
     RAISE WARNING '%', v_Line."Text";
@@ -77,13 +80,35 @@ BEGIN
 
   UPDATE temp_policies tp
      SET "Permissive" = COALESCE(tp."Permissive", UPPER(pol.permissive COLLATE "C")),
+         "Command" = COALESCE(tp."Command", UPPER(pol.cmd COLLATE "C")),
          "Roles" = COALESCE(tp."Roles", (SELECT STRING_AGG(CASE WHEN r = 'public' THEN 'PUBLIC' ELSE QUOTE_IDENT(r) END, ', ' ORDER BY o) FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)))
     FROM temp_live_protections c
     JOIN pg_policies pol ON pol.schemaname = c."Schema" AND pol.tablename = c."LiveName"
    WHERE c."Schema" = tp."TableSchema" AND c."Name" = tp."TableName" AND pol.policyname = tp."Name"
-     AND (tp."Permissive" IS NULL OR tp."Roles" IS NULL);
-  UPDATE temp_policies SET "Permissive" = COALESCE("Permissive", 'PERMISSIVE'), "Roles" = COALESCE("Roles", 'PUBLIC')
-   WHERE "Permissive" IS NULL OR "Roles" IS NULL;
+     AND (tp."Permissive" IS NULL OR tp."Command" IS NULL OR tp."Roles" IS NULL);
+  UPDATE temp_policies SET "Permissive" = COALESCE("Permissive", 'PERMISSIVE'), "Command" = COALESCE("Command", 'ALL'), "Roles" = COALESCE("Roles", 'PUBLIC')
+   WHERE "Permissive" IS NULL OR "Command" IS NULL OR "Roles" IS NULL;
+
+  IF current_setting('schemasmith.prevent_drop', true) = 'on' THEN
+    INSERT INTO temp_policies ("TableSchema", "TableName", "Name", "Permissive", "Command", "Roles", "UsingExpression", "WithCheckExpression",
+                               "ShouldApplyExpression", "VariantName", "Description", "Kept")
+      SELECT c."Schema", c."Name", pol.policyname, UPPER(pol.permissive COLLATE "C"), UPPER(pol.cmd COLLATE "C"),
+             (SELECT STRING_AGG(CASE WHEN r = 'public' THEN 'PUBLIC' ELSE QUOTE_IDENT(r) END, ', ' ORDER BY o) FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)),
+             COALESCE("SchemaSmith"."StripParenWrapping"(pol.qual), ''), COALESCE("SchemaSmith"."StripParenWrapping"(pol.with_check), ''), '', '',
+             (SELECT OBJ_DESCRIPTION(o.oid, 'pg_policy') FROM pg_policy o
+               WHERE o.polname = pol.policyname AND o.polrelid = to_regclass(QUOTE_IDENT(c."Schema") || '.' || QUOTE_IDENT(c."LiveName"))), TRUE
+        FROM pg_policies pol
+        JOIN temp_live_protections c ON c."Schema" = pol.schemaname AND c."LiveName" = pol.tablename
+       WHERE NOT EXISTS (SELECT 1 FROM temp_policies tp
+                          WHERE tp."TableSchema" = c."Schema" AND tp."TableName" = c."Name" AND tp."Name" = pol.policyname);
+    FOR v_Line IN
+      SELECT '  WARNING: Kept policy ' || tp."TableSchema" || '.' || tp."TableName" || '.' || tp."Name" || ', which the package does not declare: ' ||
+             'PreventDrop is on. Declare it, or drop it by hand' AS "Text"
+        FROM temp_policies tp WHERE tp."Kept" ORDER BY tp."TableSchema", tp."TableName", tp."Name"
+    LOOP
+      RAISE WARNING '%', v_Line."Text";
+    END LOOP;
+  END IF;
 
   FOR v_Line IN
     SELECT '  WARNING: Dropping policy ' || pol.schemaname || '.' || pol.tablename || '.' || pol.policyname || ', which the package does not declare' AS "Text"

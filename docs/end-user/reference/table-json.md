@@ -1443,13 +1443,14 @@ file for either choice.
 | `DataMaskFunction` (SQL Server) | the column's data mask, also when the column's type changes | `"DataMaskFunction": ""` |
 | `IsTemporal` (SQL Server) | system versioning and the history table | `"IsTemporal": false` |
 | `RowLevelSecurity`, `ForceRowLevelSecurity` (PostgreSQL) | row-level security | `"RowLevelSecurity": false`, `"ForceRowLevelSecurity": false` |
-| a policy's `Permissive`, `Roles` (PostgreSQL) | a restrictive policy, and the roles the policy is for | `"Permissive": "PERMISSIVE"`, `"Roles": "PUBLIC"` |
+| a policy's `Permissive`, `Command`, `Roles` (PostgreSQL) | a restrictive policy, and the command and the roles the policy is for | `"Permissive": "PERMISSIVE"`, `"Command": "ALL"`, `"Roles": "PUBLIC"` |
 | `Encrypted` (MariaDB) | the table's encryption and its key | `"Encrypted": false` |
 | the primary key's entry in `Indexes` (SQL Server, PostgreSQL) | the primary key, unless the file declares another one | drop it in a script |
 | an event's `Status` (MySQL, MariaDB) | an event that is switched off stays off | `"Status": "ENABLE"` |
 
 What the file says is done. Switching off versioning, row-level security or encryption, taking off a mask, making a restrictive policy
-permissive and dropping a policy each get a warning too. A policy the file does not have at all is still dropped.
+permissive and dropping a policy each get a warning too. A policy the file does not have at all is still
+dropped, unless [`PreventDrop`](configuration.md#environment-level-protection--the-preventdrop-setting) is on.
 
 SchemaTongs writes each of these settings when it is on, so a file extracted after the setting was made already has it.
 SchemaTongs 2.7.3 and earlier wrote `"DataMaskFunction": ""` for every column without a mask. That takes off a mask someone
@@ -1467,7 +1468,7 @@ table has `RowLevelSecurity` set, it needs at least one permissive policy to be 
 |---|---|---|---|
 | `Name` | string | -- | Policy name. Required, and unique per table. |
 | `Permissive` | string | `"PERMISSIVE"` | `"PERMISSIVE"` policies are OR-ed together; `"RESTRICTIVE"` policies are AND-ed on top of them. A table with only restrictive policies still returns nothing, because none of them grant access in the first place. Left out, a new policy is `PERMISSIVE` and an existing one keeps its kind, with a warning when that is `RESTRICTIVE`. |
-| `Command` | string | `"ALL"` | Which statement the policy governs: `"ALL"`, `"SELECT"`, `"INSERT"`, `"UPDATE"`, or `"DELETE"`. |
+| `Command` | string | `"ALL"` | Which statement the policy governs: `"ALL"`, `"SELECT"`, `"INSERT"`, `"UPDATE"`, or `"DELETE"`. Left out, a new policy is for `ALL` and an existing one keeps its command, with a warning. |
 | `Roles` | string | `"PUBLIC"` | Comma-separated roles the policy applies to. Roles are not created by SchemaSmith -- naming one that does not exist fails with PostgreSQL's own error. Left out, a new policy is for `PUBLIC` and an existing one keeps its roles, with a warning. |
 | `UsingExpression` | string | `null` | The `USING` expression: which existing rows are visible. Omit for an INSERT-only policy, where PostgreSQL does not accept one. |
 | `WithCheckExpression` | string | `null` | The `WITH CHECK` expression: which new or updated rows are allowed. When omitted on a policy that has `UsingExpression`, PostgreSQL applies the `USING` expression to writes as well. |
@@ -1476,9 +1477,10 @@ table has `RowLevelSecurity` set, it needs at least one permissive policy to be 
 | `Description` | string | `null` | `COMMENT ON POLICY`. Omitted, an existing comment is left alone; `""` removes it. See [Descriptions](#descriptions). |
 | `Extensions` | object | `{}` | Custom metadata. |
 
-**Policies are dropped when they leave the package**, and unlike indexes and statistics there is no opt-out
-flag. A policy left behind after it stops being declared is a live access-control rule that nobody
-declared -- a stronger reason to converge than exists for a performance object.
+**Policies are dropped when they leave the package**, and unlike indexes and statistics they have no
+`Drop…RemovedFromProduct` setting. A policy left behind after it stops being declared is a live access-control rule that
+nobody declared. Only an environment with [`PreventDrop`](configuration.md#environment-level-protection--the-preventdrop-setting)
+on keeps one: the deploy names each in a warning and lists it in the summary. Drop it by hand, or declare it.
 
 **A policy made by hand on a table the package declares is dropped too**, on the next deploy, whether or not anything
 else changed. If it was a `RESTRICTIVE` policy, roles then see the rows it hid. The deploy names each such policy in a

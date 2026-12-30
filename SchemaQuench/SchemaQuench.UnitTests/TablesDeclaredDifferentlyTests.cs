@@ -48,7 +48,8 @@ public class TablesDeclaredDifferentlyTests
             Assert.That(Pairs(WithNote(), Orders(t => t.DropColumnsRemovedFromProduct = false)), Is.Zero, "the table's own setting");
             Assert.That(Pairs(WithNote(), Orders(t => t.Columns[0].DataType = "bigint"), off: "B.DropColumnsRemovedFromProduct"), Is.EqualTo(1), "two types of one column");
             Assert.That(Pairs(WithIndex(), Orders(), off: "B.DropIndexesRemovedFromProduct"), Is.Zero);
-            Assert.That(Pairs(Orders(t => t.Policies.Add(new PostgreSqlPolicy { Name = "p" })), Orders()), Is.EqualTo(1), "no setting keeps a policy");
+            Assert.That(Pairs(Orders(t => t.Policies.Add(new PostgreSqlPolicy { Name = "p" })), Orders()), Is.EqualTo(1), "a policy is dropped");
+            Assert.That(Pairs(Orders(t => t.Policies.Add(new PostgreSqlPolicy { Name = "p" })), Orders(), off: "B.PreventDrop"), Is.Zero, "but for PreventDrop");
         });
     }
 
