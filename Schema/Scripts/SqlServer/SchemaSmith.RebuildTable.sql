@@ -299,6 +299,14 @@ BEGIN
      AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = @v_SchemaBr AND t.[Name] = @v_TableBr AND t.[DropIndexesRemovedFromProduct] = 0)
     SET @v_DropRemovedIndexes = 0
   DECLARE @v_KeptUndeclared NVARCHAR(MAX)
+  IF OBJECT_ID('tempdb..#KeptPrimaryKeys') IS NOT NULL
+    SELECT @v_KeptUndeclared = QUOTENAME(MAX([IndexName])) FROM #KeptPrimaryKeys WITH (NOLOCK)
+     WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @v_SchemaRaw AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @v_TableRaw
+  IF @v_KeptUndeclared IS NOT NULL
+  BEGIN
+    RAISERROR('Table rebuild refused for %s: the package does not declare its primary key %s, which the deploy keeps, and a rebuild would lose. Declare it, or change this table with Before/After migration scripts.', 16, 1, @v_Qualified, @v_KeptUndeclared)
+    RETURN
+  END
   SELECT @v_KeptUndeclared = STUFF((
     SELECT ', ' + QUOTENAME(si.[name])
       FROM sys.indexes si
@@ -312,6 +320,26 @@ BEGIN
   IF @v_KeptUndeclared IS NOT NULL
   BEGIN
     RAISERROR('Table rebuild refused for %s: the package does not declare %s, which the deploy keeps, and a rebuild would lose. Declare them, turn on DropUnknownIndexes (DropIndexesRemovedFromProduct for one the product no longer declares), or change this table with Before/After migration scripts.', 16, 1, @v_Qualified, @v_KeptUndeclared)
+    RETURN
+  END
+
+  -- A TRIGGER NOTHING IN THIS DEPLOY CREATES AGAIN. The old table takes its triggers with it, and only SchemaQuench knows
+  -- which ones a later script creates (#TriggersCreatedLater). Without that list none is known to come back.
+  IF OBJECT_ID('tempdb..#RebuildTriggersBack') IS NOT NULL DROP TABLE #RebuildTriggersBack
+  CREATE TABLE #RebuildTriggersBack ([Name] NVARCHAR(128) COLLATE DATABASE_DEFAULT)
+  IF OBJECT_ID('tempdb..#TriggersCreatedLater') IS NOT NULL
+    INSERT INTO #RebuildTriggersBack SELECT [Name] FROM #TriggersCreatedLater WITH (NOLOCK) WHERE [Schema] = @v_SchemaRaw
+  DECLARE @v_LostTriggers NVARCHAR(MAX)
+  SELECT @v_LostTriggers = STUFF((
+    SELECT ', ' + QUOTENAME(tr.[name])
+      FROM sys.triggers tr
+     WHERE tr.parent_id = @v_ObjectId AND tr.is_ms_shipped = 0
+       AND NOT EXISTS (SELECT 1 FROM #RebuildTriggersBack b WHERE b.[Name] = tr.[name] COLLATE DATABASE_DEFAULT)
+     ORDER BY tr.[name]
+       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_LostTriggers IS NOT NULL
+  BEGIN
+    RAISERROR('Table rebuild refused for %s: a rebuild would lose trigger %s, because no script of this deploy creates it again afterwards. Put its script in the Triggers folder of the template that declares the table, or of one later in TemplateOrder, or set RebuildPolicy to NEVER on this table.', 16, 1, @v_Qualified, @v_LostTriggers)
     RETURN
   END
 

@@ -71,6 +71,11 @@ BEGIN
     -- wide table; raise the session limit so long clause lists aren't silently truncated.
     SET SESSION group_concat_max_len = 1000000;
 
+    -- The triggers a later script of this deploy creates, filled by the caller. Left empty by any other, so none is known to
+    -- come back after a rebuild.
+    CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_TriggersCreatedLater (RowId INT AUTO_INCREMENT PRIMARY KEY, Name VARCHAR(256) NOT NULL)
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
     -- The tables the product's other templates declare in this database (#753), filled by the caller for each template.
     -- Left empty by any other caller, so it changes nothing for them.
     CREATE TEMPORARY TABLE IF NOT EXISTS _SchemaSmith_TablesDeclaredElsewhere (RowId INT AUTO_INCREMENT PRIMARY KEY, TableName VARCHAR(256) NOT NULL)
@@ -1625,6 +1630,20 @@ BEGIN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for `', @v_rebuild_table, '`: the package does not declare its primary key, which the deploy keeps, and a rebuild would lose. Declare it, or change this table with Before/After migration scripts.'));
             SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': its undeclared primary key would be lost. See the deploy log.'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
+        -- A trigger nothing in this deploy creates again: the old table takes it with it.
+        SET @v_kept_undeclared := NULL;
+        SELECT GROUP_CONCAT(tg.TRIGGER_NAME ORDER BY tg.TRIGGER_NAME SEPARATOR ', ') INTO @v_kept_undeclared
+          FROM information_schema.triggers tg
+         WHERE tg.EVENT_OBJECT_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(tg.EVENT_OBJECT_SCHEMA) = v_DbKey
+           AND SchemaSmith_IdentifierKey(tg.EVENT_OBJECT_TABLE) = SchemaSmith_IdentifierKey(@v_rebuild_table)
+           AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TriggersCreatedLater b WHERE SchemaSmith_NameKeyCI(b.Name) = SchemaSmith_NameKeyCI(tg.TRIGGER_NAME));
+        IF @v_kept_undeclared IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for `', @v_rebuild_table, '`: a rebuild would lose trigger ', @v_kept_undeclared,
+                    ', because no script of this deploy creates it again afterwards. Put its script in the Triggers folder of the template that declares the table, or of one later in TemplateOrder, or set RebuildPolicy to NEVER on this table.'));
+            SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': trigger ', @v_kept_undeclared, ' would be lost. See the deploy log.'), 128);
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
         -- A check or foreign key the package does not declare and its drop setting keeps, for the same reason. MariaDB

@@ -157,7 +157,12 @@ public sealed class ModuleScriptIdentity
     // A header comment showing how to schedule a procedure with CREATE EVENT was taken for the script's module, so the
     // script never stamped and ran on every deploy. One pass, so a quote inside a comment and a comment marker inside a
     // string are both left as text; the MySQL family also has # comments and backslash escapes inside strings.
-    private static string BlankLiteralsAndComments(string sql, bool mySqlFamily)
+    private static string BlankLiteralsAndComments(string sql, bool mySqlFamily) => Blank(sql, mySqlFamily, literals: true);
+
+    /// <summary>The batch with its comments blanked and its string literals left in.</summary>
+    public static string WithoutComments(string batch, Platform platform) => Blank(batch ?? "", platform.GetBasePlatform() == Platform.MySQL, literals: false);
+
+    private static string Blank(string sql, bool mySqlFamily, bool literals)
     {
         var chars = sql.ToCharArray();
         var i = 0;
@@ -166,8 +171,10 @@ public sealed class ModuleScriptIdentity
             var ch = chars[i];
             var next = i + 1 < chars.Length ? chars[i + 1] : '\0';
             int end;
+            var literal = false;
             if (ch == '\'' || (ch == 'N' && next == '\'' && !mySqlFamily))
             {
+                literal = true;
                 end = ch == 'N' ? i + 2 : i + 1;
                 while (end < chars.Length)
                 {
@@ -197,7 +204,7 @@ public sealed class ModuleScriptIdentity
                 continue;
             }
             end = Math.Min(end, chars.Length);
-            for (var k = i; k < end; k++)
+            for (var k = literal && !literals ? end : i; k < end; k++)
                 if (chars[k] != '\n' && chars[k] != '\r') chars[k] = ' ';
             i = end;
         }

@@ -1415,7 +1415,7 @@ public partial class DatabaseQuench
         var pairs = DuplicateDeclarations.TriggersOneWillLose(command, _product.Platform, DetectedServerVersion, _iteration.AllScripts, s => GetPackageScriptPath(s.LogPath));
         if (pairs.Count == 0) return;
         throw new RunFailedException($"Template '{_template.Name}': {string.Join("; ", pairs)}. This {(_product.Platform == Platform.MySQL ? "MySQL server" : "MariaDB server (lower_case_table_names 1 or 2)")} "
-                                     + "drops one of the two for the other's script. Rename one. Nothing in this database was changed.");
+                                     + "cannot hold both. Rename one. Nothing in this database was changed.");
     }
 
     private List<List<DeclaredObject>> _duplicateCandidates;
@@ -3084,6 +3084,7 @@ SET NOCOUNT ON
     {
         var attempt = 0;
         var skippedTableWaits = 0;
+        var opened = connection is { State: ConnectionState.Open } ? connection : null;
         var waited = Stopwatch.StartNew();
         while (true)
         {
@@ -3098,6 +3099,8 @@ SET NOCOUNT ON
             // Contention arrives as the provider's error, or on SQL Server as an error message on the connection.
             catch (DbException ex) when (DeadlockClassifier.IsRetryableContention(ex))
             {
+                // Npgsql closes the connection on some errors; a second attempt would hide the error behind "Connection is not open".
+                if (opened is { State: not ConnectionState.Open }) throw;
                 if (WaitOutSkippedTable(ex, connection, ref skippedTableWaits, attempt, waited))
                 {
                     attempt--;
@@ -3867,6 +3870,7 @@ ORDER BY po.ObjectName"
 
     private void StageDeclaredModules(IDbCommand tableCommand)
     {
+        StageTriggersCreatedAfterARebuild(tableCommand);
         var basePlatform = _product.Platform.GetBasePlatform();
         if (basePlatform is not (Platform.SqlServer or Platform.PostgreSQL)) return;
         static string Literal(string s) => "'" + (s ?? "").Replace("'", "''") + "'";
@@ -4009,10 +4013,85 @@ ORDER BY po.ObjectName"
             }
         }
         RequeueScriptsOfDroppedAttachments(rows);
+        RequeueScriptsOfTriggersARebuildDropped(rows);
         _columnsStillToReplace = ReadColumnsStillToReplace(tableCommand);
         HoldModulesOverColumnsStillToReplace(tableCommand);
         RequeueViewsOverChangedTables(tableCommand, rows);
     }
+
+    // The triggers, and on PostgreSQL the rules, that a script of this run creates after the table step. A rebuild takes the
+    // table's triggers with the old table, so it is refused for any other. In a later template of the same database only the
+    // object scripts count: which of its run-once scripts are still to run is not known here.
+    private void StageTriggersCreatedAfterARebuild(IDbCommand tableCommand)
+    {
+        var platform = _product.Platform;
+        bool CreatesTriggers(SqlScript script) => TableTrigger.CreatedBy(script, platform).Count > 0;
+        var early = _iteration.ObjectScripts.ToHashSet();
+        var scripts = _iteration.ObjectScripts.Concat(_iteration.AfterTablesObjectScripts).Distinct()
+            .Where(s => !early.Contains(s) || (!_whatIfOnly && !s.HasBeenQuenched) || TableTrigger.CanRunAgain(s, platform)).ToList();
+        foreach (var (slot, later) in new[] { ("Between Table And Keys", _iteration.BetweenTablesAndKeysScripts), ("After Table", _iteration.AfterTableScripts), ("After", _iteration.AfterScripts) })
+        {
+            var creating = later.Where(CreatesTriggers).ToList();
+            if (creating.Count > 0) scripts.AddRange(StillToRun(tableCommand, slot, creating));
+        }
+        var triggers = scripts.SelectMany(s => TableTrigger.CreatedBy(s, platform)).ToHashSet();
+        var order = _product.TemplateOrder;
+        foreach (var (template, schema) in TemplatesSharingTheDatabase.Where(t => order.IndexOf(t.Template.Name) > order.IndexOf(_template.Name)))
+            triggers.UnionWith(template.AfterTablesObjectScripts.SelectMany(s => TableTrigger.CreatedBy(s, platform))
+                .Select(t => t with { Schema = t.Schema?.Replace("{{SchemaName}}", schema ?? "", StringComparison.OrdinalIgnoreCase) }));
+
+        ClearParameters(tableCommand);
+        tableCommand.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "IF OBJECT_ID('tempdb..#TriggersCreatedLater') IS NOT NULL DROP TABLE #TriggersCreatedLater; "
+                                  + "CREATE TABLE #TriggersCreatedLater ([Schema] NVARCHAR(128) COLLATE DATABASE_DEFAULT, [Name] NVARCHAR(128) COLLATE DATABASE_DEFAULT);"
+                                  + string.Concat(triggers.Chunk(900).Select(c => " INSERT INTO #TriggersCreatedLater VALUES " + string.Join(", ", c.Select(t => $"(N'{EscapeSqlLiteral(t.Schema)}', N'{EscapeSqlLiteral(t.Name)}')")) + ";")),
+            Platform.PostgreSQL => "DROP TABLE IF EXISTS temp_triggers_created_later; CREATE TEMPORARY TABLE temp_triggers_created_later (\"Kind\" TEXT, \"Schema\" TEXT, \"OnTable\" TEXT, \"Name\" TEXT);"
+                                   + (triggers.Count == 0 ? "" : " INSERT INTO temp_triggers_created_later VALUES " + string.Join(", ", triggers.Select(t => $"('{t.Kind}', '{EscapeSqlLiteral(t.Schema)}', '{EscapeSqlLiteral(t.Table)}', '{EscapeSqlLiteral(t.Name)}')")) + ";"),
+            _ => "DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TriggersCreatedLater; "
+                 + "CREATE TEMPORARY TABLE _SchemaSmith_TriggersCreatedLater (RowId INT AUTO_INCREMENT PRIMARY KEY, Name VARCHAR(256) NOT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;"
+                 + (triggers.Count == 0 ? "" : " INSERT INTO _SchemaSmith_TriggersCreatedLater (Name) VALUES " + string.Join(", ", triggers.Select(t => $"('{EscapeMySqlLiteral(t.Name)}')")) + ";")
+        };
+        tableCommand.ExecuteNonQuery();
+    }
+
+    // The scripts of a run-once slot that this run has not run and no record keeps from running.
+    private List<SqlScript> StillToRun(IDbCommand command, string slot, List<SqlScript> scripts)
+    {
+        var history = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(command, slot) : RunOnceHistory.Empty;
+        var heldBy = history.OtherProducts.Concat(history.KeepsTemplatesApart || !_suppressKindling ? [] : history.OtherTemplates).Select(r => r.Path).ToList();
+        return scripts.Where(s => RunOnceRecordOf(s, history.Paths) == null && (ShouldAlwaysRun(s.Name) || RecordOf(s, heldBy) == null)).ToList();
+    }
+
+    // The scripts that ran before the tables and created a trigger that a rebuild then took with the old table.
+    private List<(SqlScript Script, List<TableTrigger> Triggers)> ScriptsOfTriggersARebuildDrops(IReadOnlyList<ChangeAuditRow> rows)
+    {
+        var rebuilt = rows.Where(r => r.ObjectType == "table" && r.Action is "rebuilt" or "wouldRebuild").Select(r => r.ObjectName).ToList();
+        if (rebuilt.Count == 0) return [];
+        return _iteration.ObjectScripts.Where(s => s.HasBeenQuenched)
+            .Select(s => (Script: s, Triggers: TableTrigger.CreatedBy(s, _product.Platform).Where(t => rebuilt.Any(r => t.IsOn(r, _product.Platform))).ToList()))
+            .Where(s => s.Triggers.Count > 0).ToList();
+    }
+
+    private void RequeueScriptsOfTriggersARebuildDropped(IReadOnlyList<ChangeAuditRow> rows)
+    {
+        foreach (var (script, triggers) in ScriptsOfTriggersARebuildDrops(rows))
+        {
+            SafeProgressLog($"    {script.LogPath} runs again: the rebuild dropped {Described(triggers)}");
+            RetractOutcome(script);
+            script.HasBeenQuenched = false;
+            script.Outcome = ScriptOutcome.Applied;
+        }
+    }
+
+    private void PreviewScriptsOfTriggersARebuildDrops(IDbCommand tableCommand)
+    {
+        if (ChangeAuditReader.Peek(_product.Platform, tableCommand, _auditWatermark) is not { } rows) return;
+        foreach (var (script, triggers) in ScriptsOfTriggersARebuildDrops(rows))
+            SafeProgressLog($"    {script.LogPath} would run again: the rebuild drops {Described(triggers)}");
+    }
+
+    private static string Described(IEnumerable<TableTrigger> triggers) => string.Join(", ", triggers.Select(t => $"{t.Kind} {t.Name}"));
 
     // A trigger, rule or publication entry over a column the package removed cannot go back as it was, so the script that
     // creates it runs again.

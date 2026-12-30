@@ -253,7 +253,8 @@ public partial class DatabaseQuench
             // Staged outside the checkpoint: the modules a table change drops are read from it on resume too.
             new("StageDeclaredModules", null, TablesUpdated, () => StageDeclaredModules(tableCmd), StepPreview.SameCall),
             new(CheckpointNames.ModifiedTables, CheckpointNames.ModifiedTables, TablesUpdated, () => QuenchModifiedTables(tableCmd), StepPreview.SameCall),
-            new("RequeueDroppedModules", null, TablesUpdated, () => RequeueModulesTheTableQuenchDropped(tableCmd), StepPreview.Skip),
+            new("RequeueDroppedModules", null, TablesUpdated, () => RequeueModulesTheTableQuenchDropped(tableCmd), StepPreview.Log,
+                () => PreviewScriptsOfTriggersARebuildDrops(tableCmd)),
 
             new("AfterTablesObjectScripts", null, () => true, () =>
             {

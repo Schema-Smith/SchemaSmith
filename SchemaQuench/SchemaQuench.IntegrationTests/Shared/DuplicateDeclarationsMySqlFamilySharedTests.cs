@@ -36,7 +36,7 @@ public abstract class DuplicateDeclarationsMySqlFamilySharedTests : DuplicateDec
         foreach (var whatIf in new[] { true, false })
         {
             var refused = Deploy(expectSuccess: false, whatIf: whatIf);
-            Assert.That(string.Join("\n", refused.Log), Does.Contain($"'{Prefix}_Nme'").And.Contain($"'{Prefix}_nme'").And.Contain("drops one of the two"), $"whatIf {whatIf}");
+            Assert.That(string.Join("\n", refused.Log), Does.Contain($"'{Prefix}_Nme'").And.Contain($"'{Prefix}_nme'").And.Contain("cannot hold both"), $"whatIf {whatIf}");
             Assert.That(Triggers(), Is.EqualTo($"{Prefix}_Nme INSERT"), "the trigger that was there stays");
         }
     }

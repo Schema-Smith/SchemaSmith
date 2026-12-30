@@ -403,7 +403,7 @@ BEGIN
   ----------------------------------------------------------------------------------------------------
   -- 5. SEQUENCES -- capture the POSITION and the NAME before anything is created or copied.
   --
-  -- POSITION. pg_sequences.last_value is the last value the sequence WROTE, which is not the same as the
+  -- POSITION. pg_sequence_last_value is the last value the sequence WROTE, which is not the same as the
   -- largest value the table still holds. With ids 1-3 and id 3 deleted, last_value is 3 while max(id) is 2;
   -- restoring to the copied max makes the next insert re-issue 3, a value already given to a row that
   -- existed, and anything that recorded the old 3 then aliases two different entities. PostgreSQL is
@@ -469,11 +469,11 @@ BEGIN
       CONTINUE;
     END IF;
 
-    SELECT s.relname, sq.last_value
+    -- As pg_sequences reads it, but for this sequence only: the view opens other sequences of the database, so another
+    -- session dropping one stopped the rebuild.
+    SELECT s.relname, CASE WHEN has_sequence_privilege(s.oid, 'SELECT,USAGE') THEN pg_catalog.pg_sequence_last_value(s.oid) END
       INTO v_SeqName, v_SeqPosition
       FROM pg_catalog.pg_class s
-      JOIN pg_catalog.pg_namespace sn ON sn.oid = s.relnamespace
-      LEFT JOIN pg_catalog.pg_sequences sq ON sq.schemaname = sn.nspname AND sq.sequencename = s.relname
       WHERE s.oid = v_SeqText::REGCLASS;
 
     -- OPTIONS the package does not declare stay as they are, as an in-place change leaves them (IdentityOptionChanges).
