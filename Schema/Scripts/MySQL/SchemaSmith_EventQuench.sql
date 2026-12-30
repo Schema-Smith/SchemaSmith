@@ -112,15 +112,28 @@ BEGIN
 
     -- A Status left out keeps the one the event has, so an event switched off on the server stays off. The server itself
     -- switches off a one-time event that has run: that is not a choice to keep, and a new time makes it run again.
+    -- Read into a table first: MySQL 8.0 before 8.0.22 refuses an UPDATE that joins the catalog.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LiveEvents;
+    CREATE TEMPORARY TABLE _SchemaSmith_LiveEvents (
+        RowId INT AUTO_INCREMENT PRIMARY KEY,
+        EVENT_NAME VARCHAR(64) NOT NULL,
+        STATUS VARCHAR(20) NOT NULL,
+        EXECUTE_AT DATETIME NULL,
+        LAST_EXECUTED DATETIME NULL
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
+    INSERT INTO _SchemaSmith_LiveEvents (EVENT_NAME, STATUS, EXECUTE_AT, LAST_EXECUTED)
+        SELECT CONVERT(ie.EVENT_NAME USING utf8mb4), CONVERT(ie.STATUS USING utf8mb4), ie.EXECUTE_AT, ie.LAST_EXECUTED
+          FROM INFORMATION_SCHEMA.EVENTS ie
+         WHERE ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName);
     UPDATE _SchemaSmith_Events e
-      JOIN INFORMATION_SCHEMA.EVENTS ie
-        ON ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
-       AND CONVERT(ie.EVENT_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
+      JOIN _SchemaSmith_LiveEvents ie
+        ON ie.EVENT_NAME = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
        SET e.Status = CASE WHEN ie.STATUS = 'ENABLED' THEN 'ENABLE' WHEN ie.STATUS = 'DISABLED' THEN 'DISABLE' ELSE 'DISABLE ON SLAVE' END,
            e.StatusKept = CASE WHEN ie.STATUS = 'ENABLED' OR (ie.EXECUTE_AT IS NOT NULL AND ie.LAST_EXECUTED IS NOT NULL) THEN 0 ELSE 1 END
      WHERE e.Status IS NULL
        AND NOT (ie.STATUS = 'DISABLED' AND ie.EXECUTE_AT IS NOT NULL AND ie.LAST_EXECUTED IS NOT NULL
                 AND (e.ScheduleType <> 'AT' OR CAST(ie.EXECUTE_AT AS CHAR) <> CONVERT(COALESCE(e.ExecuteAt, '') USING utf8mb4) COLLATE utf8mb4_general_ci));
+    DROP TEMPORARY TABLE _SchemaSmith_LiveEvents;
     UPDATE _SchemaSmith_Events SET Status = 'ENABLE' WHERE Status IS NULL;
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  WARNING: Kept event ', p_DatabaseName, '.', Name, ' switched off (', Status,

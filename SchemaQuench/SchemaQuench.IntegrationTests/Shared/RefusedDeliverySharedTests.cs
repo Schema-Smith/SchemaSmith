@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Linq;
 using System.Text.RegularExpressions;
@@ -222,7 +223,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
 
     // The merge script DataTongs writes for the table, deployed with its data changed by hand after it was written.
     private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit,
-        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null)
+        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null, string existingRows = null)
     {
         const string token = Prefix + "row.tabledata";
         var basePlatform = Platform.GetBasePlatform();
@@ -232,7 +233,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         var data = isXml ? rows.Xml : rows.Json;
         WriteFile("", token, tokenized ? edit(data) : data);
         Deploy();
-        Exec(OneRow);
+        Exec(existingRows ?? OneRow);
 
         using var cmd = Connection.CreateCommand();
         var script = MergeScriptHelper.BuildMergeScript(Platform, cmd,
@@ -274,6 +275,35 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             expectSuccess: true, text => text);
 
         Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u= n=9"));
+    }
+
+    // A server bug of MySQL 8.0.11 and 8.0.12 (not of 8.0.13, 8.0.16, 8.0.17 or 8.0.22): COUNT(*) OVER (PARTITION BY ...) over
+    // rows that hold long text repeats some of them and loses as many at the end. 1,500 rows were updated as 1,494, at exit 0.
+    [Test]
+    public void DataOverManyRowsTheTableHolds_ChangesEveryOne([Values] bool generatedScript)
+    {
+        var ids = Enumerable.Range(1, 1500).ToList();
+        var rows = "[" + string.Join(",", ids.Select(i => $"{{\"id\":{i},\"u\":{i},\"n\":{i + 1},\"s\":\"{i:x3}\"}}")) + "]";
+        var held = string.Join(";\n", ids.Chunk(1000).Select(c => $"INSERT INTO {Table("row")} (id, u, n, s) VALUES " + string.Join(", ", c.Select(i => $"({i}, {i}, 0, 'old')"))));
+
+        if (generatedScript)
+            DeployGeneratedScript(tokenized: true, isXml: false, (rows, null), expectSuccess: true, text => text, existingRows: held);
+        else
+        {
+            WritePackage("");
+            WriteTables(null, null);
+            Deploy();
+            Exec(held);
+            WriteTables("Insert/Update", rows);
+            Deploy(deliverData: true);
+        }
+
+        using var cmd = Connection.CreateCommand();
+        cmd.CommandText = $"SELECT id, CONCAT(u, ' ', n, ' ', s) FROM {Table("row")}";
+        var stored = new Dictionary<int, string>();
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) stored[reader.GetInt32(0)] = reader.GetString(1);
+        Assert.That(ids.Where(i => stored.GetValueOrDefault(i) != $"{i} {i + 1} {i:x3}"), Is.Empty, "the rows whose values are not the file's");
     }
 
     // MariaDB 10.6 on ends a recursive query after 1,000 steps without an error, and MySQL 8.0 with one. A deleting script that
