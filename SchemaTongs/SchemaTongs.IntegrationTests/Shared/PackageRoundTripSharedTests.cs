@@ -440,6 +440,57 @@ public abstract class PackageRoundTripSharedTests
         Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the columns are the ones the package was written from");
     }
 
+    // The rows show what each check refuses: with a literal read in the wrong character set the first one of each pair went in.
+    [Test]
+    public void ACheckHoldingTextOfOtherCharacterSets_RefusesTheSameRowsAfterADeploy()
+    {
+        if (Platform == Platform.MariaDb) Assert.Ignore("MariaDB does not keep a literal's character set in a check.");
+        string Refused(string db)
+        {
+            using var conn = Open(db);
+            using var cmd = conn.CreateCommand();
+            var refused = new List<string>();
+            foreach (var (column, value) in new[]
+                     {
+                         ("latin", "0xC383C2A9"), ("latin", "0xC3A9"), ("gbk", "0xE8BF99"), ("gbk", "0xC395C3A2"), ("wide", "0xE4B8AD"), ("wide", "0x4E2D"),
+                         ("raw", "0xFF01"), ("raw", "0x41"), ("mixed", "0xC3A9"), ("mixed", "0x69742773"), ("mixed", "0x78")
+                     })
+            {
+                try
+                {
+                    Run(cmd, $"INSERT INTO t ({column}) VALUES ({value})");
+                }
+                catch (System.Data.Common.DbException e) when (e.Message.Contains("Check constraint"))
+                {
+                    refused.Add($"{column} {value}");
+                }
+            }
+            return string.Join(", ", refused);
+        }
+
+        using (var conn = Open(_sourceDb))
+        using (var cmd = conn.CreateCommand())
+        {
+            if (Version.Parse(VersionOf(cmd).Split('-')[0]) < new Version(8, 0, 16)) Assert.Ignore("MySQL keeps a check from 8.0.16.");
+            Run(cmd, """
+                CREATE TABLE t (id INT NOT NULL AUTO_INCREMENT PRIMARY KEY, latin VARCHAR(20), gbk VARCHAR(20), wide VARCHAR(20), raw VARBINARY(20), mixed VARCHAR(20),
+                  CONSTRAINT ck_latin CHECK (latin <> _latin1 0xC3A9), CONSTRAINT ck_gbk CHECK (gbk <> _gbk 0xD5E2),
+                  CONSTRAINT ck_wide CHECK (wide <> _utf16 0x4E2D), CONSTRAINT ck_raw CHECK (raw <> _binary 0xFF01),
+                  CONSTRAINT ck_mixed CHECK (mixed <> 'é' AND mixed <> _latin1 0xE978 AND mixed <> 'it''s')) CHARACTER SET utf8mb4
+                """);
+        }
+        Extract("Tables");
+        var source = Refused(_sourceDb);
+        Assert.That(source, Is.EqualTo("latin 0xC383C2A9, gbk 0xE8BF99, wide 0xE4B8AD, raw 0xFF01, mixed 0xC3A9, mixed 0x69742773"), "the source holds what the test is about");
+
+        Quench();
+        Assert.That(Refused(_targetDb), Is.EqualTo(source), "deployed to an empty database");
+        Quench();
+        Assert.That(ChangesApplied(_targetDb), Is.Zero, "a redeploy finds nothing to change");
+        Quench(_sourceDb);
+        Assert.That(ChangesApplied(_sourceDb), Is.Zero, "the checks are the ones the package was written from");
+    }
+
     // A preview checks no expression on a copy, so it listed every such column of a database SchemaSmith had not deployed to.
     [TestCase("utf8mb4")]
     [TestCase("latin1")]

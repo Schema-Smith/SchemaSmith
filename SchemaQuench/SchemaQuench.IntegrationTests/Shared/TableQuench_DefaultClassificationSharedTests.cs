@@ -131,4 +131,28 @@ public abstract class TableQuench_DefaultClassificationSharedTests : BaseTableQu
             Assert.That(ColumnDdlFor(cmd, table), Is.Zero, "and the deploy after the correction is a no-op again");
         });
     }
+
+    // The catalog shows both under the same text, so only its own word for which is which tells them apart.
+    [TestCase("(uuid())", "'uuid()'")]
+    [TestCase("'uuid()'", "(uuid())")]
+    public void ADefaultThatChangesBetweenAnExpressionAndTheStringOfItsText_IsApplied(string before, string after)
+    {
+        const string table = "DefaultKindsSwap";
+        static string Package(string value) => $$"""
+            [{ "Name": "{{table}}",
+               "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false }, { "Name": "Code", "DataType": "VARCHAR(40)", "Nullable": true, "Default": "{{value}}" } ],
+               "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "Id" } ] }]
+            """;
+        WithTable(table, cmd =>
+        {
+            RetryingTransientConcurrency(() => RunTableQuenchProc(cmd, Package(before)));
+            RetryingTransientConcurrency(() => RunTableQuenchProc(cmd, Package(after)));
+            cmd.CommandText = $"INSERT INTO `{table}` (Id) VALUES (1); SELECT Code FROM `{table}` WHERE Id = 1";
+            Assert.That(cmd.ExecuteScalar()?.ToString(), after.StartsWith('(') ? Has.Length.EqualTo(36) : Is.EqualTo("uuid()"));
+
+            ClearMessages(cmd);
+            RetryingTransientConcurrency(() => RunTableQuenchProc(cmd, Package(after)));
+            Assert.That(ColumnDdlFor(cmd, table), Is.Zero, "a redeploy finds nothing to change");
+        });
+    }
 }

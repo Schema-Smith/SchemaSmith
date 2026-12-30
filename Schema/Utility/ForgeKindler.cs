@@ -1282,6 +1282,7 @@ public static class ForgeKindler
                 new("SchemaSmith_DecodeStringLiteral.sql"),
                 new("SchemaSmith_CheckClauseText.sql"),
                 new("SchemaSmith_ExpressionDefaultsEqual.sql"),
+                new("SchemaSmith_DefaultKindsDiffer.sql"),
                 new("SchemaSmith_ColumnOnUpdateClause.sql"),
                 new("SchemaSmith_IndexIsVisible.sql"),
                 new("SchemaSmith_ColumnSrid.sql"),
