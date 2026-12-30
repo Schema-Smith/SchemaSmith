@@ -188,6 +188,22 @@ public class MariaDbServerSettingsTests : ServerSettingsSharedTests
     protected override string ReadValue(string name) => Scalar($"SELECT @@GLOBAL.{name}")?.ToString();
     protected override void ResetSetting(string name) => Exec("SET GLOBAL max_connections = 151");
 
+    // The preview said the value would change, and the deploy then said it could not.
+    [Test]
+    public void AReadOnlyVariable_ReadsTheSameInAPreviewAsInADeploy([Values] bool whatIf)
+    {
+        var before = ReadValue("back_log");
+
+        var rows = Run(Declare("back_log", "123", fix: true, "Warn"), whatIf: whatIf);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows, Is.EqualTo(new[] { "Variable back_log unfixable" }), Lines);
+            Assert.That(Lines, Does.Contain("cannot be fixed on this server: read-only variable; set it in the server's option file"));
+            Assert.That(ReadValue("back_log"), Is.EqualTo(before));
+        });
+    }
+
     // SET GLOBAL is all MariaDB has: the change is in effect now and lost at the next restart, which the run says.
     protected override bool FixPersists => false;
 }

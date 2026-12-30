@@ -322,7 +322,7 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
         var row = SettingSql.FirstRow(cmd, "SHOW GLOBAL VARIABLES WHERE Variable_name = @name", ("@name", name));
         if (row == null) return SettingReading.Missing($"'{name}' is not a variable on this server");
         var running = row[1];
-        if (!CanPersist) return new SettingReading(true, running, running, null, null);
+        if (!CanPersist) return new SettingReading(true, running, running, null, null) { FixRefusal = IsKnownReadOnly(cmd, name) ? ReadOnlyVariable : null };
 
         // A PERSIST_ONLY value differing from the running one is waiting for a restart.
         string persisted = null, source = null;
@@ -387,10 +387,16 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
         }
         catch (DbException e) when (IsReadOnly(e))
         {
-            if (!CanPersist) throw new SettingUnfixableException("read-only variable; set it in the server's option file");
+            if (!CanPersist) throw new SettingUnfixableException(ReadOnlyVariable);
             SettingSql.Execute(cmd, $"SET PERSIST_ONLY {name} = {literal}");
         }
     }
+
+    private const string ReadOnlyVariable = "read-only variable; set it in the server's option file";
+
+    // MySQL 5.7 has no catalog that says so: there only the attempt tells.
+    private bool IsKnownReadOnly(IDbCommand cmd, string name) =>
+        platform == Platform.MariaDb && SettingSql.FirstRow(cmd, "SELECT READ_ONLY FROM information_schema.SYSTEM_VARIABLES WHERE VARIABLE_NAME = @name", ("@name", name))?[0] == "YES";
 
     private static bool IsReadOnly(DbException e) => e.Message.Contains("read only variable", StringComparison.OrdinalIgnoreCase);
 

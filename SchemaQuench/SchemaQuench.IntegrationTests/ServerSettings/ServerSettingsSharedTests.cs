@@ -110,7 +110,7 @@ public abstract class ServerSettingsSharedTests
         cmd.ExecuteNonQuery();
     }
 
-    private string Declare(string name, string value, bool fix, string onDrift) => $$"""
+    protected string Declare(string name, string value, bool fix, string onDrift) => $$"""
         { "Settings": [ { "Kind": "{{Kind}}", "Name": "{{name}}", "Value": "{{value}}", "Fix": {{(fix ? "true" : "false")}}, "OnDrift": "{{onDrift}}" } ] }
         """;
 
@@ -118,7 +118,7 @@ public abstract class ServerSettingsSharedTests
 
     // Runs the product's server settings step against the throwaway server and returns its ServerSetting audit rows. With
     // wholeProduct, it runs the whole deploy instead, with one product Before script, and a stopped deploy logs "STOPPED".
-    private string[] Run(string settingsJson, bool whatIf = false, bool wholeProduct = false)
+    protected string[] Run(string settingsJson, bool whatIf = false, bool wholeProduct = false)
     {
         var folders = wholeProduct ? """, "ScriptFolders": [ { "FolderPath": "Before", "QuenchSlot": "Before" } ]""" : "";
         File.WriteAllText(Path.Join(_packageDir, "Product.json"), $$"""{ "Name": "ServerSettingsProduct", "Platform": "{{Platform}}", "TemplateOrder": []{{folders}} }""");

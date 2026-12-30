@@ -237,6 +237,25 @@ public class ServerDescriptorTests
         Assert.That(sql, Is.Empty);
     }
 
+    // MySQL 8 persists a read-only variable for the next start, so nothing keeps it from being fixed there.
+    [TestCase(Platform.MariaDb, 11, "YES", true)]
+    [TestCase(Platform.MariaDb, 11, "NO", false)]
+    [TestCase(Platform.MySQL, 8, "YES", false)]
+    public void AReadOnlyVariable_SaysWhyItCannotBeFixed_BeforeAnythingIsSent(Platform platform, int major, string readOnly, bool refused)
+    {
+        var (cmd, sql, _) = Recorder();
+        cmd.ExecuteReader().Returns(_ => Reader(cmd.CommandText.Contains("SYSTEM_VARIABLES") ? [[readOnly]] : cmd.CommandText.StartsWith("SHOW") ? [["back_log", "80"]] : []));
+
+        var reading = new MySqlVariableDescriptor(platform, major).Read(cmd, "back_log", null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(reading.FixRefusal, Is.EqualTo(refused ? "read-only variable; set it in the server's option file" : null));
+            Assert.That((reading.Exists, reading.Configured, reading.UnfixableReason), Is.EqualTo((true, "80", (string)null)));
+            Assert.That(sql, Is.Empty);
+        });
+    }
+
     // The lines are what a PostgreSQL 17 server reported: a value waiting for a restart carries the same error as an invalid
     // one, and only pending_restart tells them apart.
     private const string NotApplied = "setting could not be applied";

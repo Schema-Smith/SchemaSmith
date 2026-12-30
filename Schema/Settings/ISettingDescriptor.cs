@@ -15,6 +15,9 @@ public sealed record SettingReading(bool Exists, string Configured, string Runni
     // that setting at a value of its own. True only for the first.
     public bool StillWaiting { get; init; }
 
+    // Why a fix cannot be made from here, for a setting that can still be compared: one that is only reported stays drift.
+    public string FixRefusal { get; init; }
+
     public static SettingReading Missing(string reason) => new(false, null, null, null, reason);
 }
 

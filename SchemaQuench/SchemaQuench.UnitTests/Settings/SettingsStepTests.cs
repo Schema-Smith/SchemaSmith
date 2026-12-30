@@ -330,6 +330,40 @@ public class SettingsStepTests
         _descriptor.DidNotReceive().Read(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>());
     }
 
+    private void ReadsAVariableNoFixCanChange(string value) =>
+        _descriptor.Read(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>())
+            .Returns(new SettingReading(true, value, value, null, null) { FixRefusal = "read-only variable; set it in the server's option file" });
+
+    // The preview said the value would change, and the deploy then said it could not.
+    [Test]
+    public void AFixTheServerCannotTake_ReadsTheSameInAPreviewAsInADeploy([Values] bool whatIf, [Values(DriftLevel.Warn, DriftLevel.Error)] DriftLevel onDrift)
+    {
+        ReadsAVariableNoFixCanChange("4");
+
+        var result = Run(whatIf, S(true, onDrift));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_log[0], Is.EqualTo((onDrift == DriftLevel.Error ? SettingLevel.Error : SettingLevel.Warning,
+                "Database setting Option 'maxdop' cannot be fixed on this server: read-only variable; set it in the server's option file")));
+            Assert.That(_log.Any(l => l.Item2.StartsWith("[WhatIf] would stop here")), Is.EqualTo(whatIf && onDrift == DriftLevel.Error));
+            Assert.That(result.StopMessage, onDrift == DriftLevel.Error ? Is.Not.Null : Is.Null);
+            _descriptor.DidNotReceive().Apply(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>());
+        });
+    }
+
+    [TestCase(false, "4", "drift")]
+    [TestCase(false, "8", null)]
+    [TestCase(true, "8", null)]
+    public void AVariableNoFixCanChange_IsOrdinaryDriftWhenNoFixIsAsked_AndSilentWhenItMatches(bool fix, string value, string action)
+    {
+        ReadsAVariableNoFixCanChange(value);
+
+        Run(false, S(fix, DriftLevel.Warn));
+
+        Assert.That(AuditActions(), Is.EqualTo(action == null ? System.Array.Empty<string>() : new[] { $"DatabaseSetting Option maxdop {action}" }));
+    }
+
     [Test]
     public void AChangeTheServerCannotTakeFromHere_IsUnfixable()
     {

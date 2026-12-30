@@ -38,7 +38,8 @@ public static class SettingsPolicy
     public static bool StopsBeforeChanges(SettingEvaluation e) =>
         e.Setting.Fix == false && e.Setting.OnDrift == DriftLevel.Error && e.Outcome is SettingOutcome.Drift or SettingOutcome.Unfixable or SettingOutcome.AwaitingRestart;
 
-    // What a preview can already say will stop the deploy: one of those, or an enforced value an earlier deploy left waiting.
+    // What a preview can already say will stop the deploy: one of those, or an enforced value that cannot be set or that an
+    // earlier deploy left waiting.
     public static bool WouldStopADeploy(SettingEvaluation e) =>
-        StopsBeforeChanges(e) || (e.Setting.OnDrift == DriftLevel.Error && e.Outcome == SettingOutcome.AwaitingRestart);
+        StopsBeforeChanges(e) || (e.Setting.OnDrift == DriftLevel.Error && e.Outcome is SettingOutcome.AwaitingRestart or SettingOutcome.Unfixable);
 }

@@ -57,7 +57,7 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             var descriptor = descriptorFor(setting.Kind);
             var before = SafeRead(descriptor, cmd, setting.Name, database);
             var outcome = Initial(setting, descriptor, before);
-            var detail = before.UnfixableReason;
+            var detail = before.UnfixableReason ?? (outcome == SettingOutcome.Unfixable ? before.FixRefusal : null);
             if (outcome == SettingOutcome.FixedActive && refusal?.Invoke(setting.Kind, setting.Name, setting.Value) is { } refused)
             {
                 outcome = SettingOutcome.Unfixable;
@@ -104,7 +104,7 @@ public sealed class SettingsStep(Func<string, ISettingDescriptor> descriptorFor,
             return reading.StillWaiting && !descriptor.Equivalent(setting.Value, reading with { Configured = reading.Running })
                 ? SettingOutcome.AwaitingRestart
                 : SettingOutcome.Matches;
-        if (reading.UnfixableReason != null) return SettingOutcome.Unfixable;
+        if (reading.UnfixableReason != null || (setting.Fix == true && reading.FixRefusal != null)) return SettingOutcome.Unfixable;
         return setting.Fix == true ? SettingOutcome.FixedActive : SettingOutcome.Drift;
     }
 
