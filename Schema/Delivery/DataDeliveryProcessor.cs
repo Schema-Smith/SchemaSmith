@@ -215,6 +215,11 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file is blank: '{contentPath}'. A table without rows is written as {(IsXml(delivery) ? "<rows></rows>" : "[]")}.");
                         continue;
                     }
+                    if (DeliveredContent.ShapeProblem(content, IsXml(delivery)) is { } problem)
+                    {
+                        contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {problem}");
+                        continue;
+                    }
                     if (isPostgreSql && table.DeliverableColumns.Any(c => PostgreSqlStoredNames.MayBeCut(c.Name)))
                         content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey,
                             table.DeliverableColumns.Where(c => PostGisType.IsMatch(c.DataType ?? "")).Select(c => Identifier.Unwrap(c.Name, Platform.PostgreSQL)));

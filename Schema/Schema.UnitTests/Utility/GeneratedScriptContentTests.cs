@@ -31,7 +31,6 @@ public class GeneratedScriptContentTests
 
     [TestCase("[{\"Id\":1,\"shape.STSrid\":4326}]", "'shape.STSrid'")]
     [TestCase("[{\"Id\":1,\"Name\":\"a\",\"name\":\"b\"}]", "'name'")]
-    [TestCase("{\"id\":1}", "'id'")]
     [TestCase("[{\"\\u0069d\":1}]", "'id'")]
     [TestCase("  <rows><row><c n=\"id\">1</c></row></rows>", "'id'")]
     public void EveryKeyTheScriptReads_IsCompared(string data, string key)
@@ -52,11 +51,21 @@ public class GeneratedScriptContentTests
     [TestCase("[{\"Id\":1,\"note\":\"x\"}]", TestName = "AKeyThatResemblesNoColumn")]
     [TestCase("[{\"Id\":1,\"Name\":{\"id\":1}}]", TestName = "AKeyInsideAValue")]
     [TestCase("[{\"Id\":1,\"NAME\":2}]", TestName = "AKeyDataTongsWroteForAnotherColumn")]
-    [TestCase("[{\"Id\":1", TestName = "TextThatIsNotJson")]
-    [TestCase("<rows><row>", TestName = "TextThatIsNotXml")]
-    [TestCase("", TestName = "NoData")]
+    [TestCase("[]", TestName = "NoRows")]
+    [TestCase("<rows></rows>", TestName = "NoXmlRows")]
     public void NothingElseIsRefused(string data) =>
         Assert.DoesNotThrow(() => Check(Platform.SqlServer, $"= {Mark(true, "Id", "NAME")}N'{data}'"));
+
+    // A script reads its file through a token, so the file can be replaced by anything after the script was written.
+    [TestCase("{\"Id\":1}", "holds one Json object")]
+    [TestCase("null", "holds null")]
+    [TestCase("[{\"Id\":1", "not valid Json")]
+    [TestCase("<rows><row>", "not valid Xml")]
+    [TestCase("<table/>", "root element <table>")]
+    [TestCase("", "is empty")]
+    public void DataThatIsNotAListOfRows_IsRefused_NamingTheFile(string data, string says) =>
+        Assert.That(() => Check(Platform.SqlServer, $"= {Mark()}N'{data}'"),
+            Throws.TypeOf<DataException>().With.Message.StartsWith("T1.tabledata ").And.Message.Contains(says).And.Message.EndsWith("No row was changed."));
 
     [Test]
     public void AScriptWithoutTheComment_IsNotRead() =>

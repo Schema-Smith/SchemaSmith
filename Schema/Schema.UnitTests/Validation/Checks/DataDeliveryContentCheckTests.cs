@@ -67,7 +67,6 @@ public class DataDeliveryContentCheckTests
     [TestCase("json", "  \r\n[]")]
     [TestCase("Xml", Xml)]
     [TestCase("Xml", "<rows/>")]
-    [TestCase("Json", "")]
     public void ContentInItsDeclaredEncoding_IsClean(string declared, string content)
     {
         Assert.That(Check(declared, content), Is.Empty);
@@ -87,6 +86,18 @@ public class DataDeliveryContentCheckTests
             Assert.That(findings[0].Location, Does.Contain("Table 'MediaType'"));
             Assert.That(findings[0].Message, Does.Contain($"ContentEncoding is {says}").And.Contain($"holds {holds}"));
         });
+    }
+
+    [TestCase("Json", "", "is empty")]
+    [TestCase(null, "{\"media_type_id\":1}", "holds one Json object")]
+    [TestCase("Json", "[{\"media_type_id\":1},]", "not valid Json")]
+    [TestCase("Xml", "<table><row/></table>", "root element <table>")]
+    public void ContentThatIsNotAListOfRows_IsAnError(string declared, string content, string says)
+    {
+        var findings = Check(declared, content);
+
+        Assert.That(findings.Select(f => (f.Code, f.Severity)), Is.EqualTo(new[] { ("SS-DATA-004", Severity.Error) }));
+        Assert.That(findings[0].Message, Does.Contain("'TableContents/dbo.MediaType.tabledata'").And.Contain(says));
     }
 
     // The deploy reads every content file before it delivers a row, and stops the delivery at a file it cannot find or

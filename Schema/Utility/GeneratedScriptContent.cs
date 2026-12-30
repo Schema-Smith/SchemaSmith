@@ -35,8 +35,8 @@ internal static class GeneratedScriptContent
         return $"/*ss-content-keys:{Convert.ToBase64String(Encoding.UTF8.GetBytes(JsonConvert.SerializeObject(mark, JsonText.Settings())))}*/";
     }
 
-    /// <summary>Refuses a script whose data has a key that differs from a column only in case.</summary>
-    /// <exception cref="DataException">Names the key, the column, the row and the file that holds the data.</exception>
+    /// <summary>Refuses a script whose data is not a list of rows, or has a key that differs from a column only in case.</summary>
+    /// <exception cref="DataException">Names the file that holds the data and what is wrong with it.</exception>
     internal static void RefuseMisspelledKeys(Platform platform, string scriptPath, IEnumerable<string> batches)
     {
         foreach (var batch in batches)
@@ -44,8 +44,10 @@ internal static class GeneratedScriptContent
             {
                 var mark = JsonConvert.DeserializeObject<Mark>(Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value)), JsonText.Settings());
                 var content = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
-                ContentKeys.RefuseMisspelled(content, content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<'), mark.Columns, mark.OtherKeys,
-                    mark.File ?? Path.GetFileName(scriptPath));
+                var file = mark.File ?? Path.GetFileName(scriptPath);
+                var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
+                if (DeliveredContent.ShapeProblem(content, isXml) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
+                ContentKeys.RefuseMisspelled(content, isXml, mark.Columns, mark.OtherKeys, file);
             }
     }
 

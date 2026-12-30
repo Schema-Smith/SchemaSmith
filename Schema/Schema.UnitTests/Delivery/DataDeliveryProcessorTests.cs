@@ -313,6 +313,7 @@ public class DataDeliveryProcessorTests
         };
         var context = MakeContext(tables);
         context.SqlServerCompatibilityLevel = 100;
+        context.ReadFileContent = _ => "<rows><row><c n=\"Id\">1</c></row></rows>";
 
         processor.DeliverTables(context);
 
@@ -346,7 +347,7 @@ public class DataDeliveryProcessorTests
         // content encode the resolved content-file path, and echo that content (tableData, arg
         // index 3) through BuildMergeScript's output so the emitted script reveals which
         // delivery actually produced it.
-        context.ReadFileContent = path => $"CONTENT:{path}";
+        context.ReadFileContent = path => $"[{{\"Id\":\"{System.IO.Path.GetFileName(path!.Replace('\\', '/'))}\"}}]";
         _mockHelper.BuildMergeScript(Arg.Any<IDbCommand>(), Arg.Any<string>(), Arg.Any<string>(),
             Arg.Any<string>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>(),
             Arg.Any<bool>(), Arg.Any<bool>(), Arg.Any<string>(), Arg.Any<bool>(), Arg.Any<bool>())
@@ -719,7 +720,10 @@ public class DataDeliveryProcessorTests
             }
         };
 
-        processor.DeliverTables(MakeContext(tables));
+        var context = MakeContext(tables);
+        if (encoding == "XML") context.ReadFileContent = _ => "<rows><row><c n=\"Id\">1</c></row></rows>";
+
+        processor.DeliverTables(context);
 
         Assert.That(_logs, Has.Some.EqualTo("    Delivering dbo.Users"));
     }
@@ -1505,6 +1509,30 @@ public class DataDeliveryProcessorTests
 
         Assert.That(ex!.Message, Does.Contain("Unable to read"));
         Assert.That(_executedScripts, Is.Empty);
+    }
+
+    // The engines read these as no rows or as one row of NULLs, so a deleting delivery emptied the table with exit code 0.
+    [Test]
+    public void AContentFileThatIsNotAListOfRows_StopsTheRun_BeforeAnyTableIsDelivered([Values] bool whatIf,
+        [Values("Insert", "Insert/Update/Delete")] string mergeType,
+        [Values("{\"Id\":1}", "null", "[{\"Id\":1},null]", "[{\"Id\":1}", "<table><row/></table>")] string content)
+    {
+        DataDelivery Delivery(string file) => new() { MergeType = mergeType, MatchColumns = "Id", ContentFile = file, ContentEncoding = content[0] == '<' ? "Xml" : "Json" };
+        var context = MakeContext([
+            new TestTable { Name = "First", Schema = "dbo", DataDeliveries = [Delivery("first.json")] },
+            new TestTable { Name = "Users", Schema = "dbo", DataDeliveries = [Delivery("users.json")] },
+        ]);
+        context.WhatIf = whatIf;
+        context.ReadFileContent = path => path!.EndsWith("users.json") ? content : content[0] == '<' ? "<rows/>" : "[]";
+
+        Assert.Throws<InvalidOperationException>(() => new DataDeliveryProcessor().DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_executedScripts, Is.Empty, "the first table's file is right, and it is not delivered either");
+            Assert.That(_logs, Has.Some.Contains("ERROR:").And.Contains("Users").And.Contains("users.json").And.Contains("one for each row")
+                .Or.Contains("Users").And.Contains("users.json").And.Contains("the root <rows>"), string.Join(" | ", _logs));
+        });
     }
 
     [Test]

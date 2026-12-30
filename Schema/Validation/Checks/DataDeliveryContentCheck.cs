@@ -7,6 +7,7 @@ using System.Text.RegularExpressions;
 using Schema.Delivery;
 using Schema.Domain;
 using Schema.Isolators;
+using Schema.Utility;
 
 namespace Schema.Validation.Checks;
 
@@ -20,6 +21,7 @@ namespace Schema.Validation.Checks;
 /// when a <c>ShouldApplyExpression</c> gates the delivery, which reads the file only when the gate is true.</item>
 /// <item><c>SS-DATA-003</c> (Warning): MySQL and MariaDB, a <c>TIME</c> value whose fraction has a sign of its own, as
 /// DataTongs 2.8.0 wrote a negative one.</item>
+/// <item><c>SS-DATA-004</c> (Error): the content is in its declared encoding, and is not a list of rows.</item>
 /// </list>
 /// </summary>
 public sealed class DataDeliveryContentCheck : ISchemaCheck
@@ -27,6 +29,7 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
     public const string Code = "SS-DATA-001";
     public const string MissingFileCode = "SS-DATA-002";
     public const string SignedFractionCode = "SS-DATA-003";
+    public const string ShapeCode = "SS-DATA-004";
     private const string Category = "DataDelivery";
 
     // A whole value, in a JSON string or an XML cell.
@@ -65,11 +68,16 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                     if (!string.IsNullOrWhiteSpace(delivery.ContentEncoding) && !delivery.ContentEncoding.Equals("Json", StringComparison.OrdinalIgnoreCase)
                         && !delivery.ContentEncoding.Equals("Xml", StringComparison.OrdinalIgnoreCase)) continue;
                     var declared = string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase) ? "Xml" : "Json";
-                    if (holds == null || string.Equals(holds, declared, StringComparison.OrdinalIgnoreCase)) continue;
+                    if (holds == null || string.Equals(holds, declared, StringComparison.OrdinalIgnoreCase))
+                    {
+                        if (DeliveredContent.ShapeProblem(content, declared == "Xml") is { } problem)
+                            yield return new Finding(Severity.Error, ShapeCode, Category, location, $"'{delivery.ContentFile}' {problem} The deploy stops before it delivers any table.");
+                        continue;
+                    }
 
                     yield return new Finding(Severity.Error, Code, Category, location,
-                        $"ContentEncoding is {declared} but '{delivery.ContentFile}' holds {holds.ToUpperInvariant()}. The deploy refuses " +
-                        "the content when it reaches this table, after the tables before it have delivered. Set ContentEncoding to " +
+                        $"ContentEncoding is {declared} but '{delivery.ContentFile}' holds {holds.ToUpperInvariant()}. The deploy stops " +
+                        "before it delivers any table. Set ContentEncoding to " +
                         $"{holds}, or extract the data again in {declared}.");
                 }
         }
