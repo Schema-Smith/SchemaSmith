@@ -501,6 +501,16 @@
       "rewrite": "Write the bytes as Base64, in quotes in a Json file."
     },
     {
+      "release": "Unreleased",
+      "entry": "A deleting delivery sees every cascading foreign key on SQL Server",
+      "packageFormat": true,
+      "platforms": [ "SqlServer" ],
+      "where": "table",
+      "properties": [ "MergeType", "DeleteAction" ],
+      "fingerprint": "A DataDelivery with MergeType Insert/Update/Delete on a table that another table references with DeleteAction CASCADE through a unique index that is neither the primary key nor a UNIQUE constraint. Until 2027.1.0 the delete removed the other table's rows; from 2027.1.0 the delivery is refused.",
+      "rewrite": "Set MergeType to Insert/Update, or remove the CASCADE rule from the foreign key."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

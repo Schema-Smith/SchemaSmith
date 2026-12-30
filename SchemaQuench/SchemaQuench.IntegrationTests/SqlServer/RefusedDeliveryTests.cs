@@ -63,6 +63,64 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         AnInsertOnlyChildAndItsParentArrive();
     }
 
+    // INFORMATION_SCHEMA does not show what a key on a unique index references, so the child's rows were deleted with exit code 0.
+    [Test]
+    public void AKeyThatCascadesFromAUniqueIndex_IsRefusedByName_AndTheChildKeepsItsRows()
+    {
+        DeployWithOneRow();
+        Exec($"CREATE UNIQUE INDEX ux_rfd_ref ON {Table("row")} (n)");
+        Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE SCHEMA [rfd_other]'");
+        try
+        {
+            Exec($"CREATE TABLE [{MainDb}].[rfd_other].[kid] (id INT PRIMARY KEY, n INT NOT NULL CONSTRAINT fk_rfd_ux REFERENCES [dbo].[rfd_row] (n) ON DELETE CASCADE)");
+            Exec($"INSERT INTO [{MainDb}].[rfd_other].[kid] VALUES (7, 1)");
+            WriteTables("Insert/Update/Delete", "[ { \"id\": 2, \"u\": 2, \"n\": 2 } ]");
+
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                Assert.That(run.Log, Has.Some.Contains("[fk_rfd_ux] on [rfd_other].[kid] with ON DELETE CASCADE"), $"whatIf {whatIf}: {string.Join("\n", run.Log)}");
+                Assert.That(Count($"SELECT COUNT(*) FROM [{MainDb}].[rfd_other].[kid]"), Is.EqualTo(1), $"whatIf {whatIf}");
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 1"), Is.EqualTo(1), $"whatIf {whatIf}");
+            }
+        }
+        finally
+        {
+            Exec($"IF OBJECT_ID(N'[{MainDb}].[rfd_other].[kid]') IS NOT NULL DROP TABLE [{MainDb}].[rfd_other].[kid]");
+            Exec($"EXEC [{MainDb}].sys.sp_executesql N'DROP SCHEMA [rfd_other]'");
+        }
+    }
+
+    // A table that is not found has no foreign keys, so the delete would go ahead.
+    [Test]
+    public void ACascadeIsFound_WhateverTheTableIsCalled([Values("rfd_\u0416", "rfd_a]b", "rfd_a'b")] string name)
+    {
+        var quoted = $"[dbo].[{name.Replace("]", "]]")}]";
+        Connection.ChangeDatabase(MainDb);
+        try
+        {
+            Exec($"CREATE TABLE {quoted} (id INT PRIMARY KEY)");
+            Exec($"CREATE TABLE [dbo].[rfd_kid] (id INT CONSTRAINT fk_rfd_named REFERENCES {quoted} (id) ON DELETE CASCADE)");
+            using var command = Connection.CreateCommand();
+
+            Assert.That(Schema.Delivery.DataDeliveryProcessor.ValidateDeleteCascade(command, "SqlServer", MainDb, [("dbo", quoted[6..])]), Has.One.Contains("[fk_rfd_named] on [dbo].[rfd_kid]"));
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS [dbo].[rfd_kid]");
+            Exec($"DROP TABLE IF EXISTS {quoted}");
+        }
+    }
+
+    // Below compatibility level 130 every delivery is read as XML, whose decoder returned NULL for what it could not read.
+    [Test]
+    public void ABinaryValueThatIsNotBase64_IsRefusedOnAnOldDatabaseToo([Values("Json", "Xml")] string encoding)
+    {
+        UseTheLegacyEncodingDatabase();
+        ABinaryValueThatIsNotBase64_IsRefused_AndTheBytesStay(encoding);
+    }
+
     [Test]
     public void AVariantValue_IsRefused() => AValueForAColumnADeliveryCannotWrite_IsRefused("SQL_VARIANT", "AS CAST(1 AS SQL_VARIANT)", "5");
 }

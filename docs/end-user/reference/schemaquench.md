@@ -1981,7 +1981,7 @@ Each table that participates in data delivery carries a `DataDelivery` block in 
 
 See [Schema Packages -- DataDelivery](table-json.md#datadelivery) for the full property reference and examples.
 
-**A deleting delivery refuses a cascading foreign key.** When a delivery whose `MergeType` deletes (`Insert/Update/Delete`) targets a table that another table references with `ON DELETE CASCADE`, data delivery for that database stops before any table is merged, because the deletes would cascade into the other table: `Table <table> uses MergeType=Insert/Update/Delete but is referenced by FK <name> on <child> with ON DELETE CASCADE.` Change the `MergeType` to `Insert/Update`, or remove the `CASCADE` rule.
+**A deleting delivery refuses a cascading foreign key.** When a delivery whose `MergeType` deletes (`Insert/Update/Delete`) targets a table that another table references with `ON DELETE CASCADE`, data delivery for that database stops before any table is merged, because the deletes would cascade into the other table: `Table <table> uses MergeType=Insert/Update/Delete but is referenced by FK <name> on <child> with ON DELETE CASCADE.` On SQL Server that includes a foreign key that references a unique index instead of the primary key or a `UNIQUE` constraint. Change the `MergeType` to `Insert/Update`, or remove the `CASCADE` rule.
 
 ### Deleting deliveries need the whole foreign-key picture
 

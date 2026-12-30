@@ -1082,7 +1082,8 @@ public class DataDeliveryProcessorTests
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(true, false);
         mockReader.GetString(0).Returns("FK_Orders_Users");
-        mockReader.GetString(1).Returns("Orders");
+        mockReader.GetString(1).Returns("testdb");
+        mockReader.GetString(2).Returns("Orders");
         _mockCommand.ExecuteReader().Returns(mockReader);
 
         var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "MySQL", "testdb",
@@ -1162,7 +1163,7 @@ public class DataDeliveryProcessorTests
     }
 
     [Test]
-    public void ValidateDeleteCascade_SqlServer_UsesStandardJoinQuery()
+    public void ValidateDeleteCascade_SqlServer_ReadsEveryForeignKeyWhateverItReferences()
     {
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(false);
@@ -1171,9 +1172,10 @@ public class DataDeliveryProcessorTests
         DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "SqlServer", "testdb",
             new List<(string, string)> { ("dbo", "Users") });
 
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
-        Assert.That(_mockCommand.CommandText, Does.Contain("'dbo'"));
-        Assert.That(_mockCommand.CommandText, Does.Contain("'Users'"));
+        // INFORMATION_SCHEMA has no row for a unique index, so a key that references one was not found there.
+        Assert.That(_mockCommand.CommandText, Does.Contain("sys.foreign_keys"));
+        Assert.That(_mockCommand.CommandText, Does.Not.Contain("INFORMATION_SCHEMA"));
+        Assert.That(_mockCommand.CommandText, Does.Contain("OBJECT_ID(N'[dbo].[Users]')"));
         Assert.That(_mockCommand.CommandText, Does.Not.Contain("BINARY"));
         Assert.That(_mockCommand.CommandText, Does.Not.Contain("REFERENCED_TABLE_NAME"));
     }
@@ -1184,7 +1186,8 @@ public class DataDeliveryProcessorTests
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(true, false);
         mockReader.GetString(0).Returns("FK_Orders_Users");
-        mockReader.GetString(1).Returns("Orders");
+        mockReader.GetString(1).Returns("dbo");
+        mockReader.GetString(2).Returns("Orders");
         _mockCommand.ExecuteReader().Returns(mockReader);
 
         var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "SqlServer", "testdb",
@@ -1208,6 +1211,40 @@ public class DataDeliveryProcessorTests
             new List<(string, string)> { ("s'chema", "Users") });
 
         Assert.That(_mockCommand.CommandText, Does.Contain("s''chema"));
+    }
+
+    // A name that is not found has no foreign keys, so the delete would go ahead.
+    [TestCase("SqlServer", "[a]]b]", "N'[dbo].[a]]b]'")]
+    [TestCase("SqlServer", "a]", "N'[dbo].[a]]]'")]
+    [TestCase("SqlServer", "Ж", "N'[dbo].[Ж]'")]
+    [TestCase("PostgreSQL", "\"a\"\"b\"", "'a\"b'")]
+    [TestCase("PostgreSQL", "a]", "'a]'")]
+    public void ValidateDeleteCascade_FindsATableWhateverItsName(string platform, string table, string expected)
+    {
+        var mockReader = Substitute.For<IDataReader>();
+        _mockCommand.ExecuteReader().Returns(mockReader);
+
+        DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, platform, "testdb", new List<(string, string)> { ("dbo", table) });
+
+        Assert.That(_mockCommand.CommandText, Does.Contain(expected));
+    }
+
+    [TestCase("SqlServer", "[dbo].[Users]", "[sales].[Orders]")]
+    [TestCase("PostgreSQL", "\"dbo\".\"Users\"", "\"sales\".\"Orders\"")]
+    [TestCase("MySQL", "`Users`", "`sales`.`Orders`")]
+    public void ValidateDeleteCascade_NamesTheChildWithItsOwnSchema(string platform, string parent, string child)
+    {
+        var mockReader = Substitute.For<IDataReader>();
+        mockReader.Read().Returns(true, false);
+        mockReader.GetString(0).Returns("FK_Orders_Users");
+        mockReader.GetString(1).Returns("sales");
+        mockReader.GetString(2).Returns("Orders");
+        _mockCommand.ExecuteReader().Returns(mockReader);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, platform, "dbo", new List<(string, string)> { ("dbo", "Users") });
+
+        Assert.That(errors, Has.Count.EqualTo(1));
+        Assert.That(errors[0], Does.StartWith($"Table {parent} ").And.Contain($"on {child} with").And.Contain($"cascade to {child}."));
     }
 
     [Test]
@@ -1234,7 +1271,8 @@ public class DataDeliveryProcessorTests
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(true, false);
         mockReader.GetString(0).Returns("FK_Orders_Users");
-        mockReader.GetString(1).Returns("Orders");
+        mockReader.GetString(1).Returns("public");
+        mockReader.GetString(2).Returns("Orders");
         _mockCommand.ExecuteReader().Returns(mockReader);
 
         var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "PostgreSQL", "testdb",
@@ -1347,7 +1385,7 @@ public class DataDeliveryProcessorTests
         processor.DeliverTables(context);
 
         _mockCommand.Received().ExecuteReader();
-        _mockCommand.Received().CommandText = Arg.Is<string>(sql => sql.Contains("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        _mockCommand.Received().CommandText = Arg.Is<string>(sql => sql.Contains("sys.foreign_keys"));
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
     }
 
@@ -1383,7 +1421,8 @@ public class DataDeliveryProcessorTests
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(true, false);
         mockReader.GetString(0).Returns("FK_Orders_Users");
-        mockReader.GetString(1).Returns("Orders");
+        mockReader.GetString(1).Returns("dbo");
+        mockReader.GetString(2).Returns("Orders");
         _mockCommand.ExecuteReader().Returns(mockReader);
 
         var processor = new DataDeliveryProcessor();
@@ -1415,7 +1454,8 @@ public class DataDeliveryProcessorTests
         var mockReader = Substitute.For<IDataReader>();
         mockReader.Read().Returns(true, false);
         mockReader.GetString(0).Returns("FK_Orders_Users");
-        mockReader.GetString(1).Returns("Orders");
+        mockReader.GetString(1).Returns("dbo");
+        mockReader.GetString(2).Returns("Orders");
         _mockCommand.ExecuteReader().Returns(mockReader);
 
         var processor = new DataDeliveryProcessor();

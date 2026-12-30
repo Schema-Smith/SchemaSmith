@@ -740,21 +740,23 @@ public class DataDeliveryProcessor : IDataDelivery
         if (deleteTables == null || deleteTables.Count == 0) return errors;
 
         var isMySql = platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase);
+        var enginePlatform = Enum.Parse<Platform>(platform, ignoreCase: true);
         var dbName = (databaseName ?? string.Empty).Trim().Trim('`');
 
         var innoDbView = isMySql ? ReadableInnoDbForeignKeyView(cmd) : null;
         var ruleRecorded = innoDbView == null || InnoDbForeignKeyRuleIsRecorded(ServerVersion(cmd));
         foreach (var (schema, tableName) in deleteTables)
         {
-            var schemaKey = (schema ?? string.Empty).Trim().Trim('`', '"', '[', ']');
-            var tableKey = (tableName ?? string.Empty).Trim().Trim('`', '"', '[', ']');
+            var (schemaKey, tableKey) = isMySql
+                ? ((schema ?? string.Empty).Trim().Trim('`', '"', '[', ']'), (tableName ?? string.Empty).Trim().Trim('`', '"', '[', ']'))
+                : (Identifier.Unwrap((schema ?? string.Empty).Trim(), enginePlatform), Identifier.Unwrap((tableName ?? string.Empty).Trim(), enginePlatform));
 
             if (innoDbView != null)
             {
                 foreach (var key in InnoDbCascadesInto(cmd, innoDbView, dbName, tableKey, ruleRecorded))
                     errors.Add(key.RuleUnreadable
                         ? FormatUnreadableRuleError(tableKey, key.Name, key.Child)
-                        : FormatCascadeError(platform, schemaKey, tableKey, key.Name, key.Child));
+                        : FormatCascadeError(platform, schemaKey, tableKey, key.Name, null, key.Child));
                 continue;
             }
 
@@ -762,14 +764,15 @@ public class DataDeliveryProcessor : IDataDelivery
                 ? BuildMySqlCascadeQuery(dbName, tableKey)
                 : platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)
                     ? BuildPostgreSqlCascadeQuery(schemaKey, tableKey)
-                    : BuildStandardCascadeQuery(schemaKey, tableKey);
+                    : BuildSqlServerCascadeQuery(schemaKey, tableKey);
 
             using var reader = cmd.ExecuteReader();
             while (reader.Read())
             {
                 var fkName = reader.GetString(0);
-                var childTable = reader.GetString(1);
-                errors.Add(FormatCascadeError(platform, schemaKey, tableKey, fkName, childTable));
+                var childSchema = reader.GetString(1);
+                errors.Add(FormatCascadeError(platform, schemaKey, tableKey, fkName,
+                    isMySql && string.Equals(childSchema, dbName, StringComparison.OrdinalIgnoreCase) ? null : childSchema, reader.GetString(2)));
             }
         }
 
@@ -916,7 +919,7 @@ WHERE {MySqlNameMatch.Folded("CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(childDa
     }
 
     private static string BuildMySqlCascadeQuery(string databaseName, string tableName) => $@"
-SELECT rc.CONSTRAINT_NAME, rc.TABLE_NAME, rc.DELETE_RULE
+SELECT rc.CONSTRAINT_NAME, rc.CONSTRAINT_SCHEMA, rc.TABLE_NAME
 FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
 WHERE {MySqlNameMatch.Folded("rc.UNIQUE_CONSTRAINT_SCHEMA", MySqlNameMatch.Literal(databaseName))}
   AND {MySqlNameMatch.Folded("rc.REFERENCED_TABLE_NAME", MySqlNameMatch.Literal(tableName))}
@@ -925,31 +928,28 @@ WHERE {MySqlNameMatch.Folded("rc.UNIQUE_CONSTRAINT_SCHEMA", MySqlNameMatch.Liter
 
     // pg_constraint, not information_schema: the latter lists a foreign key only to a role with a right on its table.
     private static string BuildPostgreSqlCascadeQuery(string schema, string tableName) => $@"
-SELECT c.conname, ch.relname, 'CASCADE'
+SELECT c.conname, chn.nspname, ch.relname
 FROM pg_catalog.pg_constraint c
 JOIN pg_catalog.pg_class p ON p.oid = c.confrelid
 JOIN pg_catalog.pg_namespace pn ON pn.oid = p.relnamespace
 JOIN pg_catalog.pg_class ch ON ch.oid = c.conrelid
+JOIN pg_catalog.pg_namespace chn ON chn.oid = ch.relnamespace
 WHERE c.contype = 'f' AND c.confdeltype = 'c'
   AND pn.nspname = '{schema.Replace("'", "''")}'
   AND p.relname = '{tableName.Replace("'", "''")}';
 ";
 
-    private static string BuildStandardCascadeQuery(string schema, string tableName) => $@"
-SELECT rc.CONSTRAINT_NAME, tc_c.TABLE_NAME, rc.DELETE_RULE
-FROM INFORMATION_SCHEMA.REFERENTIAL_CONSTRAINTS rc
-INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc_p
-    ON tc_p.CONSTRAINT_NAME = rc.UNIQUE_CONSTRAINT_NAME
-   AND tc_p.CONSTRAINT_SCHEMA = rc.UNIQUE_CONSTRAINT_SCHEMA
-INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc_c
-    ON tc_c.CONSTRAINT_NAME = rc.CONSTRAINT_NAME
-   AND tc_c.CONSTRAINT_SCHEMA = rc.CONSTRAINT_SCHEMA
-WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
-  AND tc_p.TABLE_NAME = '{tableName.Replace("'", "''")}'
-  AND rc.DELETE_RULE = 'CASCADE';
+    // sys.foreign_keys, not INFORMATION_SCHEMA: the latter finds a key through the constraint it references, and a key can
+    // reference a unique index, which is none.
+    private static string BuildSqlServerCascadeQuery(string schema, string tableName) => $@"
+SELECT fk.[name], SCHEMA_NAME(ch.[schema_id]), ch.[name]
+FROM sys.foreign_keys fk
+JOIN sys.objects ch ON ch.[object_id] = fk.parent_object_id
+WHERE fk.referenced_object_id = OBJECT_ID(N'[{schema.Replace("]", "]]").Replace("'", "''")}].[{tableName.Replace("]", "]]").Replace("'", "''")}]')
+  AND fk.delete_referential_action = 1;
 ";
 
-    private static string FormatCascadeError(string platform, string schema, string tableName, string fkName, string childTable)
+    private static string FormatCascadeError(string platform, string schema, string tableName, string fkName, string childSchema, string childTable)
     {
         var isSqlServer = platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase);
         var isPg = platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase);
@@ -957,7 +957,7 @@ WHERE tc_p.TABLE_SCHEMA = '{schema.Replace("'", "''")}'
         string Q(string s) => $"{open}{s}{close}";
 
         var parent = isSqlServer || isPg ? $"{Q(schema)}.{Q(tableName)}" : Q(tableName);
-        var child = isSqlServer || isPg ? $"{Q(schema)}.{Q(childTable)}" : Q(childTable);
+        var child = childSchema == null ? Q(childTable) : $"{Q(childSchema)}.{Q(childTable)}";
 
         return $"Table {parent} uses MergeType=Insert/Update/Delete but is referenced by FK {Q(fkName)} on {child} with ON DELETE CASCADE. " +
                $"Deletes would cascade to {child}. Change MergeType to Insert/Update or remove the CASCADE rule.";
