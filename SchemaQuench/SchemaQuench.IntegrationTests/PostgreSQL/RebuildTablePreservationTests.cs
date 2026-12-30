@@ -21,6 +21,8 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
     private sealed class Run : IDisposable
     {
         public readonly IDbConnection Conn;
+        public readonly string Pid;
+        private readonly string _connectionString, _db;
         public readonly string Schema = $"rbk_{Guid.NewGuid().ToString("N")[..8]}";
         public string Other => Schema + "_x";
 
@@ -29,6 +31,7 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
             Conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(connectionString);
             Conn.Open();
             Conn.ChangeDatabase(db);
+            (_connectionString, _db, Pid) = (connectionString, db, Scalar("SELECT pg_backend_pid()"));
             Exec($@"CREATE SCHEMA ""{Schema}""; CREATE SCHEMA ""{Other}"";");
         }
 
@@ -64,12 +67,32 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
             $"SELECT CASE WHEN con.confrelid = '\"{Schema}\".\"Parent\"'::regclass THEN '1' ELSE '0' END || '|' || CASE WHEN con.convalidated THEN '1' ELSE '0' END " +
             $"FROM pg_constraint con WHERE con.contype = 'f' AND con.conname = '{name}' AND con.connamespace IN (SELECT oid FROM pg_namespace WHERE nspname IN ('{Schema}', '{Other}'))");
 
+        private string CleanUp => $@"DROP SCHEMA IF EXISTS ""{Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{Schema}"" CASCADE;
+                    DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{Schema}', '{Other}');";
+
         public void Dispose()
         {
-            Exec($@"DROP SCHEMA IF EXISTS ""{Other}"" CASCADE; DROP SCHEMA IF EXISTS ""{Schema}"" CASCADE;
-                    DELETE FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" IN ('{Schema}', '{Other}');
-                    {RebuildSetAsideLock.ReleaseSql(Platform.PostgreSQL)}");
-            Conn.Dispose();
+            try
+            {
+                Exec("ROLLBACK"); // a failed test's open transaction would take the clean-up with it
+                Exec(CleanUp + RebuildSetAsideLock.ReleaseSql(Platform.PostgreSQL));
+                Conn.Dispose();
+            }
+            catch (NpgsqlException)
+            {
+                // A failed test can leave this session in the middle of a statement or a failed transaction, holding the
+                // set-aside lock, which every later test in the database would then wait for.
+                using var other = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_connectionString);
+                other.Open();
+                other.ChangeDatabase(_db);
+                using var cmd = other.CreateCommand();
+                cmd.CommandText = $"SELECT pg_terminate_backend({Pid})";
+                cmd.ExecuteNonQuery();
+                Abandon();
+                cmd.CommandText = CleanUp;
+                cmd.ExecuteNonQuery();
+                throw;
+            }
         }
 
         // A session ended under the deploy, as a killed deploy's is: whatever it held goes with it, and the pool forgets it.
@@ -852,10 +875,20 @@ END $t$;");
         SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""ChildTable"" = '{table}'");
 
     // A waiting session checks for a deadlock once, when its deadlock_timeout runs out, and the session whose check finds it
-    // is the one stopped. Each test names its victim: the victim's timer runs out ten seconds into its wait, well after
-    // the other session has closed the cycle, and the other session's not for a minute. Which one is stopped then does not
-    // depend on the server's default or on how busy it is.
+    // is the one stopped. In each test the session to be stopped waits last, once the other is seen waiting for it: the
+    // cycle is there before its check, however slow the server is. The other's check is put off past the end of the test.
     private static void DeadlockTimeout(Run r, string value) => r.Exec($"SET deadlock_timeout = '{value}'");
+
+    private static void WaitUntilBlockedBy(Run holder, Run waiter, System.Threading.Tasks.Task statement)
+    {
+        var waited = System.Diagnostics.Stopwatch.StartNew();
+        while (holder.Scalar($"SELECT {holder.Pid} = ANY(pg_blocking_pids({waiter.Pid}))") != "True")
+        {
+            if (statement.IsCompleted) Assert.Fail("setup: the statement was to wait for the other session, and ended");
+            if (waited.Elapsed > TimeSpan.FromSeconds(60)) Assert.Fail("setup: the statement does not wait for the other session");
+            System.Threading.Thread.Sleep(50);
+        }
+    }
 
     [Test]
     [NonParallelizable]
@@ -869,26 +902,20 @@ END $t$;");
                      ""DeleteAction"", ""UpdateAction"", ""MatchType"", ""IsDeferrable"", ""InitiallyDeferred"", ""WasTrusted"", ""Declared"")
                   VALUES ('{r.Other}', 'Z', 'fk_z', '{r.Schema}', 'Parent', '[""ParentId""]', '[""Id""]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE);");
         using var restorer = new Run(_connectionString, _mainDb);
-        var restorerPid = restorer.Scalar("SELECT pg_backend_pid()");
-        DeadlockTimeout(restorer, "10s"); // the restore is the one stopped
-        DeadlockTimeout(r, "60s");
+        DeadlockTimeout(restorer, "1s"); // the restore is the one stopped
+        DeadlockTimeout(r, "10min");
+        // Held already, as it is once the restore has decided whose the records are, so that the rebuild can wait first.
+        restorer.Exec("SELECT pg_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
         // The rebuilding deploy's table pass has already changed table Z, and holds it.
         r.Exec("BEGIN");
         r.Exec($@"LOCK TABLE ""{r.Other}"".""Z"" IN ACCESS EXCLUSIVE MODE");
-        PostgresException stopped = null;
-        var restore = System.Threading.Tasks.Task.Run(() =>
-        {
-            try { restorer.ForeignKeyPass(OtherProductsTable(restorer), whatIf: false); }
-            catch (PostgresException e) { stopped = e; }
-        });
-        var waited = System.Diagnostics.Stopwatch.StartNew();
-        while (r.Scalar($"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {restorerPid} AND wait_event_type = 'Lock'") == "0" && waited.Elapsed < TimeSpan.FromSeconds(30))
-            System.Threading.Thread.Sleep(50);
-        Assert.That(restore.IsCompleted, Is.False, "setup: the restore waits for table Z");
+        var json = r.Json("VARCHAR(60)");
+        var rebuild = System.Threading.Tasks.Task.Run(() => r.ForeignKeyPassAfterRebuild(json, _productName));
+        WaitUntilBlockedBy(restorer, r, rebuild);
 
-        Assert.DoesNotThrow(() => r.ForeignKeyPassAfterRebuild(r.Json("VARCHAR(60)"), _productName), "the rebuild goes on");
+        var stopped = Assert.Catch<PostgresException>(() => restorer.ForeignKeyPass(OtherProductsTable(restorer), whatIf: false));
+        Assert.DoesNotThrow(() => Assert.That(rebuild.Wait(TimeSpan.FromSeconds(60)), Is.True), "the rebuild goes on");
         r.Exec("COMMIT");
-        Assert.That(restore.Wait(TimeSpan.FromSeconds(60)), Is.True);
 
         Assert.Multiple(() =>
         {
@@ -909,33 +936,24 @@ END $t$;");
         r.Exec($@"CREATE TABLE ""{r.Other}"".""Y"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL CONSTRAINT fk_y REFERENCES ""{r.Schema}"".""Parent"" (""Id""));
                   CREATE TABLE ""{r.Other}"".""Z"" (""Id"" INT NOT NULL, ""ParentId"" INT NULL);");
         var before = Oid(r);
-        var rebuildPid = r.Scalar("SELECT pg_backend_pid()");
         using var restorer = new Run(_connectionString, _mainDb);
-        DeadlockTimeout(r, "10s"); // the rebuild is the one stopped
-        DeadlockTimeout(restorer, "60s");
+        DeadlockTimeout(r, "1s"); // the rebuild is the one stopped
+        DeadlockTimeout(restorer, "10min");
         // The restore holds the lock exclusively; the rebuilding deploy's table pass holds table Z and waits for the lock.
         restorer.Exec("SELECT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
         r.Exec("BEGIN");
         r.Exec($@"LOCK TABLE ""{r.Other}"".""Z"" IN ACCESS EXCLUSIVE MODE");
-        var json = r.Json("VARCHAR(60)").Replace("'", "''");
-        PostgresException stopped = null;
-        var rebuild = System.Threading.Tasks.Task.Run(() =>
+        var restore = System.Threading.Tasks.Task.Run(() =>
         {
-            try { r.Exec($"CALL \"SchemaSmith\".\"TableQuench\"(p_ProductName := '{_productName}', p_TableDefinitions := '{json}')"); }
-            catch (PostgresException e) { stopped = e; }
+            try { restorer.Exec($@"ALTER TABLE ""{r.Other}"".""Z"" ADD CONSTRAINT fk_z FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")"); }
+            // Stopped in the rebuild's place, it lets the lock go as the product does: the test then fails at once.
+            catch (PostgresException) { restorer.Exec("SELECT pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0)"); throw; }
         });
-        using (var watch = new Run(_connectionString, _mainDb))
-        {
-            var waited = System.Diagnostics.Stopwatch.StartNew();
-            while (watch.Scalar($"SELECT COUNT(*) FROM pg_stat_activity WHERE pid = {rebuildPid} AND wait_event_type = 'Lock'") == "0" && waited.Elapsed < TimeSpan.FromSeconds(30))
-                System.Threading.Thread.Sleep(50);
-        }
-        Assert.That(rebuild.IsCompleted, Is.False, "setup: the rebuild waits for the lock");
+        WaitUntilBlockedBy(r, restorer, restore);
 
-        Assert.DoesNotThrow(() => restorer.Exec($@"ALTER TABLE ""{r.Other}"".""Z"" ADD CONSTRAINT fk_z FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"")"),
-            "the restore goes on");
-        Assert.That(rebuild.Wait(TimeSpan.FromSeconds(60)), Is.True);
+        var stopped = Assert.Catch<PostgresException>(() => r.ForeignKeyPassAfterRebuild(r.Json("VARCHAR(60)"), _productName));
         r.Exec("ROLLBACK");
+        Assert.DoesNotThrow(() => Assert.That(restore.Wait(TimeSpan.FromSeconds(60)), Is.True), "the restore goes on");
         restorer.Exec("SELECT pg_advisory_unlock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
 
         Assert.Multiple(() =>

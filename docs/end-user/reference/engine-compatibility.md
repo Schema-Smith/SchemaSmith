@@ -242,6 +242,8 @@ Column, index, CHECK and foreign-key names are case-insensitive on every setting
 
 **One exception, on older MariaDB patches.** From 10.3 until 10.6.26, 10.11.17 and 11.4.11 (and the series between them, which never received the fix), MariaDB cannot change the case of an index's name while a foreign key needs that index: the statement runs and the old spelling stays. On those versions SchemaSmith leaves such an index under its existing spelling and warns, naming it, rather than rebuilding the table on every deploy to no effect. The index, the key and their data are untouched; only the spelling differs from your package. Upgrade the server to converge it.
 
+**MariaDB 10.6.8: do not drop one of two databases whose names differ only in case.** `DROP DATABASE` there can also remove the tables of the other one ([MDEV-28802](https://jira.mariadb.org/browse/MDEV-28802)). MariaDB fixed it in 10.6.9, 10.7.5, 10.8.4 and 10.9.2. SchemaSmith never drops a database; this concerns a server on setting `0`, where such a pair can exist.
+
 A server on setting `1` or `2` has two consequences worth knowing:
 
 - **Extraction:** SchemaTongs run against a server on setting `1` writes lowercase table names, because the server holds no other spelling. Setting `2` keeps the declared spelling.

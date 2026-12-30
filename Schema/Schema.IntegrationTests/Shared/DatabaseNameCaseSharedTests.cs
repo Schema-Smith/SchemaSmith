@@ -31,7 +31,10 @@ public abstract class DatabaseNameCaseSharedTests
         _connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         _connection.Open();
         if (Convert.ToInt32(Scalar("SELECT @@lower_case_table_names")) != 0) Assert.Ignore("needs a server that keeps database names apart by case (lower_case_table_names=0)");
-        _twin = MainDb.ToUpperInvariant();
+        // MariaDB 10.6.8 empties a database whose name differs in case from a dropped one and sorts after it (MDEV-28802): the one dropped is
+        // the later one.
+        Assert.That(MainDb.ToLowerInvariant(), Is.Not.EqualTo(MainDb), "setup: the main database's name needs a capital letter");
+        _twin = MainDb.ToLowerInvariant();
         _account = $"'dbcase_{Guid.NewGuid().ToString("N")[..8]}'@'%'";
         Exec($"CREATE DATABASE `{_twin}`");
         Exec($"CREATE USER {_account} IDENTIFIED BY 'DbCase-1-{Guid.NewGuid():N}'");

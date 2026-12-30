@@ -1021,7 +1021,9 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     public void Tier2_AHelperDatabaseInAnotherCase_IsTheTargetOnlyWhereTheServerFoldsNames()
     {
         if (KindlesInATransaction) Assert.Ignore("Tier 2 is for MySQL and MariaDB.");
-        var helper = MainDb.ToUpperInvariant() == MainDb ? MainDb.ToLowerInvariant() : MainDb.ToUpperInvariant();
+        // MariaDB 10.6.8 empties a database whose name differs in case from a dropped one and sorts after it (MDEV-28802): the one dropped is
+        // the later one, in lower case.
+        var helper = MainDb.ToLowerInvariant() == MainDb ? MainDb.ToUpperInvariant() : MainDb.ToLowerInvariant();
         if (Count("SELECT @@lower_case_table_names") > 0)
         {
             Assert.That(RunDrift(settings: Helper(helper)).Log, Has.Some.Contains("is the target itself"));
