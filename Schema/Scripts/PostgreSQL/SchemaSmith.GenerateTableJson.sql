@@ -285,10 +285,10 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                -- USING / WITH CHECK text, which is what a re-deploy compares against.
                (SELECT JSON_AGG(sub ORDER BY sub."Name")
                   FROM (SELECT pol.policyname AS "Name",
-                               pol.permissive AS "Permissive",
+                               NULLIF(pol.permissive, 'PERMISSIVE') AS "Permissive",
                                pol.cmd AS "Command",
                                -- Quoted where a name needs it, so a mixed-case role deploys as itself rather than folded to lower case.
-                               (SELECT STRING_AGG(QUOTE_IDENT(r), ',' ORDER BY o) FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)) AS "Roles",
+                               (SELECT NULLIF(STRING_AGG(QUOTE_IDENT(r), ',' ORDER BY o), 'public') FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)) AS "Roles",
                                COALESCE(pol.qual, '') AS "UsingExpression",
                                COALESCE(pol.with_check, '') AS "WithCheckExpression",
                                OBJ_DESCRIPTION((SELECT p.oid FROM pg_policy p
@@ -297,8 +297,8 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                           FROM pg_policies pol
                           WHERE pol.schemaname = t.table_schema
                             AND pol.tablename = t.table_name) sub) AS "Policies",
-               rls.relrowsecurity AS "RowLevelSecurity",
-               rls.relforcerowsecurity AS "ForceRowLevelSecurity",
+               NULLIF(rls.relrowsecurity, FALSE) AS "RowLevelSecurity",
+               NULLIF(rls.relforcerowsecurity, FALSE) AS "ForceRowLevelSecurity",
                -- Emit the sticky drop-protection marker first-class (only when set true; FormatJson strips the null key
                -- for unprotected tables). Read from the ProductOwnership table-level row by schema+table. #270
                CASE WHEN COALESCE((SELECT po."PreventDrop"

@@ -476,8 +476,8 @@ CREATE TABLE public.""TestColumns"" (
         Assert.That(result.Schema, Is.EqualTo("public"));
         Assert.That(result.Name, Is.EqualTo("TestColumns"));
         Assert.That(result.AccessMethod, Is.EqualTo("heap"));
-        Assert.That(result.RowLevelSecurity, Is.False);
-        Assert.That(result.ForceRowLevelSecurity, Is.False);
+        Assert.That(result.RowLevelSecurity, Is.Null);
+        Assert.That(result.ForceRowLevelSecurity, Is.Null);
         Assert.That(result.Columns, Is.Not.Null);
         Assert.That(result.Columns, Has.Count.EqualTo(22));
         AssertColumnProperties(result.Columns[0], "MyBigint", "int8", true, null);

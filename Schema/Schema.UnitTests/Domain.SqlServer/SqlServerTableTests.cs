@@ -33,7 +33,7 @@ namespace Schema.UnitTests.Domain.SqlServer
             // for schema templates). See SqlServerTableDefaultingTests for the resolved-state contract.
             Assert.That(table.Schema, Is.Null);
             Assert.That(table.CompressionType, Is.EqualTo("NONE"));
-            Assert.That(table.IsTemporal, Is.False);
+            Assert.That(table.IsTemporal, Is.Null);
             Assert.That(table.HistoryTableSchema, Is.Null);
             Assert.That(table.HistoryTableName, Is.Null);
             Assert.That(table.HistoryRetentionPeriod, Is.Null);

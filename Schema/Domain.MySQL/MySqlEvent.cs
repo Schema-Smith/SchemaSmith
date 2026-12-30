@@ -73,9 +73,8 @@ namespace Schema.Domain.MySQL
         /// SLAVESIDE_DISABLED; the package uses the DDL spelling, because that is what an author writes.
         /// </summary>
         [SchemaProperty(Pattern = "ENABLE|DISABLE|DISABLE ON SLAVE", PatternIgnoreCase = true)]
-        [JsonProperty(Order = 8)]
-        [DefaultValue("ENABLE")]
-        public string Status { get; set; } = "ENABLE";
+        [JsonProperty(Order = 8, NullValueHandling = NullValueHandling.Ignore)]
+        public string Status { get; set; }
 
         /// <summary>
         /// When true the event survives its last run instead of dropping itself. Defaults FALSE to match

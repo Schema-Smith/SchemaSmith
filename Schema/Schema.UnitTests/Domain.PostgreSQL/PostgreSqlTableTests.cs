@@ -42,8 +42,8 @@ namespace Schema.UnitTests.Domain.PostgreSQL
             Assert.That(table.Statistics, Is.Not.Null.And.Empty);
             Assert.That(table.ExcludeConstraints, Is.Not.Null.And.Empty);
             Assert.That(table.DataDelivery, Is.Empty);
-            Assert.That(table.RowLevelSecurity, Is.False);
-            Assert.That(table.ForceRowLevelSecurity, Is.False);
+            Assert.That(table.RowLevelSecurity, Is.Null);
+            Assert.That(table.ForceRowLevelSecurity, Is.Null);
             Assert.That(table.AccessMethod, Is.Null);
             Assert.That(table.PersistenceType, Is.Null);
             Assert.That(table.Tablespace, Is.Null);

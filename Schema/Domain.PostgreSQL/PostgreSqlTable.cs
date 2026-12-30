@@ -69,10 +69,10 @@ namespace Schema.Domain.PostgreSQL
         public List<PostgreSqlPolicy> Policies { get; set; } = [];
 
         [JsonProperty(Order = 105)]
-        public bool RowLevelSecurity { get; set; }
+        public bool? RowLevelSecurity { get; set; }
 
         [JsonProperty(Order = 106)]
-        public bool ForceRowLevelSecurity { get; set; }
+        public bool? ForceRowLevelSecurity { get; set; }
 
         [JsonProperty(Order = 107)]
         public string AccessMethod { get; set; }

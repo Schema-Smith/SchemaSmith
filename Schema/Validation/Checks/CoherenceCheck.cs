@@ -872,7 +872,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             if (byRole.TryGetValue(have, out var present) && !byRole.ContainsKey(missing))
                 yield return new Finding(Severity.Error, PeriodPairIncompleteCode, Category, tableLocation,
                     $"Column '{present[0].Name}' declares GeneratedAlways {have} but no column declares {missing}: PERIOD FOR SYSTEM_TIME needs both.");
-        if (!sqlTable.IsTemporal)
+        if (sqlTable.IsTemporal != true)
             yield return new Finding(Severity.Error, PeriodWithoutTemporalCode, Category, tableLocation,
                 $"Table '{table.Name}' declares period columns but not IsTemporal: they are created only with system versioning, so set IsTemporal or remove GeneratedAlways.");
         foreach (var column in periods.Where(c => !Regex.IsMatch(c.DataType ?? "", @"^\s*\[?DATETIME2\]?\s*(\(\s*\d\s*\))?\s*$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)))
@@ -981,14 +981,14 @@ public sealed class CoherenceCheck : ISchemaCheck
 
         var hasPolicies = pgTable.Policies.Count > 0;
 
-        if (pgTable.RowLevelSecurity && !hasPolicies)
+        if (pgTable.RowLevelSecurity == true && !hasPolicies)
             yield return new Finding(Severity.Warning, RlsWithoutPoliciesCode, Category, tableLocation,
                 $"Table '{table.Name}' sets RowLevelSecurity but declares no Policies. PostgreSQL returns " +
                 "no rows to anyone except the table owner until at least one permissive policy exists, so " +
                 "this locks the table rather than merely restricting it — declare a Policies entry, or " +
                 "turn RowLevelSecurity off.");
 
-        if (!pgTable.RowLevelSecurity && hasPolicies)
+        if (pgTable.RowLevelSecurity != true && hasPolicies)
             yield return new Finding(Severity.Warning, PoliciesWithoutRlsCode, Category, tableLocation,
                 $"Table '{table.Name}' declares Policies but does not set RowLevelSecurity. The policies " +
                 "are created and then enforced against nothing, so the table is readable by anyone with " +

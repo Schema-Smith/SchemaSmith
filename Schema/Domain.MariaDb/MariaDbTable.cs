@@ -95,7 +95,7 @@ namespace Schema.Domain.MariaDb
         /// </summary>
         [SchemaProperty(Description = "MariaDB only. InnoDB at-rest tablespace encryption. MariaDB's equivalent of MySQL's Encryption option, which it does not support.")]
         [JsonProperty(Order = 116)]
-        public bool Encrypted { get; set; }
+        public bool? Encrypted { get; set; }
 
         // Meaningless without Encrypted, same relationship PageCompressionLevel has to PageCompressed above.
         [SchemaProperty(Minimum = 1,
