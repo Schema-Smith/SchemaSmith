@@ -222,7 +222,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
 
     // The merge script DataTongs writes for the table, deployed with its data changed by hand after it was written.
     private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit,
-        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null)
+        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null, int writtenOnPostgreSqlUpTo = 99)
     {
         const string token = Prefix + "row.tabledata";
         var basePlatform = Platform.GetBasePlatform();
@@ -239,7 +239,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             basePlatform switch { Platform.SqlServer => "dbo", Platform.PostgreSQL => "public", _ => MainDb }, Prefix + "row", data,
             basePlatform switch { Platform.SqlServer => "[id]", Platform.PostgreSQL => "\"id\"", _ => "`id`" },
             mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: tokenized, mergeFilter: null,
-            pgServerVersionNum: basePlatform == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0,
+            pgServerVersionNum: basePlatform == Platform.PostgreSQL ? Math.Min(writtenOnPostgreSqlUpTo, (int)Count("SELECT current_setting('server_version_num')::int / 10000")) : 0,
             mySqlServerVersionNum: writtenOnMySqlVersion > 0 ? writtenOnMySqlVersion : basePlatform == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
             contentEncoding: isXml ? "Xml" : "Json", contentFileToken: token);
         if (editScript != null) script = editScript(script);
@@ -372,6 +372,36 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             Assert.That(refused.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", refused.Log));
             Assert.That(preview.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", preview.Log));
         });
+    }
+
+    // Before PostgreSQL 17 the delete is a statement of its own with a second copy of the data. Spoiled there, the rows were
+    // updated before the server refused the copy, or all deleted.
+    protected void AScriptOfAnEarlierReleaseWhoseSecondCopyIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow(string second)
+    {
+        const string row = "[{\"id\":1,\"u\":5,\"n\":9}]";
+        static string Spoil(string script, string copy)
+        {
+            script = Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "");
+            Assert.That(Regex.Count(script, Regex.Escape(row)), Is.EqualTo(2), "setup: the script holds the data twice");
+            var at = script.LastIndexOf(row, StringComparison.Ordinal);
+            return script[..at] + copy + script[(at + row.Length)..];
+        }
+
+        var refused = DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: false, script => Spoil(script, second), writtenOnPostgreSqlUpTo: 16);
+        var afterDeploy = RowsStored();
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+
+        var says = Does.Contain("Unable to quench").And.Contain("Populate row.sql holds").And.Contain("No row was changed.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterDeploy, Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+            Assert.That(refused.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", refused.Log));
+            Assert.That(preview.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", preview.Log));
+        });
+
+        Exec($"DELETE FROM {Table("row")}");
+        DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: true, script => Spoil(script, row), writtenOnPostgreSqlUpTo: 16);
+        Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=5 n=9"), "the unspoiled script is deployed");
     }
 
     [Test]

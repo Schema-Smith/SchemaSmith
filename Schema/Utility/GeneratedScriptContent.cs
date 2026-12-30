@@ -35,7 +35,7 @@ internal static class GeneratedScriptContent
     {
         [Platform.SqlServer] = (Pattern(MarkComment + @"|DECLARE @v_json NVARCHAR\(MAX\) = N?'|DECLARE @v_xml XML = (CONVERT\(XML, )?N?'"),
             Pattern(@"(?:OPENJSON\(@v_json\)\s+WITH\s*\(|@v_xml\.nodes\('/rows/row'\))[\s\S]*?\) AS Source\b")),
-        [Platform.PostgreSQL] = (Pattern(MarkComment + @"|\bv_json JSON = '|\bv_xml XML = XMLPARSE\(DOCUMENT '|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '"),
+        [Platform.PostgreSQL] = (Pattern(MarkComment + @"|\bv_json JSON = '|\bv_xml XML = XMLPARSE\(DOCUMENT '|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '|my_tables\(arr\) AS \(VALUES\('"),
             Pattern(@"my_tables\(arr\) AS \(VALUES\(v_json::JSON\)\)|xmltable\('/rows/row' PASSING (XMLPARSE\(DOCUMENT '|v_xml\b)")),
         [Platform.MySQL] = (Pattern(MarkComment + "|SET @json_data = '"),
             Pattern(@"JSON_TABLE\(\s*@json_data,\s*'\$\[\*\]'|JSON_EXTRACT\(@json_data, CONCAT\('\$\[', _ss_seq\.i")),

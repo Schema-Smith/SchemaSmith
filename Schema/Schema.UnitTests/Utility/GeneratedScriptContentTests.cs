@@ -91,6 +91,21 @@ public class GeneratedScriptContentTests
         });
     }
 
+    // Before PostgreSQL 17 the script deletes in a statement of its own, which holds the data a second time.
+    [TestCase("[null]", "in row 1, a value that is not an object")]
+    [TestCase("{\"Id\":1}", "holds one Json object")]
+    [TestCase("null", "holds null")]
+    [TestCase("{\"rows\":[{\"Id\":1}]}", "holds one Json object")]
+    [TestCase("[{\"Id\":1,\"b\":\"0x1234\"}]", "binary column 'b' that is not Base64")]
+    public void TheSecondCopyInAScriptOfAnEarlierRelease_IsReadToo(string second, string says)
+    {
+        static string Script(string copy) => "DO $$\nDECLARE\n  v_json JSON = '[{\"Id\":1}]';\nBEGIN\nMERGE INTO t USING (WITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT decode(elem ->> 'b', 'base64') AS \"b\") s;\nEND $$;\n\n" +
+                                      $"DELETE FROM t WHERE NOT EXISTS (SELECT 1 FROM (WITH my_tables(arr) AS (VALUES('{copy}'::JSON))\n SELECT 1 FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS \"DeleteSource\");";
+
+        Assert.That(() => Check(Platform.PostgreSQL, Script(second)), Throws.TypeOf<DataException>().With.Message.Contains(says).And.Message.EndsWith("No row was changed."));
+        Assert.DoesNotThrow(() => Check(Platform.PostgreSQL, Script("[{\"Id\":1,\"b\":\"AQID\"}]")));
+    }
+
     [TestCase(Platform.SqlServer, "DECLARE @v_xml XML = '~';\nMERGE INTO t USING (SELECT 1 FROM @v_xml.nodes('/rows/row') AS Src(n)) AS Source")]
     // This release's form, from which somebody took the comment.
     [TestCase(Platform.SqlServer, "DECLARE @v_xml XML = CONVERT(XML, N'~', 1);\nMERGE INTO t USING (SELECT 1 FROM @v_xml.nodes('/rows/row') AS Src(n)) AS Source")]

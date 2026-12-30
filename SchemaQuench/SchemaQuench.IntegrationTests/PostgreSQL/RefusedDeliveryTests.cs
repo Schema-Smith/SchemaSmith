@@ -25,6 +25,13 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string BinaryType => "BYTEA";
     protected override string Table(string name) => $"public.\"rfd_{name}\"";
 
+    [TestCase("[null]")]
+    [TestCase("{\"id\":1,\"u\":5,\"n\":9}")]
+    [TestCase("null")]
+    [TestCase("{\"rows\":[{\"id\":1,\"u\":5,\"n\":9}]}")]
+    public void AScriptWhoseSecondCopyIsNotAListOfRows_IsRefused(string second) =>
+        AScriptOfAnEarlierReleaseWhoseSecondCopyIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow(second);
+
     protected override void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id)
     {
         var version = Scalar($"SELECT xmin::text FROM {table} WHERE id = {id}");
