@@ -40,9 +40,11 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
         Exec($"CREATE TABLE `{MainDb}`.dt (id INT PRIMARY KEY, n INT NULL, b BIGINT NULL, t TEXT NULL)");
         Exec($"INSERT INTO `{MainDb}`.dt VALUES (1, 1, 7, 'old'), (3, 3, 3, 'kept')");
         WritePackage("""{ "FolderPath": "Table Data", "QuenchSlot": "TableData" }""", "Table Data");
-        WriteFile("Table Data", "Populate dt.sql",
-            File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderRelease", "2.8.0", "MySQL-DataScript.sql"), Encoding.UTF8));
+        ScriptOf("2.8.0", "MySQL-DataScript.sql");
     }
+
+    private void ScriptOf(string release, string file) => WriteFile("Table Data", "Populate dt.sql",
+        File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderRelease", release, file), Encoding.UTF8));
 
     [TearDown]
     public void DropIt() => Exec($"DROP TABLE IF EXISTS `{MainDb}`.dt");
@@ -64,6 +66,23 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
             Assert.That(Scalar($"SELECT CONCAT_WS('/', id, n, b, t) FROM `{MainDb}`.dt WHERE id = 1"), Is.EqualTo("1/1/7/old"), "row 1 unchanged");
             Assert.That(Scalar($"SELECT CONCAT_WS('/', id, n, b, t) FROM `{MainDb}`.dt WHERE id = 3"), Is.EqualTo("3/3/3/kept"), "row 3 not deleted");
             Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt"), Is.EqualTo(2), "no row inserted");
+        });
+    }
+
+    // DataTongs cuts more than 50 inline rows into chunks and says so in a comment, "this target has no JSON_TABLE". 8.0.11
+    // and 8.0.12 took that for a call, or one in the data, and refused every such script.
+    [Test]
+    public void AScriptThatHasTheWordOnlyInACommentAndInItsData_DeliversEveryRow_OnEveryVersion()
+    {
+        ScriptOf("2026.12.0", "MySQL-ChunkedDataScript.sql");
+
+        Deploy(deliverData: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt"), Is.EqualTo(51));
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt WHERE n = id * 10 AND b = IF(id = 1, 9007199254740993, id) " +
+                              @"AND t = IF(id = 51, 'it''s \\ JSON_TABLE(@j) -- in a value', CONCAT('row ', id))"), Is.EqualTo(51), "rows with every value of the script");
         });
     }
 

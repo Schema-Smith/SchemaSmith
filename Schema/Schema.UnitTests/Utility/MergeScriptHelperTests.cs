@@ -3205,6 +3205,24 @@ public class MergeScriptHelperTests
             .And.Contain("Regenerate it with this release's DataTongs").And.Contain("remove JSON_TABLE"));
     }
 
+    // DataTongs explains in a comment why it cuts the data into chunks: "this target has no JSON_TABLE". Only a call counts. What
+    // hides one is no reason to miss it: MySQL runs a /*! comment, "--x" is no comment, and a string can be prepared and run.
+    [TestCase("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic.\nINSERT INTO t VALUES (1);", false)]
+    [TestCase("# JSON_TABLE\n/* JSON_TABLE(x) */ INSERT INTO t VALUES (1);", false)]
+    [TestCase("SET @json_data = '[{\"t\":\"it''s \\\\ JSON_TABLE(x) \"}]';\nINSERT INTO t VALUES (1);", false)]
+    [TestCase("SET @json_data = /*ss-content-keys:e30=*/'[{\"t\":\"JSON_TABLE(x)\"}]';", false)]
+    [TestCase("INSERT INTO t VALUES ('see JSON_TABLE', `JSON_TABLE`);", false)]
+    [TestCase("-- no JSON_TABLE\nINSERT INTO t SELECT * FROM JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;", true)]
+    [TestCase("SELECT `a'b` FROM t; INSERT INTO t SELECT * FROM JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;", true)]
+    [TestCase("SELECT \"it's\"; INSERT INTO t SELECT * FROM JSON_TABLE (@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;", true)]
+    [TestCase("INSERT INTO t SELECT * FROM /*!80000 JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt */;", true)]
+    [TestCase("INSERT INTO t SELECT 1--1 FROM JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;", true)]
+    [TestCase("SET @s = 'INSERT INTO t SELECT * FROM JSON_TABLE(@j, ''$[*]'' COLUMNS (b BIGINT PATH ''$.b'')) jt'; PREPARE p FROM @s;", true)]
+    public void UnmarkedJsonTableRefusalMySql_CountsACall_NotTheWordInACommentOrInTheData(string batch, bool refused)
+    {
+        Assert.That(MergeScriptHelper.UnmarkedJsonTableRefusalMySql("8.0.12", "Populate t.sql", [batch]), refused ? Does.Contain("Populate t.sql") : Is.Null);
+    }
+
     // An ahead-of-time script's marked typed clause, delivered where JSON_TABLE cannot be used, is rebuilt as the CTE shred.
     [Test]
     public void RewriteTypedRowSourcesMySql_WhereJsonTableCannotBeUsed_RebuildsAMarkedClause_AsTheCteShred()
