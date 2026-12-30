@@ -1875,7 +1875,7 @@ public class ProductQuench
     private IReadOnlyCollection<(string Schema, string Name)> _packageTables = [];
     private IReadOnlyCollection<string> _packageTemplates = [];
     internal ICheckpointing Checkpointing => _checkpointing;
-    private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _tablesKeptForUnmapped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _viewsKeptForUnmapped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _eventsKeptForUnmapped = new(StringComparer.Ordinal);
@@ -1932,19 +1932,19 @@ public class ProductQuench
     // one that could not be listed before is listed again once another template has deployed.
     internal void MapUnmappedTemplatesAgain()
     {
-        foreach (var name in _unmappedTemplates.ToList())
+        foreach (var name in _unmappedTemplates.Keys.ToList())
             MapTemplate(_templatesByName[name]);
     }
 
-    // Said only of a template whose tables, views or events were kept for it and whose databases could still not be listed at the end.
+    // Said only of a template whose tables, views or events were kept for it and that still has no database at the end.
     internal void WarnOfTemplatesNeverMapped()
     {
-        foreach (var name in _unmappedTemplates)
+        foreach (var (name, reason) in _unmappedTemplates)
         {
             var kept = new[] { ("tables", _tablesKeptForUnmapped), ("views", _viewsKeptForUnmapped), ("events", _eventsKeptForUnmapped) }
                 .Where(k => k.Item2.Contains(name)).Select(k => k.Item1).ToList();
             if (kept.Count > 0)
-                _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its {string.Join(kept.Count > 2 ? ", " : " and ", kept)} in every database they deployed to.");
+                _progressLog.Warn($"Template {name}: {reason}, so the other templates kept its {string.Join(kept.Count > 2 ? ", " : " and ", kept)} in every database they deployed to.");
         }
     }
 
@@ -1959,7 +1959,9 @@ public class ProductQuench
             // _updateFailed rather than by throwing.
             _updateFailed = false;
             var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
-            if (_updateFailed) _unmappedTemplates.Add(template.Name);
+            // A template that has to match a database and matches none fails the run, but the others still deploy.
+            var matchedNone = !_updateFailed && units.Count == 0 && template.RequireAtLeastOneTarget;
+            if (_updateFailed || matchedNone) _unmappedTemplates[template.Name] = matchedNone ? "it matched no database" : "its databases could not be listed";
             else _unmappedTemplates.Remove(template.Name);
             foreach (var unit in units)
             {
@@ -1994,7 +1996,7 @@ public class ProductQuench
 
         foreach (var (name, schema) in TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Distinct())
             Add(_templatesByName[name], schema, skipIterationTables: false);
-        foreach (var name in _unmappedTemplates.Where(n => n != template.Name && DeclaresTables(_templatesByName[n])))
+        foreach (var name in _unmappedTemplates.Keys.Where(n => n != template.Name && DeclaresTables(_templatesByName[n])))
         {
             _tablesKeptForUnmapped.Add(name);
             Add(_templatesByName[name], "", skipIterationTables: true);
@@ -2009,7 +2011,7 @@ public class ProductQuench
     {
         // A template with no view runs no view step, so it keeps none for another template either.
         if (!DeclaresViews(template)) return [];
-        var unmapped = _unmappedTemplates.Where(n => n != template.Name && DeclaresViews(_templatesByName[n])).ToList();
+        var unmapped = _unmappedTemplates.Keys.Where(n => n != template.Name && DeclaresViews(_templatesByName[n])).ToList();
         _viewsKeptForUnmapped.UnionWith(unmapped);
         return TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Concat(unmapped.Select(n => (Template: n, Schema: "")))
             .SelectMany(e => ViewsOf(_templatesByName[e.Template])
@@ -2027,7 +2029,7 @@ public class ProductQuench
     internal IReadOnlyList<string> EventsDeclaredElsewhere(Template template, WorkUnit unit)
     {
         if (!DropsRemovedEvents) return [];
-        var unmapped = _unmappedTemplates.Where(n => n != template.Name && _templatesByName[n].Events.Count > 0).ToList();
+        var unmapped = _unmappedTemplates.Keys.Where(n => n != template.Name && _templatesByName[n].Events.Count > 0).ToList();
         _eventsKeptForUnmapped.UnionWith(unmapped);
         return TemplatesIn(unit.Server, unit.DatabaseName).Select(e => e.Template).Where(n => n != template.Name).Concat(unmapped)
             .Distinct().SelectMany(n => _templatesByName[n].Events).Select(e => e.Name).Distinct().ToList();

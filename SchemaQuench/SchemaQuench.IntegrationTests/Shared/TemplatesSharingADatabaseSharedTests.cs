@@ -45,6 +45,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _identification.Clear();
         _createdBy = null;
         _otherCaseFolderFor = null;
+        _matchesNothing = null;
         _noteColumnIn.Clear();
         _settingsOff.Clear();
         _gates.Clear();
@@ -240,6 +241,20 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Assert.That(Rows("p_b"), Is.EqualTo(1), "a run that deploys only Main must not drop Tenant's table");
     }
 
+    [Test]
+    public void ARequiredTemplateThatMatchesNoDatabase_KeepsItsRows_InEitherOrder([Values("Main", "Tenant")] string first)
+    {
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        AddRow("p_b");
+        _matchesNothing = "Tenant";
+        _expectedExit = 2;
+
+        Deploy("v2", first == "Main" ? [("Main", ["p_a"]), ("Tenant", ["p_b"])] : [("Tenant", ["p_b"]), ("Main", ["p_a"])]);
+
+        Assert.That(TableExists("p_b") ? Rows("p_b") : -1, Is.EqualTo(1), "the package still declares the table");
+        Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1), "the run says what it kept, once");
+    }
+
     // Course 7's registry layout: Main creates the database, and Tenant reads its databases from it. Before Tenant could be
     // listed again after Main deployed, a SQL Server deploy failed to reach the database Main had just created, and every
     // engine warned that Tenant's databases could not be listed.
@@ -300,6 +315,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     private (string Template, string Database)? _createdBy;
     private readonly System.Collections.Generic.List<string> _settingsOff = [];
     private string? _otherCaseFolderFor;
+    private string? _matchesNothing;
     private readonly System.Collections.Generic.HashSet<string> _noteColumnIn = [];
     private readonly System.Collections.Generic.Dictionary<string, string> _gates = [];
     private int _expectedExit;
@@ -382,7 +398,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         {
             var folder = Path.Join(package, "Templates", template, "Tables");
             Directory.CreateDirectory(folder);
-            var identification = _identification.TryGetValue(template, out var own)
+            var identification = template == _matchesNothing ? "SELECT 'x' FROM (SELECT 1 AS a) z WHERE 1 = 0" : _identification.TryGetValue(template, out var own)
                 ? $$"""{{own.Script}}", "IdentificationDatabase": "{{own.Database}}"""
                 : IdentificationScript;
             File.WriteAllText(Path.Join(package, "Templates", template, "Template.json"),

@@ -242,6 +242,26 @@ public class TablesDeclaredElsewhereTests
         });
     }
 
+    // The run fails for such a template, but the others deploy: first in the order, before the failure is even reported.
+    [Test]
+    public void ARequiredTemplateThatMatchesNoDatabase_HasItsTablesKept_AndIsWarnedOf()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var second = Template("Second", ("[dbo]", "[p_b]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Second"] = [];
+            probe.MapTemplateDatabases([main, second]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
+            probe.MapUnmappedTemplatesAgain();
+            probe.WarnOfTemplatesNeverMapped();
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                "Template Second: it matched no database, so the other templates kept its tables in every database they deployed to."));
+        });
+    }
+
     [Test]
     public void ATemplateNeverListed_WhoseTablesNoDeployNeeded_IsNotWarnedOf()
     {
