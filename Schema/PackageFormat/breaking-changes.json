@@ -536,6 +536,11 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "MariaDB before 10.2.22: a rename of a column that has its own `CHECK` is refused",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

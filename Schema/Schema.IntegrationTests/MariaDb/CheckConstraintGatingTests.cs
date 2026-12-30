@@ -187,6 +187,120 @@ public class CheckConstraintGatingTests
         return $"{cmd.ExecuteScalar()}";
     }
 
+    private void DeployTheRename(string newName = "amount", bool declared = false, bool whatIf = false) =>
+        Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+             + $"{{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }}, {{ \"Name\": \"`{newName}`\", \"OldName\": \"`qty`\", \"DataType\": \"INT\", \"Nullable\": true"
+             + (declared ? $", \"CheckExpression\": \"`{newName}` >= 0\"" : "")
+             + $" }} ], \"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
+
+    // #1079: the rename restated the column without its check, which the server cannot read back, and said nothing.
+    [TestCase("amount", false)]
+    [TestCase("amount", true)]
+    [TestCase("QTY", false)]
+    public void Below10222_ARenameOfAColumnWithItsOwnCheck_IsRefused_AndThePreviewSaysSo(string newName, bool declared)
+    {
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        DeployTheRename(newName, declared, whatIf: true);
+        Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Would refuse to rename {TableName}.qty to {newName}:%'"), Is.EqualTo(1));
+
+        Assert.That(() => DeployTheRename(newName, declared), Throws.Exception.With.Message.Contains("A renamed column has a CHECK this server cannot read back"));
+        AssertNegativeQtyIsRefused();
+    }
+
+    [Test]
+    public void Below10222_ARenameOfAColumnThatOnlyATablesCheckReads_GoesAhead_AndTheCheckFollows()
+    {
+        MakeTheTable(more: $", CONSTRAINT `CK_{TableName}_live` CHECK (`qty` >= 0)");
+        SimulateBelow10222();
+
+        DeployTheRename();
+
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `amount`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    private long LoggedColumnChanges() => Scalar(
+        $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}%MODIFY COLUMN%'");
+
+    private long LoggedCheckRemovals(bool whatIf) => Scalar(
+        $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}`.%{(whatIf ? "would drop" : "drops")} its CHECK (%>= 0%'");
+
+    // From 10.2.22 a column's own check is the column's CheckExpression, so one the package does not declare is removed. The log has
+    // to name it, also when the column is renamed.
+    [TestCase(false, false)]
+    [TestCase(true, false)]
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    public void From10222_AColumnsUndeclaredCheck_IsRemoved_AndTheLogNamesIt_RenamedOrNot(bool renamed, bool whatIf)
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        MakeTheTable("INT NULL COMMENT 'it''s' CHECK (`qty` >= 0)");
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        if (renamed) DeployTheRename(whatIf: whatIf);
+        else DeployWithout(whatIf: whatIf);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LoggedColumnChanges(), Is.EqualTo(1), "the log shows the change to the column");
+            Assert.That(LoggedCheckRemovals(whatIf), Is.EqualTo(1), "the log names the check");
+            Assert.That(LiveCheckCount(), Is.EqualTo(whatIf ? 1 : 0));
+        });
+    }
+
+    [Test]
+    public void From10222_ARenameKeepsTheCheckTheColumnDeclares()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        DeployTheRename(declared: true);
+
+        Assert.That(LoggedCheckRemovals(false), Is.Zero, "nothing is dropped");
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `amount`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    // The rename restates the column with its check, so the rest of its definition has to come along: nothing is left to modify.
+    [TestCase("INT NOT NULL DEFAULT 3", "\"DataType\": \"INT\", \"Nullable\": false, \"Default\": \"3\"")]
+    [TestCase("VARCHAR(20) NULL DEFAULT 'it''s' COMMENT 'c'", "\"DataType\": \"VARCHAR(20)\", \"Nullable\": true, \"Default\": \"''it''''s''\", \"Comment\": \"c\"")]
+    [TestCase("TIMESTAMP NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP", "\"DataType\": \"TIMESTAMP\", \"Nullable\": false, \"Default\": \"CURRENT_TIMESTAMP\", \"OnUpdateCurrentTimestamp\": \"CURRENT_TIMESTAMP\"")]
+    public void From10222_ARenameOfAColumnWithACheck_KeepsTheRestOfItsDefinition(string live, string declared)
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        if (live.StartsWith("TIMESTAMP", StringComparison.Ordinal) && Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100300)
+            Assert.Ignore("MariaDB 10.2 refuses a check on a column whose default is not a constant (error 4029).");
+        MakeTheTable($"{live} CHECK (`qty` <> '0')");
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+        Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+             + $"{{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }}, {{ \"Name\": \"`amount`\", \"OldName\": \"`qty`\", {declared}, \"CheckExpression\": \"`amount` <> ''0''\" }} ], "
+             + "\"Indexes\": [ { \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]', 0, 0, 0)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(LoggedColumnChanges(), Is.Zero, "the rename left nothing to modify");
+            Assert.That(LiveCheckCount(), Is.EqualTo(1));
+        });
+    }
+
+    // The renamed column's check reads another column that is renamed too.
+    [Test]
+    public void From10222_ACheckOverTwoRenamedColumns_IsDeployedOverBothNewNames()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, `low` INT NULL, `qty` INT NULL CHECK (`qty` >= `low`), CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+
+        Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+             + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"`floor`\", \"OldName\": \"`low`\", \"DataType\": \"INT\", \"Nullable\": true }, "
+             + "{ \"Name\": \"`amount`\", \"OldName\": \"`qty`\", \"DataType\": \"INT\", \"Nullable\": true, \"CheckExpression\": \"`amount` >= `floor`\" } ], "
+             + "\"Indexes\": [ { \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" } ] }]', 0, 0, 0)");
+
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `floor`, `amount`) VALUES (9, 5, 1)"), Throws.Exception, "the check must still be in force");
+    }
+
     [Test]
     public void Below10222_ATablesUndeclaredCheck_IsKept()
     {

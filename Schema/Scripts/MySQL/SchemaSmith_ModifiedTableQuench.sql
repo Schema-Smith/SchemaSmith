@@ -2050,8 +2050,25 @@ BEGIN
         HAVING MAX(m.IsReplaced = 0 AND (m.NeedsRows = 1 OR m.CheckToDrop IS NOT NULL)) = 1;
     END IF;
 
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
+    -- A MODIFY that leaves out a column's own check removes it, which the statement alone does not say. The conditions are
+    -- those of the MODIFY passes below; a table-level check of the column's name stays, so it is not listed.
+    IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1 THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  ', k.TableName, '.', k.ColumnName, IF(p_WhatIf = 1, ' would drop', ' drops'), ' its CHECK (', k.Clause, '), which the package does not declare')
+          FROM (SELECT c.TableName, c.ColumnName,
+                       SchemaSmith_ColumnLevelCheck(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), SchemaSmith_StripBacktickWrapping(c.ColumnName)) AS Clause
+                  FROM _SchemaSmith_Columns c
+                  JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+                  LEFT JOIN _SchemaSmith_TableLevelColumnChecks tl ON tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey
+                 WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NULL AND tl.TableKey IS NULL) k
+         WHERE k.Clause IS NOT NULL
+           AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(k.TableName),
+                 'CHECK', SchemaSmith_StripBacktickWrapping(k.ColumnName), 'expression', '', SchemaSmith_NormalizeCheckExpression(k.Clause)) = 0
+         ORDER BY k.TableName, k.ColumnName;
+    END IF;
+
     IF p_WhatIf = 1 THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
                       ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`')
@@ -2282,7 +2299,6 @@ BEGIN
                            WHERE tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey))
           );
     ELSE
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Drop check constraint: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
                       ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`', IF(mo.DropChecks IS NULL, '', ', in one statement with the column'))

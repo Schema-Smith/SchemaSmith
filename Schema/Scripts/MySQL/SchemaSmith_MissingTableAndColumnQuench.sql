@@ -615,6 +615,19 @@ BEGIN
         CALL SchemaSmith_PreviewTableRenames();
         CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
 
+        -- The rename of a column whose own check cannot be read is refused by the deploy (see the real-path block below).
+        IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0 THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT DISTINCT CONNECTION_ID(), CONCAT('  WARNING: Would refuse to rename ', SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName, ' to ', SchemaSmith_StripBacktickWrapping(c.ColumnName),
+                   ': the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the rename would remove it. Rename the column in a script that restates the CHECK, or upgrade the server.')
+            FROM _SchemaSmith_Columns c
+            JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+            JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                ON SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(r.LiveName)
+            WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+              AND tc.CONSTRAINT_TYPE = 'CHECK';
+        END IF;
+
         -- Descriptive (version-agnostic) preview: the executed DDL is RENAME COLUMN or, below MySQL 8.0 /
         -- MariaDB 10.5.2, CHANGE COLUMN preserving the current definition (see the real-path block below).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -904,6 +917,23 @@ BEGIN
         -- restored by ModifiedTableQuench's ON UPDATE compare against the new column name in the same deploy.
         CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
 
+        -- CHANGE COLUMN restates the column, and before MariaDB 10.2.22 its own check cannot be read to be restated: #1079.
+        IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0 THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT DISTINCT CONNECTION_ID(), CONCAT('  Refused to rename ', SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName, ' to ', SchemaSmith_StripBacktickWrapping(c.ColumnName),
+                   ': the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the rename would remove it. Rename the column in a script that restates the CHECK, or upgrade the server.')
+            FROM _SchemaSmith_Columns c
+            JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+            JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                ON SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(r.LiveName)
+            WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+              AND tc.CONSTRAINT_TYPE = 'CHECK';
+            IF ROW_COUNT() > 0 THEN
+                SET @ss_msg = 'A renamed column has a CHECK this server cannot read back, which the rename would remove. See the deploy log.';
+                SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+            END IF;
+        END IF;
+
         -- MySQL refuses to rename a column that a functional key part (3837), a generated column (3108) or a check
         -- constraint (3959) reads; MariaDB rewrites all three itself. A declared functional index or check is dropped
         -- ahead of the rename and put back by the index or check pass; a declared generated column is re-stated over the
@@ -1003,10 +1033,38 @@ BEGIN
                       ' DROP CHECK `', SchemaSmith_EscapeBackticks(DependentName), '`')
           FROM _SchemaSmith_RenameDependents WHERE Kind = 'check';
 
+        -- MariaDB lists a column's own check under the column's name, but RENAME COLUMN keeps listing it under the old one, for
+        -- good, and CHANGE COLUMN drops a check it does not restate. So a column with one is always renamed by CHANGE COLUMN,
+        -- the check restated over the new names; the modify pass then keeps or removes it, and logs it, as for any column.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenamedColumnChecks;
+        CREATE TEMPORARY TABLE _SchemaSmith_RenamedColumnChecks (
+            RowId INT NOT NULL PRIMARY KEY,
+            TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+            Clause TEXT
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1 THEN
+            INSERT INTO _SchemaSmith_RenamedColumnChecks (RowId, TableKey, Clause)
+            SELECT c.RowId, c.TableKey, SchemaSmith_ColumnLevelCheck(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), r.LiveName)
+              FROM _SchemaSmith_Columns c
+              JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+            DELETE FROM _SchemaSmith_RenamedColumnChecks WHERE Clause IS NULL;
+            -- One rename at a time: a check can read several renamed columns of its table. The order does not matter, because a
+            -- column is not renamed to a name the table already has.
+            SELECT IF(EXISTS (SELECT 1 FROM _SchemaSmith_RenamedColumnChecks), (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameReady), NULL) INTO @v_checkrename_id;
+            WHILE @v_checkrename_id IS NOT NULL DO
+                UPDATE _SchemaSmith_RenamedColumnChecks k
+                  JOIN _SchemaSmith_Columns c ON c.RowId = @v_checkrename_id AND c.TableKey = k.TableKey
+                  JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+                   SET k.Clause = REPLACE(k.Clause COLLATE utf8mb4_bin, CONCAT('`', SchemaSmith_EscapeBackticks(r.LiveName), '`') COLLATE utf8mb4_bin,
+                                          CONCAT('`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') COLLATE utf8mb4_bin);
+                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameReady WHERE RowId > @v_checkrename_id) INTO @v_checkrename_id;
+            END WHILE;
+        END IF;
+
         INSERT INTO _SchemaSmith_ColRenameStmts (Stmt, TableKey)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, ' ',
                       GROUP_CONCAT(
-                          IF(SchemaSmith_SupportsRenameColumn() = 1,
+                          IF(SchemaSmith_SupportsRenameColumn() = 1 AND rc.Clause IS NULL,
                              CONCAT('RENAME COLUMN `', SchemaSmith_EscapeBackticks(r.LiveName),
                                     '` TO `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`'),
                              CONCAT('CHANGE COLUMN `', SchemaSmith_EscapeBackticks(r.LiveName),
@@ -1023,7 +1081,14 @@ BEGIN
                                        IF(CONVERT(isc.IS_NULLABLE USING utf8mb4) = 'NO', ' NOT NULL', ' NULL')),
                                     IF(CONVERT(isc.EXTRA USING utf8mb4) LIKE '%auto_increment%', ' AUTO_INCREMENT', ''),
                                     IF(COALESCE(CONVERT(isc.COLUMN_COMMENT USING utf8mb4), '') <> '',
-                                       CONCAT(' COMMENT ', QUOTE(CONVERT(isc.COLUMN_COMMENT USING utf8mb4) COLLATE utf8mb4_unicode_ci)), '')))
+                                       CONCAT(' COMMENT ', QUOTE(CONVERT(isc.COLUMN_COMMENT USING utf8mb4) COLLATE utf8mb4_unicode_ci)), ''),
+                                    IF(rc.Clause IS NOT NULL,
+                                       CONCAT(IF(isc.COLUMN_DEFAULT IS NULL OR CONVERT(isc.EXTRA USING utf8mb4) LIKE '%GENERATED%', '',
+                                                 CONCAT(' DEFAULT ', CONVERT(isc.COLUMN_DEFAULT USING utf8mb4) COLLATE utf8mb4_unicode_ci)),
+                                              COALESCE(CONCAT(' ON UPDATE ', SchemaSmith_ColumnOnUpdateClause(isc.EXTRA)), ''),
+                                              IF(CONVERT(isc.EXTRA USING utf8mb4) LIKE '%INVISIBLE%', ' INVISIBLE', ''),
+                                              IF(CONVERT(isc.EXTRA USING utf8mb4) LIKE '%WITHOUT SYSTEM VERSIONING%', ' WITHOUT SYSTEM VERSIONING', ''),
+                                              ' CHECK (', rc.Clause, ')'), '')))
                           ORDER BY c.ColumnName SEPARATOR ', ')),
                MIN(c.TableKey)
         FROM _SchemaSmith_Columns c
@@ -1031,7 +1096,9 @@ BEGIN
         JOIN _SchemaSmith_CatColumns isc
             ON isc.TableKey = c.TableKey
            AND CAST(isc.COLUMN_NAME AS BINARY) = CAST(r.LiveName AS BINARY)
+        LEFT JOIN _SchemaSmith_RenamedColumnChecks rc ON rc.RowId = c.RowId
         GROUP BY c.TableName;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenamedColumnChecks;
 
         UPDATE _SchemaSmith_ColRenameStmts s
           JOIN (SELECT d.TableKey, GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', ') AS Clauses
