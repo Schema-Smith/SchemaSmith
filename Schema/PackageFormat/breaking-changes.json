@@ -526,6 +526,11 @@
       "rewrite": "Set MergeType to Insert/Update, or set the edge constraint's DeleteAction to NO ACTION."
     },
     {
+      "release": "Unreleased",
+      "entry": "A `--ConfigFile` path that starts with `..` is read",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

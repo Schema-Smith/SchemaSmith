@@ -596,6 +596,12 @@ public class ProductQuench
     // The server a run with no Target:Server deploys to; DatabaseQuench tells the primary from a secondary by it.
     internal static string PrimaryServer(IConfiguration config) => config[SettingsKeys.Target.Server] ?? "localhost";
 
+    // A run started without its settings goes to this machine's server, which nothing else in the log says.
+    internal static string DefaultServerNote(IConfiguration config) =>
+        ConfigHelper.ReadNoSettingsFile(config as IConfigurationRoot) && string.IsNullOrWhiteSpace(config[SettingsKeys.Target.Server])
+        && string.IsNullOrWhiteSpace(CommandLineParser.ValueOfSwitch("ConnectionString", null))
+            ? $"No settings file was read and Target:Server is not set: the server is {PrimaryServer(config)}" : null;
+
     private string ConnectionStringOverrideFor(string server)
     {
         var connectionStringOverride = CommandLineParser.ValueOfSwitch("ConnectionString", null);
@@ -1551,6 +1557,7 @@ public class ProductQuench
     {
         var shouldFail = false;
         var serverNames = new Dictionary<string, string>();
+        if (DefaultServerNote(_config) is { } note) _progressLog.Info(note);
         _progressLog.Info("Testing connection to configured servers");
         var allServers = _secondaryServers.Union([_primaryServer]).ToList();
 

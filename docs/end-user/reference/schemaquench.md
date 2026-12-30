@@ -51,7 +51,7 @@ SchemaQuench reads configuration from `SchemaQuench.settings.json` (or the file 
 
 | Key | Type | Default | Description |
 |-----|------|---------|-------------|
-| `Target:Server` | string | `localhost` | Database server hostname or IP. When the key is absent, SchemaQuench deploys to `localhost`. |
+| `Target:Server` | string | `localhost` | Database server hostname or IP. When the key is absent, SchemaQuench deploys to `localhost`; when no settings file was read either, the log says so before it connects. |
 | `Target:Port` | string | platform default | TCP port. SQL Server `1433`, PostgreSQL `5432`, MySQL `3306`, MariaDB `3306`. |
 | `Target:User` | string | _(empty)_ | Login username. SQL Server allows blank for Windows auth. |
 | `Target:Password` | string | _(empty)_ | Login password. |
