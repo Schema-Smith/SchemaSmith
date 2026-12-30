@@ -101,6 +101,28 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
         });
     }
 
+    // From 8.0.13 to 8.0.20 a null read into a text column arrived as the text 'null', at exit code 0.
+    [TestCase("")]
+    [TestCase("--WhatIf")]
+    public void AScriptWhoseDataHoldsANull_IsRefusedWhereItIsMisread_AndStoresNullElsewhere(string switches)
+    {
+        if (TruncatesBigints()) Assert.Ignore($"Refused for its BIGINT; this server is {_version}.");
+        var script = Path.Join(TemplateDir, "Table Data", "Populate dt.sql");
+        File.WriteAllText(script, File.ReadAllText(script).Replace("\"t\":\"a\"", "\"t\":null"));
+        var misread = MergeScriptHelper.JsonTableMisreadsScalarsMySql(_version);
+
+        var run = RunDrift(switches);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(misread ? 2 : 0), string.Join("\n", run.Log));
+            Assert.That(Scalar($"SELECT CONCAT_WS('/', id, n, b, IFNULL(t, 'NULL')) FROM `{MainDb}`.dt WHERE id = 1"),
+                Is.EqualTo(misread || switches != "" ? "1/1/7/old" : "1/1/9007199254740993/NULL"));
+            Assert.That(Scalar($"SELECT GROUP_CONCAT(id ORDER BY id) FROM `{MainDb}`.dt"), Is.EqualTo(misread || switches != "" ? "1,3" : "1,2"));
+            if (misread) Assert.That(run.Log, Has.Some.Contains("The data in Populate dt.sql has a null for column 't', in row 1"));
+        });
+    }
+
     [Test]
     public void AScriptThatSkipsItselfPartWay_LeavesNoChangeBehind()
     {

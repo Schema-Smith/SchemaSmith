@@ -67,6 +67,17 @@ public class GeneratedScriptContentTests
         Assert.That(() => Check(Platform.SqlServer, $"= {Mark()}N'{data}'"),
             Throws.TypeOf<DataException>().With.Message.StartsWith("T1.tabledata ").And.Message.Contains(says).And.Message.EndsWith("No row was changed."));
 
+    // Data written in the script is in no content file, so the refusal names the script and does not speak of one.
+    [TestCase(true, "{\"Id\":1}", "T1.tabledata holds one Json object; a Json content file is an array of objects, one for each row. A table without rows is written as []. No row was changed.")]
+    [TestCase(false, "{\"Id\":1}", "The data in Populate T1.sql holds one Json object; it has to be an array of objects, one for each row. A table without rows is written as []. No row was changed.")]
+    [TestCase(true, "<table/>", "T1.tabledata has the root element <table>; an Xml content file has the root <rows>, without a namespace, and in it only <row> elements that hold <c n=\"column\"> elements. A table without rows is written as <rows></rows>. No row was changed.")]
+    [TestCase(false, "<table/>", "The data in Populate T1.sql has the root element <table>; it has to have the root <rows>, without a namespace, and in it only <row> elements that hold <c n=\"column\"> elements. A table without rows is written as <rows></rows>. No row was changed.")]
+    [TestCase(true, "[{\"Id\":1,\"v\":5}]", "T1.tabledata has a value for column 'v', whose type money a delivery cannot write, in row 1. Remove the value from the file and set the column in a script. No row was changed.")]
+    [TestCase(false, "[{\"Id\":1,\"v\":5}]", "The data in Populate T1.sql has a value for column 'v', whose type money a delivery cannot write, in row 1. Remove the value from the data and set the column in another script. No row was changed.")]
+    public void ARefusal_SpeaksOfAContentFile_OnlyWhereThereIsOne(bool tokenized, string data, string says) =>
+        Assert.That(() => Check(Platform.PostgreSQL, $"-- Column \"v\" skipped: money is not supported for data delivery\n= {Mark(tokenized)}'{data}'"),
+            Throws.TypeOf<DataException>().With.Message.EqualTo(says));
+
     // The scripts of releases 2.0.0 to 2026.12.0 carry no comment. Each row is a declaration and a row source they wrote.
     private static readonly object[] ReleasedScripts =
     [
@@ -84,7 +95,7 @@ public class GeneratedScriptContentTests
         Assert.Multiple(() =>
         {
             foreach (var wrong in new[] { "{\"Id\":1}", "null", "", "[{\"Id\":1}" })
-                Assert.That(() => Check(platform, script.Replace("~", wrong)), Throws.TypeOf<DataException>().With.Message.StartsWith("Populate T1.sql "), wrong);
+                Assert.That(() => Check(platform, script.Replace("~", wrong)), Throws.TypeOf<DataException>().With.Message.StartsWith("The data in Populate T1.sql "), wrong);
             // It does not name its columns, so its keys are not compared.
             foreach (var right in new[] { "[]", "[{\"id\":1,\"Name\":\"it''s\"}]" })
                 Assert.DoesNotThrow(() => Check(platform, script.Replace("~", right)), right);

@@ -74,6 +74,45 @@ public class DataScriptTests
             Assert.That(() => DataScript.Check(On("8.4.0"), platform, path, [Misspelled()]), Throws.TypeOf<DataException>().With.Message.StartsWith(starts), $"{platform}");
     }
 
+    // Releases before 2026.12.0 wrote no mark that lets a deploy rewrite the clause for these patches.
+    private static string Older(string data, string paths = "`t` LONGTEXT PATH '$.t'") =>
+        $"SET @json_data = '{data}';\nINSERT INTO x SELECT * FROM JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (`id` INT PATH '$.id', {paths})) AS jt;";
+
+    [TestCase("8.0.13")]
+    [TestCase("8.0.20-log")]
+    public void Check_RefusesANullInAnOlderScript_WhereJsonTableMisreadsIt(string version)
+    {
+        foreach (var preview in new[] { false, true })
+            Assert.That(() => DataScript.Check(On(version), Platform.MySQL, "Populate t.sql", [Older("""[{"id":1,"t":"a"},{"id":2,"t":null}]""")], preview),
+                Throws.TypeOf<DataException>().With.Message.EqualTo("The data in Populate t.sql has a null for column 't', in row 2, and the script reads it with JSON_TABLE, which on MySQL " +
+                    $"{version} does not read a Json null as NULL: a text column would get the text 'null' (MySQL fixed it in 8.0.21). No row was changed. " +
+                    "Generate the script again with this release's DataTongs."));
+        Assert.That(() => DataScript.Check(On(version), Platform.MySQL, null, [Older("""[{"t":null}]""")]), Throws.TypeOf<DataException>().With.Message.StartsWith("The data in the script has a null"));
+    }
+
+    [TestCase("`a b` LONGTEXT PATH '$.\"a b\"'", "a b")]
+    [TestCase("`it's` LONGTEXT PATH '$.\"it''s\"'", "it's")]
+    [TestCase("`q` LONGTEXT PATH '$.\"a\\\\\"b\"'", "a\"b")]
+    public void Check_KnowsAColumn_HoweverItsPathIsWritten(string path, string column)
+    {
+        var data = Newtonsoft.Json.JsonConvert.SerializeObject(new[] { new System.Collections.Generic.Dictionary<string, object> { [column] = null } });
+
+        Assert.That(() => DataScript.Check(On("8.0.15"), Platform.MySQL, "t.sql", [Older(data.Replace("\\", @"\\").Replace("'", "''"), path)]),
+            Throws.TypeOf<DataException>().With.Message.Contains($"null for column '{column}'"));
+    }
+
+    [TestCase("8.0.21", """[{"id":1,"t":null}]""", TestName = "AServerThatReadsANullRightly")]
+    [TestCase("8.0.15", """[{"id":1,"t":"null"},{"id":2}]""", TestName = "NoNull")]
+    [TestCase("8.0.15", """[{"id":1,"t":"a","note":null}]""", TestName = "ANullTheScriptDoesNotRead")]
+    [TestCase("8.0.15", """[{"id":1,"t":"PATH ''$.note''","note":null}]""", TestName = "APathInTheData")]
+    public void Check_LetsAnOlderScriptRun(string version, string data) =>
+        Assert.DoesNotThrow(() => DataScript.Check(On(version), Platform.MySQL, "t.sql", [Older(data)]));
+
+    [Test]
+    public void Check_LetsAMarkedScriptRun_WithANull() =>
+        Assert.DoesNotThrow(() => DataScript.Check(On("8.0.15"), Platform.MySQL, "t.sql",
+            ["SET @json_data = '[{\"b\":null}]';", Marked.Replace("@j,", "@json_data,")]));
+
     [TestCase(Platform.MySQL)]
     [TestCase(Platform.MariaDb)]
     public void BatchFor_CorrectsTheRowSourceOfAnEarlierRelease(Platform platform)

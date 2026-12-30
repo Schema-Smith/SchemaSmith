@@ -50,6 +50,12 @@ internal static class GeneratedScriptContent
         @"|decode\((elem ->> '(?<name>([^']|'')+)'|""\w+""\.""(?<name>([^""]|"""")+)""), 'base64'\)" +
         @"|FROM_BASE64\([^`()]*`(?<name>([^`]|``)+)`\)");
 
+    // The keys a JSON_TABLE reads. Scripts before 2026.12.0 have no mark that lets a deploy rewrite it.
+    private static readonly Regex JsonTablePath = Pattern(@"\bPATH '\$\.(?<key>([^'\\]|''|\\.)+)'");
+
+    /// <summary>What a script without a path is called in a refusal.</summary>
+    internal const string UnnamedScript = "The script";
+
     private static Regex Pattern(string pattern, RegexOptions options = RegexOptions.None) => new(pattern, options | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
 
     /// <summary>The comment to write before the data's literal; none for a script SchemaQuench builds and runs itself.</summary>
@@ -65,7 +71,8 @@ internal static class GeneratedScriptContent
     /// <summary>Refuses a script whose data is not a list of rows, or has a key that differs from a column only in case.</summary>
     /// <exception cref="DataException">Names the file that holds the data and what is wrong with it.</exception>
     /// <param name="preview">A preview resolves no query token, so data that still holds a token is left to the deploy.</param>
-    internal static void RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false)
+    /// <param name="misreadingMySql">The version of a MySQL server whose JSON_TABLE misreads a null, for a script that is sent as written; null otherwise.</param>
+    internal static void RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null)
     {
         var (data, rowSource) = Released[platform.GetBasePlatform()];
         if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
@@ -87,13 +94,27 @@ internal static class GeneratedScriptContent
         }
         if (literals.Count == 0) return;
         var types = TypesRead(platform, statements.ToString());
+        var keysRead = misreadingMySql == null ? null : JsonTablePath.Matches(statements.ToString()).Select(m => KeyOf(m.Groups["key"].Value)).ToHashSet(StringComparer.Ordinal);
         foreach (var (content, mark) in literals.Where(l => !preview || !Token.IsMatch(l.Content)))
         {
             var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
             var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
-            if ((DeliveredContent.ShapeProblem(content, isXml) ?? DeliveredContent.ValueProblem(content, isXml, types)) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
+            var inScript = mark?.File == null;
+            var source = !inScript ? file : file == UnnamedScript ? "The data in the script" : $"The data in {file}";
+            if ((DeliveredContent.ShapeProblem(content, isXml, inScript) ?? DeliveredContent.ValueProblem(content, isXml, types, inScript)) is { } problem)
+                throw new DataException($"{source} {problem} No row was changed.");
+            if (keysRead != null && !isXml && DeliveredContent.NullProblem(content, keysRead) is { } misread)
+                throw new DataException($"{source} {misread}, and the script reads it with JSON_TABLE, which on MySQL {misreadingMySql} does not read a Json null as NULL: " +
+                                        "a text column would get the text 'null' (MySQL fixed it in 8.0.21). No row was changed. Generate the script again with this release's DataTongs.");
             if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
         }
+    }
+
+    // A member of a JSON path in a string literal: name, or "a name" with its own escapes.
+    private static string KeyOf(string path)
+    {
+        var member = Literal(path + "'", 0, backslashEscapes: true).Text;
+        return member.StartsWith('"') ? member[1..^1].Replace("\\\"", "\"").Replace(@"\\", @"\") : member;
     }
 
     // What the script's own statements say of its columns.
