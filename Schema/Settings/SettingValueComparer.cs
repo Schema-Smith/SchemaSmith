@@ -35,6 +35,10 @@ public static class SettingValueComparer
         return Boolish(Unquote(declared), Unquote(current));
     }
 
+    // The limits are in the parameter's own unit; a real one can be written with an exponent, which sets no limit here.
+    internal static bool PostgreSqlIsWithin(string value, string unit, string min, string max) =>
+        InBaseUnits(value, unit) is { } quantity && !(quantity < InBaseUnits(min, unit)) && !(quantity > InBaseUnits(max, unit));
+
     private static decimal? InBaseUnits(string value, string unit)
     {
         var m = Quantity.Match(value ?? "");

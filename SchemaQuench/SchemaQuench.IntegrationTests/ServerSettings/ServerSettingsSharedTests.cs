@@ -96,6 +96,13 @@ public abstract class ServerSettingsSharedTests
         return cmd.ExecuteScalar();
     }
 
+    // The value extraction writes for a setting.
+    protected string Captured(string name)
+    {
+        using var cmd = _admin.CreateCommand();
+        return Descriptor().Enumerate(cmd, null).Single(s => s.Name == name).Value;
+    }
+
     protected void Exec(string sql)
     {
         using var cmd = _admin.CreateCommand();

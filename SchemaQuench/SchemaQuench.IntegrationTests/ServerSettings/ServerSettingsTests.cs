@@ -80,6 +80,28 @@ public class PostgreSqlServerSettingsTests : ServerSettingsSharedTests
         Exec("SELECT pg_reload_conf()");
     }
 
+    // The old line of postgresql.conf is the last one without an error while the new value waits, so the old one was captured.
+    [Test]
+    public void AValueWaitingForARestart_IsWhatExtractionCaptures()
+    {
+        Exec("COPY (SELECT 'max_connections = 110 # waiting test') TO PROGRAM 'cat >> \"$PGDATA/postgresql.conf\"'");
+        try
+        {
+            Exec("ALTER SYSTEM SET max_connections = 120");
+            Exec("SELECT pg_reload_conf()");
+            Assert.That(() => Scalar("SELECT pending_restart::text FROM pg_settings WHERE name = 'max_connections'"), Is.EqualTo("true").After(3000, 100));
+            Assert.That(Captured("max_connections"), Is.EqualTo("120"), "set with ALTER SYSTEM");
+
+            Exec("ALTER SYSTEM RESET max_connections");
+            Exec("SELECT pg_reload_conf()");
+            Assert.That(() => Captured("max_connections"), Is.EqualTo("110").After(3000, 100), "back to postgresql.conf");
+        }
+        finally
+        {
+            Exec("COPY (SELECT 1) TO PROGRAM 'sed -i \"/# waiting test/d\" \"$PGDATA/postgresql.conf\"'");
+        }
+    }
+
     // A login with its own value (ALTER ROLE) sees that value, not the server's; the step must compare and fix the server's.
     [Test]
     public void ALoginsOwnValue_DoesNotHideTheServers()

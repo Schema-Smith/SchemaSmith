@@ -265,23 +265,36 @@ public sealed class PostgreSqlServerParameterDescriptor : ISettingDescriptor
     public IEnumerable<CapturedSetting> Enumerate(IDbCommand cmd, string database)
     {
         var files = FileSettings(cmd);
-        foreach (var r in SettingSql.Rows(cmd, "SELECT name, setting, source, boot_val, unit FROM pg_settings"))
+        foreach (var r in SettingSql.Rows(cmd, "SELECT name, setting, source, boot_val, unit, CASE WHEN pending_restart THEN 1 ELSE 0 END, vartype, min_val, max_val, array_to_string(enumvals, ',') FROM pg_settings"))
         {
-            string value = null;
-            if (files != null) files.TryGetValue(r[0], out value);
+            var waiting = r[5] == "1";
+            // A value waiting for a restart carries the same error as an invalid one, so the server's word and the value decide.
+            var value = files?[r[0]].FirstOrDefault(l => l.Error == null || (waiting && CanHold(l.Value, r[4], r[6], r[7], r[8], r[9]))).Value;
             if (value == null && (r[2] == "command line" || (files == null && r[2] == "configuration file"))) value = r[1];
             var isDefault = value == null || SettingValueComparer.PostgreSql(value, r[3], r[4]);
-            yield return new CapturedSetting(Kind, r[0], value ?? r[1], isDefault, MachineIdentity.Contains(r[0]) || InitdbChoices.Contains(r[0]));
+            // With no line left, a restart brings back the built-in value.
+            yield return new CapturedSetting(Kind, r[0], value ?? (waiting && files != null ? r[3] : r[1]), isDefault, MachineIdentity.Contains(r[0]) || InitdbChoices.Contains(r[0]));
         }
     }
 
-    // The last valid line for each parameter across the configuration files, or null when the login cannot read them.
-    private static Dictionary<string, string> FileSettings(IDbCommand cmd)
+    private static readonly string[] Booleans = ["true", "false", "yes", "no", "on", "off", "1", "0"];
+
+    // A text is taken as it is: only the server can judge it.
+    private static bool CanHold(string value, string unit, string type, string min, string max, string choices) => type switch
+    {
+        "bool" => value.Length > 0 && !value.Equals("o", StringComparison.OrdinalIgnoreCase) && Booleans.Any(b => b.StartsWith(value, StringComparison.OrdinalIgnoreCase)),
+        "enum" => choices.Split(',').Contains(value, StringComparer.OrdinalIgnoreCase),
+        "integer" or "real" => SettingValueComparer.PostgreSqlIsWithin(value, unit, min, max),
+        _ => true
+    };
+
+    // Each parameter's lines across the configuration files, the last first, or null when the login cannot read them.
+    private static ILookup<string, (string Value, string Error)> FileSettings(IDbCommand cmd)
     {
         try
         {
-            return SettingSql.Rows(cmd, "SELECT DISTINCT ON (lower(name)) lower(name), setting FROM pg_file_settings WHERE error IS NULL ORDER BY lower(name), seqno DESC")
-                .ToDictionary(r => r[0], r => r[1], StringComparer.OrdinalIgnoreCase);
+            return SettingSql.Rows(cmd, "SELECT name, setting, error FROM pg_file_settings WHERE name IS NOT NULL AND setting IS NOT NULL ORDER BY seqno DESC")
+                .ToLookup(r => r[0], r => (r[1], r[2]), StringComparer.OrdinalIgnoreCase);
         }
         catch (DbException)
         {

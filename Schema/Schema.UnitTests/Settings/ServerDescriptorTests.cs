@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Data;
@@ -234,5 +235,88 @@ public class ServerDescriptorTests
         var (cmd, sql, _) = Recorder();
         Assert.That(() => new MySqlVariableDescriptor(Platform.MySQL, 8).Apply(cmd, "x; DROP", "1", null), Throws.InstanceOf<SettingValueException>());
         Assert.That(sql, Is.Empty);
+    }
+
+    // The lines are what a PostgreSQL 17 server reported: a value waiting for a restart carries the same error as an invalid
+    // one, and only pending_restart tells them apart.
+    private const string NotApplied = "setting could not be applied";
+
+    private static CapturedSetting Captured(string[] parameter, params string[][] fileLines)
+    {
+        var cmd = Substitute.For<IDbCommand>();
+        cmd.ExecuteReader().Returns(_ => Reader(cmd.CommandText.Contains("pg_file_settings") ? fileLines : [parameter]));
+        return new PostgreSqlServerParameterDescriptor().Enumerate(cmd, null).Single();
+    }
+
+    private static IDataReader Reader(string[][] rows)
+    {
+        var table = new DataTable();
+        foreach (var i in Enumerable.Range(0, rows.Length == 0 ? 1 : rows[0].Length)) table.Columns.Add($"c{i}", typeof(string));
+        foreach (var row in rows) table.Rows.Add(row.Cast<object>().ToArray());
+        return table.CreateDataReader();
+    }
+
+    private static string[] MaxConnections(string running, bool waiting) =>
+        ["max_connections", running, "configuration file", "100", null, waiting ? "1" : "0", "integer", "1", "262143", null];
+
+    [Test]
+    public void AParameterWaitingForARestart_IsCapturedAtItsNewValue_NotAtTheOneBeforeIt()
+    {
+        var captured = Captured(MaxConnections("110", true), ["max_connections", "150", NotApplied], ["max_connections", "110", null]);
+
+        Assert.That((captured.Value, captured.IsDefault), Is.EqualTo(("150", false)));
+    }
+
+    [Test]
+    public void AParameterWaitingToGoBack_IsCapturedAtWhatItGoesBackTo([Values] bool toAFile)
+    {
+        var captured = toAFile ? Captured(MaxConnections("150", true), ["max_connections", "120", NotApplied]) : Captured(MaxConnections("150", true));
+
+        Assert.That((captured.Value, captured.IsDefault), Is.EqualTo((toAFile ? "120" : "100", !toAFile)));
+    }
+
+    // The server would not start with it, so it is not a value to deploy elsewhere.
+    [TestCase("abc", false)]
+    [TestCase("abc", true)]
+    [TestCase("9999999", true)]
+    [TestCase("0", true)]
+    public void AnInvalidLine_IsPassedOver_AlsoWhileAValidOneWaits(string invalid, bool waiting)
+    {
+        var captured = Captured(MaxConnections("110", waiting), ["max_connections", invalid, NotApplied], ["max_connections", "150", null]);
+
+        Assert.That(captured.Value, Is.EqualTo("150"));
+    }
+
+    [TestCase("bool", null, "maybe", "on", "on")]
+    [TestCase("bool", null, "TRUE", "off", "TRUE")]
+    [TestCase("bool", null, "o", "off", "off")]
+    [TestCase("enum", "minimal,replica,logical", "most", "replica", "replica")]
+    [TestCase("enum", "minimal,replica,logical", "Logical", "replica", "Logical")]
+    [TestCase("string", null, "pg_stat_statements", "", "pg_stat_statements")]
+    public void AWaitingLine_CountsWhenTheParameterCanHoldIt(string type, string values, string last, string before, string expected)
+    {
+        var captured = Captured(["p", "x", "configuration file", "y", null, "1", type, null, null, values], ["p", last, NotApplied], ["p", before, null]);
+
+        Assert.That(captured.Value, Is.EqualTo(expected));
+    }
+
+    // A text can always be held, so only the server's word that nothing waits tells a refused one apart.
+    [Test]
+    public void ATextTheServerRefused_IsPassedOver()
+    {
+        var captured = Captured(["log_filename", "a.log", "configuration file", "b.log", null, "0", "string", null, null, null], ["log_filename", "refused", NotApplied], ["log_filename", "a.log", null]);
+
+        Assert.That(captured.Value, Is.EqualTo("a.log"));
+    }
+
+    // The limits are in the parameter's own unit, 8 kB here.
+    [TestCase("1GB", "1GB")]
+    [TestCase("64kB", "128MB")]
+    public void AWaitingQuantity_IsMeasuredInItsUnit(string last, string expected)
+    {
+        var captured = Captured(["shared_buffers", "16384", "configuration file", "16384", "8kB", "1", "integer", "16", "1073741823", null],
+            ["shared_buffers", last, NotApplied], ["shared_buffers", "128MB", null]);
+
+        Assert.That(captured.Value, Is.EqualTo(expected));
     }
 }
