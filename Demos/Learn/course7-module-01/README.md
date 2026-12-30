@@ -92,14 +92,15 @@ five-way no-op. Re-running the whole fleet is always safe.
 
 ## Step 4: Onboard a new tenant — no package change
 
-A new customer signs up. Stand up their database (the line for your engine):
+A new customer signs up. Stand up their database (the line for your engine). `lab_confirm_db` runs a plain
+`CREATE DATABASE` and marks the result as the lab's, so on your own server the clean-up drops only what the lab made:
 
 ```bash
 # from course7-module-01
-../lab-sql.sh sqlserver master "CREATE DATABASE [fleet_tenant_006]"
-../lab-sql.sh postgres postgres "CREATE DATABASE fleet_tenant_006"
-../lab-sql.sh mysql information_schema "CREATE DATABASE IF NOT EXISTS fleet_tenant_006"
-../lab-sql.sh mariadb information_schema "CREATE DATABASE IF NOT EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_confirm_db sqlserver fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_confirm_db postgres fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_confirm_db mysql fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_confirm_db mariadb fleet_tenant_006'
 ```
 
 Deploy again — you edit nothing:
@@ -117,10 +118,10 @@ tenants, and Module 3 onboards `006` itself, so it must not exist when you start
 
 ```bash
 # from course7-module-01
-../lab-sql.sh sqlserver master "IF DB_ID('fleet_tenant_006') IS NOT NULL BEGIN ALTER DATABASE [fleet_tenant_006] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [fleet_tenant_006] END"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS fleet_tenant_006"
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS fleet_tenant_006"
+bash -c '. ../lab-sql.sh && lab_remove_db sqlserver fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_remove_db postgres fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_remove_db mysql fleet_tenant_006'
+bash -c '. ../lab-sql.sh && lab_remove_db mariadb fleet_tenant_006'
 ```
 
 ## Step 5: Tenants that differ — a value each database answers for itself

@@ -74,6 +74,17 @@ for n in 001 002 003; do ../lab-sql.sh mariadb fleet_tenant_$n "SELECT Version F
 # → 1.0.0
 ```
 
+The deploy made `fleet_control`, so it doesn't carry the lab's mark yet. Add it now (the line for your engine): on your
+own server, the clean-up drops only a database that has it.
+
+```bash
+# from course7-module-09
+bash -c '. ../lab-sql.sh && lab_add_stamp sqlserver fleet_control'
+bash -c '. ../lab-sql.sh && lab_add_stamp postgres fleet_control'
+bash -c '. ../lab-sql.sh && lab_add_stamp mysql fleet_control'
+bash -c '. ../lab-sql.sh && lab_add_stamp mariadb fleet_control'
+```
+
 ## Step 3: Onboard a tenant with a line in the package
 
 Add `fleet_tenant_004` to the registry's content file, as a fourth row:
@@ -178,10 +189,10 @@ before you run another Course 7 lab:
 
 ```bash
 # from course7-module-09
-../lab-sql.sh sqlserver master "IF DB_ID('fleet_control') IS NOT NULL BEGIN ALTER DATABASE [fleet_control] SET SINGLE_USER WITH ROLLBACK IMMEDIATE; DROP DATABASE [fleet_control] END"
-../lab-sql.sh postgres postgres "DROP DATABASE IF EXISTS fleet_control"
-../lab-sql.sh mysql information_schema "DROP DATABASE IF EXISTS fleet_control"
-../lab-sql.sh mariadb information_schema "DROP DATABASE IF EXISTS fleet_control"
+bash -c '. ../lab-sql.sh && lab_remove_db sqlserver fleet_control'
+bash -c '. ../lab-sql.sh && lab_remove_db postgres fleet_control'
+bash -c '. ../lab-sql.sh && lab_remove_db mysql fleet_control'
+bash -c '. ../lab-sql.sh && lab_remove_db mariadb fleet_control'
 ```
 
 ## Per-engine notes

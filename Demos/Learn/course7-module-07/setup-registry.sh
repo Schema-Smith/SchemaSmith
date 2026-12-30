@@ -13,6 +13,8 @@
 # registries on your own server without ever touching a same-named database it didn't
 # create.
 #
+# Name one engine (sqlserver, postgres, mysql or mariadb) to set up that engine only.
+#
 # --reset drops and recreates the three registry databases (re-seeded). Only databases the
 # labs created are ever dropped -- see lab_remove_db.
 set -u
@@ -21,7 +23,14 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 . "$SCRIPT_DIR/../lab-sql.sh"
 
 reset=0
-[ "${1:-}" = "--reset" ] && reset=1
+only=''
+for arg in "$@"; do
+  case "$arg" in
+    --reset) reset=1 ;;
+    sqlserver|postgres|mysql|mariadb) only="$arg" ;;
+    *) echo "usage: setup-registry.sh [sqlserver|postgres|mysql|mariadb] [--reset]" >&2; exit 2 ;;
+  esac
+done
 
 fail=0
 
@@ -169,6 +178,13 @@ seed_engine() {
 }
 
 engines="$(lab_engines)" || exit 1
+if [ -n "$only" ]; then
+  if ! printf '%s\n' "$engines" | grep -qx "$only"; then
+    echo "'$only' isn't the engine your own server is set up for ($engines). Re-run use-my-server.sh, or leave the name out." >&2
+    exit 1
+  fi
+  engines="$only"
+fi
 n_engines=0
 for engine in $engines; do
   seed_engine "$engine"

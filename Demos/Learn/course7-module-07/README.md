@@ -24,7 +24,8 @@ points at is itself a table you query, not a literal value.
 
   ```bash
   # from course7-module-07
-  ./setup-registry.sh
+  ./setup-registry.sh            # every engine
+  ./setup-registry.sh postgres   # or just yours: sqlserver, postgres, mysql or mariadb
   ```
 - The CLI is on your PATH — `schemaquench --version` answers **2.7.0** or later.
 
@@ -195,20 +196,21 @@ sentence: the registry decides, not the catalog.
 
 ## Cleanup
 
-Reset the three registries back to their seeded baseline:
+Reset the three registries back to their seeded baseline (add your engine's name to reset only that one):
 
 ```bash
 # from course7-module-07
 ./setup-registry.sh --reset
 ```
 
-Or drop them by hand on any one engine:
+Or drop them (the line for your engine):
 
 ```bash
 # from course7-module-07
-../lab-sql.sh sqlserver master "DROP DATABASE FleetRegistry_Dev"
-../lab-sql.sh sqlserver master "DROP DATABASE FleetRegistry_Prod"
-../lab-sql.sh sqlserver master "DROP DATABASE FleetRegistry_Empty"
+bash -c '. ../lab-sql.sh && for d in FleetRegistry_Dev FleetRegistry_Prod FleetRegistry_Empty; do lab_remove_db sqlserver $d; echo; done'
+bash -c '. ../lab-sql.sh && for d in fleetregistry_dev fleetregistry_prod fleetregistry_empty; do lab_remove_db postgres $d; echo; done'
+bash -c '. ../lab-sql.sh && for d in fleetregistry_dev fleetregistry_prod fleetregistry_empty; do lab_remove_db mysql $d; echo; done'
+bash -c '. ../lab-sql.sh && for d in fleetregistry_dev fleetregistry_prod fleetregistry_empty; do lab_remove_db mariadb $d; echo; done'
 ```
 
 ## The principle

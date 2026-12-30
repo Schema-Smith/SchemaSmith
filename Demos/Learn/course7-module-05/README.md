@@ -75,11 +75,12 @@ damage, which the engine's error will confirm.
 
 Deploy the `after/` package fleet-wide. The settings file already wires `ArtifactPath` and
 `CheckpointDirectory`. Add `--WriteDebugSql`, because Step 4 reads the SQL each failed phase ran — debug SQL is
-written only when you ask for it, since it holds every token's real value:
+written only when you ask for it, since it holds every token's real value. `--LogPath` puts the logs beside the
+package, where Step 4 opens them; without it they land beside the tool itself:
 
 ```bash
 # from course7-module-05/<engine>
-schemaquench --ConfigFile:quench.settings.after.json --WriteDebugSql
+schemaquench --ConfigFile:quench.settings.after.json --WriteDebugSql --LogPath:"$PWD/logs"
 ```
 
 (On a real incident you usually find out you want it after the fact: without the switch, the line under each
@@ -105,7 +106,7 @@ This is the diagnostic work. Start with the fast fleet-triage read, then go deep
 
 ### 4a) Read Failures.log first
 
-Open `logs/SchemaQuench - Failures.log`. It opens with the count, then one
+Open `logs/SchemaQuench - Failures.log` in your engine's folder. It opens with the count, then one
 block per failed tenant — error, phase trail, and artifact pointer all in one place:
 
 ```
@@ -212,7 +213,7 @@ that succeeded skip past all their already-completed steps instantly.
 
 ```bash
 # from course7-module-05/<engine>
-schemaquench --ConfigFile:quench.settings.after.json --ResumeQuench
+schemaquench --ConfigFile:quench.settings.after.json --ResumeQuench --LogPath:"$PWD/logs"
 ```
 
 On SQL Server:
@@ -268,10 +269,10 @@ checkpoint files automatically; if you bailed out early, remove leftover directo
 
 ```bash
 # from course7-module-05
-rm -rf sqlserver/checkpoints sqlserver/artifacts
-rm -rf postgres/checkpoints postgres/artifacts
-rm -rf mysql/checkpoints mysql/artifacts
-rm -rf mariadb/checkpoints mariadb/artifacts
+rm -rf sqlserver/checkpoints sqlserver/artifacts sqlserver/logs
+rm -rf postgres/checkpoints postgres/artifacts postgres/logs
+rm -rf mysql/checkpoints mysql/artifacts mysql/logs
+rm -rf mariadb/checkpoints mariadb/artifacts mariadb/logs
 ```
 
 ## The principle
