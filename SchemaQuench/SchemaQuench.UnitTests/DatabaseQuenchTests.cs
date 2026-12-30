@@ -3274,6 +3274,55 @@ public class DatabaseQuenchTests
         return (quench, dropping, other, cmd, () => reads);
     }
 
+    // The preview said "would deliver" for a script the deploy refuses.
+    [Test]
+    public void AMergeScriptTheDeployRefuses_FailsThePreviewToo([Values("Setup", "TableData", "After", "After, drift check")] string folder)
+    {
+        Schema.Utility.LogFactory.Clear();
+        try
+        {
+            var log = new List<string>();
+            var progressLog = Substitute.For<log4net.ILog>();
+            progressLog.When(l => l.Info(Arg.Any<object>())).Do(ci => log.Add(ci.Arg<object>().ToString()));
+            progressLog.When(l => l.Error(Arg.Any<object>())).Do(ci => log.Add(ci.Arg<object>().ToString()));
+            Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+            Schema.Utility.LogFactory.Register("ErrorLog", Substitute.For<log4net.ILog>());
+            var quench = new DatabaseQuench(new Product { Name = "P", Platform = Platform.SqlServer }, new Template { Name = "T" },
+                new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, TrackRunOnceMigrations = false, Drift = folder.Contains("drift") }, null) { WhatIf = new WhatIfCapture() };
+            static SqlScript Script(string name, string data) => new()
+            {
+                Name = name, FilePath = $"Scripts/{name}",
+                Batches = { $"DECLARE @v_json NVARCHAR(MAX) = N'{data}';\nMERGE INTO t USING (SELECT 1 FROM OPENJSON(@v_json)\nWITH (Id INT)) AS Source" }
+            };
+            List<SqlScript> scripts = [Script("good.sql", "[]"), Script("bad.sql", "{\"Id\":1}")];
+
+            // It lists which scripts were deployed, and reads no data.
+            if (folder.Contains("drift"))
+            {
+                Assert.DoesNotThrow(() => quench.WhatIfLogTemplateScripts(null, "After", scripts, DatabaseScriptSlot.After));
+                return;
+            }
+
+            var failed = Assert.Throws<ScriptQuenchException>(() =>
+            {
+                if (folder == "Setup") quench.WhatIfLogSetupScripts(scripts);
+                else if (folder == "TableData") quench.WhatIfLogTableDataScripts(scripts);
+                else quench.WhatIfLogTemplateScripts(null, "After", scripts, DatabaseScriptSlot.After);
+            });
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(failed!.Failures.Single().ToString(), Does.Contain("bad.sql"));
+                Assert.That(log, Has.Some.Contains("Unable to quench").And.Contains("bad.sql").And.Contains("holds one Json object"), string.Join("\n", log));
+                Assert.That(quench.WhatIf.Snapshot().Select(r => r.Script), Has.Some.Contains("good.sql").And.None.Contains("bad.sql"));
+            });
+        }
+        finally
+        {
+            Schema.Utility.LogFactory.Clear();
+        }
+    }
+
     [Test]
     public void ACaptureRefusal_DoesNotOutliveARead_ThatWorksOnALaterPass_OfTheDeploy()
     {

@@ -2735,6 +2735,9 @@ public class ProductQuench
         {
             if (IsWhatIfOnly)
             {
+                // The deploy refuses this script and fails; left not done, it is reported below as the deploy reports it.
+                try { if (!IsDrift) GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches, preview: true); }
+                catch (DataException ex) { script.Error = ex; continue; }
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");
                 _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
                 script.HasBeenQuenched = true;
@@ -2747,7 +2750,7 @@ public class ProductQuench
             try
             {
                 script.CheckForUnresolvedTokens(initDb, serverMsg, _progressLog.Warn);
-                GeneratedScriptContent.RefuseMisspelledKeys(_product.Platform, script.LogPath, script.Batches);
+                GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches);
                 for (var i = 0; i < (_runScriptsTwice ? 2 : 1); i++)
                 {
                     for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)

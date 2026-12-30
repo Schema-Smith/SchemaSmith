@@ -13,7 +13,7 @@ public class GeneratedScriptContentTests
     private const string Path = @"C:\Package\Templates\Main\Table Data\Populate T1.sql";
     private static readonly string[] Columns = ["Id", "Name", "Shape"];
 
-    private static void Check(Platform platform, params string[] batches) => GeneratedScriptContent.RefuseMisspelledKeys(platform, Path, batches);
+    private static void Check(Platform platform, params string[] batches) => GeneratedScriptContent.RefuseUndeliverable(platform, Path, batches);
 
     private static string Mark(bool tokenized = true, params string[] keys) => GeneratedScriptContent.MarkFor("T1.tabledata", tokenized, Columns, keys);
 
@@ -67,9 +67,67 @@ public class GeneratedScriptContentTests
         Assert.That(() => Check(Platform.SqlServer, $"= {Mark()}N'{data}'"),
             Throws.TypeOf<DataException>().With.Message.StartsWith("T1.tabledata ").And.Message.Contains(says).And.Message.EndsWith("No row was changed."));
 
+    // The scripts of releases 2.0.0 to 2026.12.0 carry no comment. Each row is a declaration and a row source they wrote.
+    private static readonly object[] ReleasedScripts =
+    [
+        new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = '~';\nMERGE INTO t USING (\n  SELECT [Id]\n    FROM OPENJSON(@v_json)\n    WITH (\n [Id] INT)\n) AS Source" },
+        new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'~';\r\nMERGE INTO t USING (\r\n  SELECT [Id]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n [Id] INT)\r\n) AS Source" },
+        new object[] { Platform.PostgreSQL, "DO $$\nDECLARE\n  v_json JSON = '~';\nBEGIN\nWITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT 1" },
+        new object[] { Platform.MySQL, "SET @json_data = '~';\n\nINSERT INTO t SELECT * FROM JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (Id INT PATH '$.Id')) AS jt" },
+        new object[] { Platform.MariaDb, "SET @json_data = '~';\n\nINSERT INTO t SELECT JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].Id')) FROM _ss_seq" },
+    ];
+
+    [TestCaseSource(nameof(ReleasedScripts))]
+    public void AScriptOfAnEarlierRelease_IsRefusedForDataThatIsNotAListOfRows(Platform platform, string script)
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var wrong in new[] { "{\"Id\":1}", "null", "", "[{\"Id\":1}" })
+                Assert.That(() => Check(platform, script.Replace("~", wrong)), Throws.TypeOf<DataException>().With.Message.StartsWith("Populate T1.sql "), wrong);
+            // It does not name its columns, so its keys are not compared.
+            foreach (var right in new[] { "[]", "[{\"id\":1,\"Name\":\"it''s\"}]" })
+                Assert.DoesNotThrow(() => Check(platform, script.Replace("~", right)), right);
+        });
+    }
+
+    [TestCase(Platform.SqlServer, "DECLARE @v_xml XML = '~';\nMERGE INTO t USING (SELECT 1 FROM @v_xml.nodes('/rows/row') AS Src(n)) AS Source")]
+    [TestCase(Platform.PostgreSQL, "MERGE INTO t USING (SELECT x.* FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '~') COLUMNS a int) AS x) s")]
+    public void AnXmlScriptOfAnEarlierRelease_IsRefusedForAnotherDocument(Platform platform, string script)
+    {
+        Assert.That(() => Check(platform, script.Replace("~", "<table><row/></table>")), Throws.TypeOf<DataException>().With.Message.Contains("root element <table>"));
+        Assert.DoesNotThrow(() => Check(platform, script.Replace("~", "<rows><row><c n=\"Id\">1</c></row></rows>")));
+    }
+
+    // MySQL and MariaDB scripts are run statement by statement, so the data and the row source are in different batches.
     [Test]
-    public void AScriptWithoutTheComment_IsNotRead() =>
-        Assert.DoesNotThrow(() => Check(Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'[{\"id\":1}]';"));
+    public void TheDataAndTheRowSource_MayBeInDifferentBatches() =>
+        Assert.That(() => Check(Platform.MySQL, "SET @json_data = 'null'", "INSERT INTO t SELECT * FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (a INT PATH '$.a')) AS jt"),
+            Throws.TypeOf<DataException>());
+
+    // A script written by hand can use the same names for a document of its own.
+    [TestCase(Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'{\"a\":1}'; SELECT JSON_VALUE(@v_json, '$.a')")]
+    [TestCase(Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'{\"a\":1}'; SELECT * FROM OPENJSON(@v_json) WITH (a INT)")]
+    [TestCase(Platform.PostgreSQL, "DO $$ DECLARE v_json JSON = '{\"a\":1}'; BEGIN PERFORM v_json->>'a'; END $$")]
+    [TestCase(Platform.MySQL, "SET @json_data = '{\"a\":1}'; SELECT JSON_EXTRACT(@json_data, '$.a')")]
+    public void AScriptWrittenByHand_IsNotRead(Platform platform, string script) => Assert.DoesNotThrow(() => Check(platform, script));
+
+    // A row can hold the text of such a script.
+    [Test]
+    public void AScriptInsideTheData_IsNotTheData()
+    {
+        const string script = "DECLARE @v_json NVARCHAR(MAX) = N'[{\"Id\":1,\"Name\":\"DECLARE @v_json NVARCHAR(MAX) = N''null'';\"}]';\nMERGE INTO t USING (SELECT 1 FROM OPENJSON(@v_json)\nWITH (Id INT)) AS Source";
+
+        Assert.DoesNotThrow(() => Check(Platform.SqlServer, script));
+    }
+
+    // A preview resolves no query token, so data that still holds one is not known yet.
+    [TestCase("{{Rows}}", true, false)]
+    [TestCase("[{\"Id\":{{NextId}}}]", true, false)]
+    [TestCase("{{Rows}}", false, true)]
+    [TestCase("null", true, true)]
+    public void DataThatStillHoldsAToken_IsLeftToTheDeploy(string data, bool preview, bool refused) =>
+        Assert.That(() => GeneratedScriptContent.RefuseUndeliverable(Platform.SqlServer, Path, [$"= {Mark()}N'{data}'"], preview),
+            refused ? Throws.TypeOf<DataException>() : Throws.Nothing);
 
     // Every backslash is doubled for the MySQL literal. Read as two, the escaped quote ends its value, the data is no longer
     // JSON, and the key after it goes unseen.

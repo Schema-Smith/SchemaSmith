@@ -18,12 +18,29 @@ namespace Schema.Utility;
 /// The data in a merge script DataTongs wrote. The script's SQL reads each key exactly, so a key respelled by hand in another
 /// case was read as no value and its column was set to NULL. A comment before the data names the columns, and SchemaQuench
 /// compares the keys with them before the script's first statement: MySQL has no statement that stops a script by name.
+/// The scripts of releases before that comment are known by the way they declare the data and read it; their data has to be
+/// a list of rows too, and their keys are not compared, since the script does not say what its columns are.
 /// </summary>
 internal static class GeneratedScriptContent
 {
     private sealed record Mark(string File, string[] Columns, string[] OtherKeys);
 
-    private static readonly Regex MarkedLiteral = new(@"/\*ss-content-keys:([A-Za-z0-9+/=]+)\*/\s*N?'", RegexOptions.CultureInvariant, TimeSpan.FromSeconds(10));
+    private const string MarkComment = @"/\*ss-content-keys:(?<mark>[A-Za-z0-9+/=]+)\*/\s*N?'";
+    private static readonly Regex MarkedLiteral = Pattern(MarkComment);
+    private static readonly Regex Token = Pattern(@"\{\{[^{}]+\}\}");
+
+    // For each engine, how a released script declares its data, and the row source that shows DataTongs wrote it.
+    private static readonly Dictionary<Platform, (Regex Data, Regex RowSource)> Released = new()
+    {
+        [Platform.SqlServer] = (Pattern(MarkComment + @"|DECLARE @v_json NVARCHAR\(MAX\) = N?'|DECLARE @v_xml XML = N?'"),
+            Pattern(@"(?:OPENJSON\(@v_json\)\s+WITH\s*\(|@v_xml\.nodes\('/rows/row'\))[\s\S]*?\) AS Source\b")),
+        [Platform.PostgreSQL] = (Pattern(MarkComment + @"|\bv_json JSON = '|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '"),
+            Pattern(@"my_tables\(arr\) AS \(VALUES\(v_json::JSON\)\)|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '")),
+        [Platform.MySQL] = (Pattern(MarkComment + "|SET @json_data = '"),
+            Pattern(@"JSON_TABLE\(\s*@json_data,\s*'\$\[\*\]'|JSON_EXTRACT\(@json_data, CONCAT\('\$\[', _ss_seq\.i")),
+    };
+
+    private static Regex Pattern(string pattern) => new(pattern, RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
 
     /// <summary>The comment to write before the data's literal; none for a script SchemaQuench builds and runs itself.</summary>
     /// <param name="contentFileToken">The file the data is read from when the script runs.</param>
@@ -37,18 +54,28 @@ internal static class GeneratedScriptContent
 
     /// <summary>Refuses a script whose data is not a list of rows, or has a key that differs from a column only in case.</summary>
     /// <exception cref="DataException">Names the file that holds the data and what is wrong with it.</exception>
-    internal static void RefuseMisspelledKeys(Platform platform, string scriptPath, IEnumerable<string> batches)
+    /// <param name="preview">A preview resolves no query token, so data that still holds a token is left to the deploy.</param>
+    internal static void RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false)
     {
+        var (data, rowSource) = Released[platform.GetBasePlatform()];
+        if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
         foreach (var batch in batches)
-            foreach (Match match in MarkedLiteral.Matches(batch))
+        {
+            // From the end of one literal to the next: a row's own text can hold the text of such a script.
+            var from = 0;
+            while (data.Match(batch, from) is { Success: true } match)
             {
-                var mark = JsonConvert.DeserializeObject<Mark>(Encoding.UTF8.GetString(Convert.FromBase64String(match.Groups[1].Value)), JsonText.Settings());
-                var content = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
-                var file = mark.File ?? Path.GetFileName(scriptPath);
+                (var content, from) = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
+                if (preview && Token.IsMatch(content)) continue;
+                var mark = match.Groups["mark"] is { Success: true, Value: var written }
+                    ? JsonConvert.DeserializeObject<Mark>(Encoding.UTF8.GetString(Convert.FromBase64String(written)), JsonText.Settings())
+                    : null;
+                var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
                 var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
                 if (DeliveredContent.ShapeProblem(content, isXml) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
-                ContentKeys.RefuseMisspelled(content, isXml, mark.Columns, mark.OtherKeys, file);
+                if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
             }
+        }
     }
 
     /// <summary>
@@ -70,10 +97,12 @@ internal static class GeneratedScriptContent
         }
     }
 
-    private static string Literal(string sql, int from, bool backslashEscapes)
+    // The literal's text, and the position after its closing quote.
+    private static (string Text, int End) Literal(string sql, int from, bool backslashEscapes)
     {
         var text = new StringBuilder();
-        for (var i = from; i < sql.Length; i++)
+        var i = from;
+        for (; i < sql.Length; i++)
         {
             if (sql[i] == '\'' && (i + 1 == sql.Length || sql[++i] != '\'')) break;
             if (sql[i] == '\\' && backslashEscapes && i + 1 < sql.Length)
@@ -81,6 +110,6 @@ internal static class GeneratedScriptContent
             else
                 text.Append(sql[i]);
         }
-        return text.ToString();
+        return (text.ToString(), Math.Min(i, sql.Length));
     }
 }

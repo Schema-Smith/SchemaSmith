@@ -267,6 +267,52 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // The engines read these as no rows, or as a row of NULLs, and a deleting delivery emptied the table at exit 0.
+    [Test]
+    public void AContentFileThatIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow()
+    {
+        DeployWithOneRow();
+        foreach (var (content, encoding) in new[]
+                 {
+                     ("{\"id\":1,\"u\":5,\"n\":9}", "Json"), ("null", "Json"), ("[null]", "Json"), ("[{\"id\":1,\"u\":5,\"n\":9}", "Json"),
+                     ("<table><row><c n=\"id\">1</c></row></table>", "Xml"), ("<rows xmlns=\"urn:x\"><row><c n=\"id\">1</c></row></rows>", "Xml"),
+                 })
+        {
+            WriteTables("Insert/Update/Delete", content, $", \"ContentEncoding\": \"{encoding}\"");
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"), $"{content}, whatIf {whatIf}");
+                Assert.That(run.Log, Has.Some.Contains("row.tabledata").And.Contains($"{encoding} content file"), $"{content}, whatIf {whatIf}");
+            }
+        }
+
+        WriteTables("Insert/Update/Delete", "[]");
+        Deploy(deliverData: true, updateTables: false);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero, "an empty list is a list, and this delivery deletes");
+    }
+
+    [Test]
+    public void AGeneratedScriptWhoseDataIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow([Values] bool ofAnEarlierRelease,
+        [Values("{\"id\":1,\"u\":5,\"n\":9}", "null")] string data)
+    {
+        var refused = DeployGeneratedScript(tokenized: true, isXml: false, TwoRows, expectSuccess: false, _ => data, editScript: script =>
+        {
+            Assert.That(script, Does.Contain("/*ss-content-keys:"), "setup: this release's script has the comment");
+            return ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script;
+        });
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+
+        var says = Does.Contain("Unable to quench").And.Contain(ofAnEarlierRelease ? "Populate row.sql holds" : Prefix + "row.tabledata holds");
+        Assert.Multiple(() =>
+        {
+            Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+            Assert.That(refused.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", refused.Log));
+            Assert.That(preview.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", preview.Log));
+        });
+    }
+
     [Test]
     public void AGeneratedScriptWhoseRowsLeaveAKeyOutOrHoldOneMore_IsDeployed()
     {

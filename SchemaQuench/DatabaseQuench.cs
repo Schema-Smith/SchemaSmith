@@ -3457,6 +3457,24 @@ ORDER BY po.ObjectName"
         ChangeAudit.MarkInstrumented();
     }
 
+    private void RefuseBeforeItRuns(SqlScript script, bool preview)
+    {
+        // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
+        if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
+            && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
+            throw new InvalidOperationException(refusal);
+        GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches, preview);
+    }
+
+    // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
+    private bool RefusedInPreview(SqlScript script)
+    {
+        try { RefuseBeforeItRuns(script, preview: true); }
+        catch (DataException ex) { script.Error = ex; }
+        catch (InvalidOperationException ex) { script.Error = ex; }
+        return script.Error != null;
+    }
+
     internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true)
     {
         // The script's own file is not resolved SQL: its artifact, when one is written, is reported with the failure.
@@ -3469,11 +3487,7 @@ ORDER BY po.ObjectName"
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
-            // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
-            if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
-                && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
-                throw new InvalidOperationException(refusal);
-            GeneratedScriptContent.RefuseMisspelledKeys(_product.Platform, script.LogPath, script.Batches);
+            RefuseBeforeItRuns(script, preview: false);
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
@@ -4799,16 +4813,19 @@ ORDER BY po.ObjectName"
         }
     }
 
-    private void WhatIfLogSetupScripts(List<SqlScript> scripts)
+    internal void WhatIfLogSetupScripts(List<SqlScript> scripts)
     {
         var entries = new List<WhatIfConsoleEntry>();
+        var refused = new List<SqlScript>();
         foreach (var script in scripts)
         {
+            if (RefusedInPreview(script)) { refused.Add(script); continue; }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
             WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        LogScriptErrors(refused);
     }
 
     internal static bool ShouldAlwaysRun(string scriptName) => AlwaysMarker.RunsEveryTime(scriptName);
@@ -5382,16 +5399,19 @@ ORDER BY po.ObjectName"
             ChangeAudit?.Record("dataDelivery", label, "delivered", target: AuditTarget);
     }
 
-    private void WhatIfLogTableDataScripts(List<SqlScript> scripts)
+    internal void WhatIfLogTableDataScripts(List<SqlScript> scripts)
     {
         var entries = new List<WhatIfConsoleEntry>();
+        var refused = new List<SqlScript>();
         foreach (var script in scripts)
         {
+            if (RefusedInPreview(script)) { refused.Add(script); continue; }
             entries.Add(new WhatIfConsoleEntry("deliver", "DELIVER", Path.GetFileNameWithoutExtension(script.LogPath)));
             WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        LogScriptErrors(refused);
     }
 
     private readonly HashSet<SqlScript> _driftRecorded = [];
@@ -5422,11 +5442,12 @@ ORDER BY po.ObjectName"
         DriftCapture.RecordModule(AuditTarget, GetPackageScriptPath(script.LogPath), state, RunReason(script, slot, probe));
     }
 
-    private void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
+    internal void WhatIfLogTemplateScripts(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
     {
         var history = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : RunOnceHistory.Empty;
         var heldBack = ScriptsRecordedForAnother(slot, scripts, history);
         var entries = new List<WhatIfConsoleEntry>();
+        var refused = new List<SqlScript>();
         foreach (var script in scripts)
         {
             var record = RunOnceRecordOf(script, history.Paths);
@@ -5436,6 +5457,7 @@ ORDER BY po.ObjectName"
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
                 WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }
+            else if (!IsDrift && RefusedInPreview(script)) refused.Add(script);   // a drift check asks only whether it was deployed
             else
             {
                 entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
@@ -5447,6 +5469,7 @@ ORDER BY po.ObjectName"
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        LogScriptErrors(refused);
     }
 
 #endregion
