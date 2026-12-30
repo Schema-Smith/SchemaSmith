@@ -89,9 +89,9 @@ error reads `Rerun with --WriteDebugSql to write the resolved SQL of this step t
 The run finishes with exit code `2`. Tenants 001, 003, and 005 succeed. Two fail:
 
 ```
-[localhost,11433].[fleet_tenant_002] FAILED to quench:
+ERROR: [localhost,11433].[fleet_tenant_002] FAILED to quench:
 Msg 1505, Line 2: The CREATE UNIQUE INDEX statement terminated because a duplicate key was found for the object name 'dbo.Customer' and the index name 'UQ_Customer_Email'. The duplicate key value is (dupe@shop.example).
-[localhost,11433].[fleet_tenant_004] FAILED to quench:
+ERROR: [localhost,11433].[fleet_tenant_004] FAILED to quench:
 Msg 547, Line 2: The ALTER TABLE statement conflicted with the FOREIGN KEY constraint "FK_OrderItem_Product". The conflict occurred in database "fleet_tenant_004", table "dbo.Product", column 'ProductId'.
 ERROR: Template 'Main' had 2 failed work unit(s)
 ERROR: One or more database quenches FAILED
