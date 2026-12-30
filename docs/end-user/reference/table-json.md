@@ -70,7 +70,7 @@ Each platform's table definition extends the shared properties with engine-speci
 | `Schema` | string | `"dbo"` | Database schema. Use bracket notation in extracted files (e.g., `"[Production]"`). |
 | `CompressionType` | string | `"NONE"` | Data compression: `"NONE"`, `"ROW"`, `"PAGE"`, or `"MIXED"` to leave the live compression as it is. A columnstore index left unset means `"COLUMNSTORE"`. On a partitioned table or index one value applies to every partition, and a deploy rebuilds only the partitions that differ from it; SchemaTongs writes `"MIXED"` when the partitions are compressed differently. |
 | `XmlCompression` | bool | `false` | **SQL Server 2022+.** Compresses XML column data in place. Independent of `CompressionType` — a table can carry both. **Deployable from 2022; readable where the server reports `sys.partitions.xml_compression`** — SQL Server 2025, and 2022 from CU26 (2022 CU25 does not have the column). Where the server cannot report it, SchemaSmith applies the setting and cannot read it back: SchemaTongs carries the declared value forward from the package it is refreshing rather than dropping it, and drift is not re-evaluated there — the setting is applied at create. Where it can, it round-trips and converges normally. Below 2022 the clause is suppressed and reported through `UnsupportedFeaturePolicy`. |
-| `IsTemporal` | bool | `false` | When `true`, SchemaQuench manages the table as system-versioned temporal: emits `ALTER TABLE ... SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = <Schema>.<Name>_Hist))` and protects the period columns from drop detection. They are `ValidFrom` / `ValidTo` unless the package declares its own (see [SQL Server column extras](#sql-server-column-extras)). When toggled back to `false`, SchemaQuench emits `SET (SYSTEM_VERSIONING = OFF)`. When the history table (`<Name>_Hist` in the same schema, unless `HistoryTableSchema` / `HistoryTableName` say otherwise) does not exist, SQL Server creates it as versioning is turned on, with the versioned table's columns. To control its indexes, compression or filegroup, declare it as a sibling table JSON in your package, or create it in a Before script, before the `IsTemporal=true` table is quenched. |
+| `IsTemporal` | bool | *(kept)* | When `true`, SchemaQuench manages the table as system-versioned temporal: emits `ALTER TABLE ... SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = <Schema>.<Name>_Hist))` and protects the period columns from drop detection. They are `ValidFrom` / `ValidTo` unless the package declares its own (see [SQL Server column extras](#sql-server-column-extras)). When toggled back to `false`, SchemaQuench emits `SET (SYSTEM_VERSIONING = OFF)`. When the history table (`<Name>_Hist` in the same schema, unless `HistoryTableSchema` / `HistoryTableName` say otherwise) does not exist, SQL Server creates it as versioning is turned on, with the versioned table's columns. To control its indexes, compression or filegroup, declare it as a sibling table JSON in your package, or create it in a Before script, before the `IsTemporal=true` table is quenched. Left out, a table that is system-versioned stays so, with a warning; `false` switches it off. See [Protections left out of the file](#protections-left-out-of-the-file). |
 | `XmlIndexes` | array | `[]` | XML index definitions. See [XML Indexes (SQL Server)](#xml-indexes-sql-server). |
 | `SpatialIndexes` | array | `[]` | Spatial index definitions. See [Spatial Indexes (SQL Server)](#spatial-indexes-sql-server). |
 | `JsonIndexes` | array | `[]` | JSON index definitions (SQL Server 2025). See [JSON Indexes (SQL Server)](#json-indexes-sql-server). |
@@ -94,7 +94,7 @@ Each platform's table definition extends the shared properties with engine-speci
 | `LedgerView` | object | `null` | With `Ledger`, the ledger view's `Schema` and `Name` and the names of its four columns: `TransactionIdColumn`, `SequenceNumberColumn`, `OperationTypeColumn`, `OperationTypeDescColumn`. A member left out is the engine's default (`<table>_Ledger` in the table's schema, `ledger_transaction_id` and so on). See [ledger columns](#sql-server-column-extras). |
 | `HistoryTableSchema` | string | `null` | Schema of the temporal history table when `IsTemporal` is `true`. `null` means the same schema as the versioned table. |
 | `HistoryTableName` | string | `null` | Name of the temporal history table when `IsTemporal` is `true`. `null` means `<Name>_Hist`. Pointing an existing temporal table at a *different* history table is not something SchemaQuench performs. |
-| `HistoryRetentionPeriod` | string | `null` | Retention for the temporal history table, as the SQL Server token (e.g. `"5 YEARS"`, `"90 DAYS"`, `"INFINITE"`). `null` leaves retention unmanaged. |
+| `HistoryRetentionPeriod` | string | `null` | Retention for the temporal history table, as the SQL Server token (e.g. `"5 YEARS"`, `"90 DAYS"`, `"INFINITE"`). Left out, the retention the table has is not managed; `"INFINITE"` removes a limit. |
 | `MemoryOptimized` | bool | `false` | Creates the table in the In-Memory OLTP engine (`MEMORY_OPTIMIZED = ON`) instead of on disk. The database must already have a `MEMORY_OPTIMIZED_DATA` filegroup and the server must support In-Memory OLTP; SchemaSmith creates neither and **fails by name rather than degrading** — see [Memory-Optimized Tables](#memory-optimized-tables-sql-server). **Create-time only:** SQL Server has no `ALTER` that moves a table into or out of the memory-optimized engine, so changing this on a deployed table is refused rather than attempted. |
 | `Durability` | string | `"SCHEMA_AND_DATA"` | `"SCHEMA_AND_DATA"` keeps both the schema and the rows across a restart; `"SCHEMA_ONLY"` keeps the schema and discards every row — genuinely useful for staging and session tables, and genuine data loss if you reach for it by accident. Only meaningful with `MemoryOptimized`. Omitted or blank becomes `SCHEMA_AND_DATA`, and the value is upper-cased before use. **Create-time only** — there is no `ALTER` for a memory-optimized table's durability, so a change is refused. |
 
@@ -105,9 +105,9 @@ Each platform's table definition extends the shared properties with engine-speci
 | `Schema` | string | `"public"` | Database schema, written bare (`"sales"`). |
 | `Statistics` | array | `[]` | Extended statistics definitions. |
 | `ExcludeConstraints` | array | `[]` | Exclusion constraint definitions. See [Exclude Constraints (PostgreSQL)](#exclude-constraints-postgresql). |
-| `RowLevelSecurity` | bool | `false` | Enables row-level security on the table. **On its own this denies everything:** a table with row-level security enabled and no policy returns no rows to anyone but its owner, so pair it with `Policies`.
+| `RowLevelSecurity` | bool | *(kept)* | Enables row-level security on the table. **On its own this denies everything:** a table with row-level security enabled and no policy returns no rows to anyone but its owner, so pair it with `Policies`. Left out, a table that has it on keeps it, with a warning; `false` switches it off. See [Protections left out of the file](#protections-left-out-of-the-file). |
 | `Policies` | array | `[]` | Row-level security policy definitions. See [Row-Level Security Policies (PostgreSQL)](#row-level-security-policies-postgresql). |
-| `ForceRowLevelSecurity` | bool | `false` | When `true`, row-level security is enforced even for the table owner. |
+| `ForceRowLevelSecurity` | bool | *(kept)* | When `true`, row-level security is enforced even for the table owner. Left out, it is kept as `RowLevelSecurity` is. |
 | `AccessMethod` | string | `null` | Storage access method (e.g., `"heap"`). |
 | `PersistenceType` | string | `null` | `"Unlogged"` for a table that skips the write-ahead log, or `"Logged"`; case does not matter. Left out, persistence is not managed. A table in a schema cannot be temporary, so `--Validate` refuses any other value. |
 | `ReplicaIdentity` | string | `null` | `REPLICA IDENTITY` for logical replication: `"DEFAULT"`, `"FULL"`, `"NOTHING"` or `"INDEX"`. **On a table that belongs to a publication this decides whether `UPDATE` and `DELETE` are permitted at all** — PostgreSQL refuses both when there is no usable identity. Omit to leave the server's current setting alone; extraction emits it only for a table that is not at `DEFAULT`. |
@@ -169,7 +169,7 @@ MariaDB tables carry every MySQL property above, plus the ones below for feature
 | `AutoIncrementValue` | ulong | `null` | Initial auto-increment seed value. Applied at quench time using set-if-higher semantics: the seed is only raised, never lowered (MariaDB clamps a below-current value to max+1, so skipping the statement avoids phantom DDL on every quench). |
 | `FullTextIndexes` | array | `[]` | Full-text index definitions (MariaDB supports multiple per table). See [Full-Text Indexes (MySQL)](#full-text-indexes-mysql). |
 | `IsSystemVersioned` | bool | `false` | The table keeps its own row history (`WITH SYSTEM VERSIONING`, MariaDB 10.3+). **Deployed, not just extracted:** a new table is created `WITH SYSTEM VERSIONING`, and an existing ordinary table that starts declaring it converges through `ALTER TABLE … ADD SYSTEM VERSIONING`. Detected from `INFORMATION_SCHEMA.TABLES.TABLE_TYPE`, which answers for both authoring forms. **Removing it is refused by name** — MariaDB's `DROP SYSTEM VERSIONING` purges the accumulated row history rather than switching the attribute off, so SchemaSmith stops instead, and **the refusal fires under `--WhatIf` too**. Extraction only writes the property when it is true, so that refusal reaches you only after a deliberate hand-edit. Requires MariaDB 10.3; below that, and on MySQL at any version, the clause is dropped and the degrade is reported through [`Target:UnsupportedFeaturePolicy`](configuration.md). |
-| `Encrypted` | bool | `false` | **MariaDB only.** InnoDB at-rest tablespace encryption (`ENCRYPTED=YES`). MySQL uses the `Encryption` string instead. **Converges both ways** — toggling it rebuilds the tablespace in place and discards nothing, so neither direction is refused. A server with no encryption plugin configured rejects the statement with its own error. |
+| `Encrypted` | bool | *(kept)* | **MariaDB only.** InnoDB at-rest tablespace encryption (`ENCRYPTED=YES`). MySQL uses the `Encryption` string instead. **Converges both ways** — toggling it rebuilds the tablespace in place and discards nothing, so neither direction is refused. A server with no encryption plugin configured rejects the statement with its own error. Left out, an encrypted table stays encrypted with its key, with a warning; `false` decrypts it. |
 | `EncryptionKeyId` | int | `null` | **MariaDB only.** The encryption key to use (`ENCRYPTION_KEY_ID`). Only meaningful alongside `Encrypted`. |
 | `Periods` | array | `[]` | Application-time period definitions (`PERIOD FOR`, MariaDB 10.4.3+). Each entry is `{ "Name": "Validity", "StartColumn": "ValidFrom", "EndColumn": "ValidTo" }`: the period's name, the column holding the start of the interval (inclusive) and the column holding its end (exclusive). Both columns must be columns of the table (`--Validate` reports `SS-PER-001` otherwise). The system-versioning period is not declared here; `IsSystemVersioned` covers it. See [Application-time periods](configuration.md#application-time-periods). |
 | `DropPeriodsRemovedFromProduct` | bool | `null` | Overrides the environment-level flag for this table. Defaults **off**, unlike the other drop-by-absence flags. |
@@ -1422,6 +1422,27 @@ PostgreSQL exclusion constraints are declared in the `ExcludeConstraints` array.
 
 ---
 
+## Protections left out of the file
+
+A setting that protects a table's data is not switched off because the file does not mention it. The deploy keeps what the
+server has and says so with a warning, which counts under `--ExitNonZeroOnWarning`. The warning shows what to write in the
+file for either choice.
+
+| Left out | What stays | To take it off |
+|---|---|---|
+| `DataMaskFunction` (SQL Server) | the column's data mask, also when the column's type changes | `"DataMaskFunction": ""` |
+| `IsTemporal` (SQL Server) | system versioning and the history table | `"IsTemporal": false` |
+| `RowLevelSecurity`, `ForceRowLevelSecurity` (PostgreSQL) | row-level security | `"RowLevelSecurity": false`, `"ForceRowLevelSecurity": false` |
+| a policy's `Permissive`, `Roles` (PostgreSQL) | a restrictive policy, and the roles the policy is for | `"Permissive": "PERMISSIVE"`, `"Roles": "PUBLIC"` |
+| `Encrypted` (MariaDB) | the table's encryption and its key | `"Encrypted": false` |
+| the primary key's entry in `Indexes` (SQL Server, PostgreSQL) | the primary key, unless the file declares another one | drop it in a script |
+| an event's `Status` (MySQL, MariaDB) | an event that is switched off stays off | `"Status": "ENABLE"` |
+
+What the file says is done. Switching off versioning, row-level security or encryption, taking off a mask, making a restrictive policy
+permissive and dropping a policy each get a warning too. A policy the file does not have at all is still dropped.
+
+SchemaTongs writes each of these settings when it is on, so a file extracted after the setting was made already has it.
+
 ## Row-Level Security Policies (PostgreSQL)
 
 Row-level security policies are declared in the `Policies` array on a PostgreSQL table.
@@ -1433,9 +1454,9 @@ table has `RowLevelSecurity` set, it needs at least one permissive policy to be 
 | Property | Type | Default | Description |
 |---|---|---|---|
 | `Name` | string | -- | Policy name. Required, and unique per table. |
-| `Permissive` | string | `"PERMISSIVE"` | `"PERMISSIVE"` policies are OR-ed together; `"RESTRICTIVE"` policies are AND-ed on top of them. A table with only restrictive policies still returns nothing, because none of them grant access in the first place. |
+| `Permissive` | string | `"PERMISSIVE"` | `"PERMISSIVE"` policies are OR-ed together; `"RESTRICTIVE"` policies are AND-ed on top of them. A table with only restrictive policies still returns nothing, because none of them grant access in the first place. Left out, a new policy is `PERMISSIVE` and an existing one keeps its kind, with a warning when that is `RESTRICTIVE`. |
 | `Command` | string | `"ALL"` | Which statement the policy governs: `"ALL"`, `"SELECT"`, `"INSERT"`, `"UPDATE"`, or `"DELETE"`. |
-| `Roles` | string | `"PUBLIC"` | Comma-separated roles the policy applies to. Roles are not created by SchemaSmith -- naming one that does not exist fails with PostgreSQL's own error. |
+| `Roles` | string | `"PUBLIC"` | Comma-separated roles the policy applies to. Roles are not created by SchemaSmith -- naming one that does not exist fails with PostgreSQL's own error. Left out, a new policy is for `PUBLIC` and an existing one keeps its roles, with a warning. |
 | `UsingExpression` | string | `null` | The `USING` expression: which existing rows are visible. Omit for an INSERT-only policy, where PostgreSQL does not accept one. |
 | `WithCheckExpression` | string | `null` | The `WITH CHECK` expression: which new or updated rows are allowed. When omitted on a policy that has `UsingExpression`, PostgreSQL applies the `USING` expression to writes as well. |
 | `ShouldApplyExpression` | string | `null` | Conditional inclusion. |

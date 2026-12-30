@@ -429,7 +429,7 @@ BEGIN TRY
 
                                   'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' SET (SYSTEM_VERSIONING = ON (HISTORY_TABLE = ' +
                                        ISNULL(t.[HistoryTableSchema], t.[Schema]) + '.' + QUOTENAME(ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[HistoryTableName]), SchemaSmith.fn_StripBracketWrapping(t.[Name]) + '_Hist')) +
-                                       CASE WHEN RTRIM(ISNULL(t.[HistoryRetentionPeriod], '')) <> '' THEN ', HISTORY_RETENTION_PERIOD = ' + t.[HistoryRetentionPeriod] ELSE '' END +
+                                       CASE WHEN RTRIM(ISNULL(t.[HistoryRetentionPeriod], '')) <> '' AND NOT (t.[HistoryRetentionPeriod] = 'INFINITE' AND SchemaSmith.fn_ServerMajorVersion() < 14) THEN ', HISTORY_RETENTION_PERIOD = ' + t.[HistoryRetentionPeriod] ELSE '' END +
                                        '));' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''temporal'', ''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''created'');' AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)
@@ -504,12 +504,12 @@ BEGIN TRY
 
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Updating history retention period for ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' SET (SYSTEM_VERSIONING = ON (HISTORY_RETENTION_PERIOD = ' +
-                                       ISNULL(t.[HistoryRetentionPeriod], 'INFINITE') + '));' + CHAR(13) + CHAR(10) +
+                                       t.[HistoryRetentionPeriod] + '));' + CHAR(13) + CHAR(10) +
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''temporal'', N''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ' (retention)'', ''changed'');' AS NVARCHAR(MAX))
                            FROM #Tables t WITH (NOLOCK)
                            JOIN #LiveTemporalRetention L WITH (NOLOCK) ON L.[Schema] = t.[Schema] AND L.[Name] = t.[Name]
                            WHERE t.IsTemporal = 1
-                             AND ISNULL(t.[HistoryRetentionPeriod], 'INFINITE') <> L.LiveRetentionText
+                             AND t.[HistoryRetentionPeriod] <> L.LiveRetentionText
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -520,7 +520,7 @@ BEGIN TRY
         FROM #Tables t WITH (NOLOCK)
         JOIN #LiveTemporalRetention L WITH (NOLOCK) ON L.[Schema] = t.[Schema] AND L.[Name] = t.[Name]
         WHERE t.IsTemporal = 1
-          AND ISNULL(t.[HistoryRetentionPeriod], 'INFINITE') <> L.LiveRetentionText
+          AND t.[HistoryRetentionPeriod] <> L.LiveRetentionText
 
   RAISERROR('Add missing ProductName extended property to indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('EXEC sp_addextendedproperty @name = N''ProductName'', @value = N''' + REPLACE(@ProductName, '''', '''''') + ''', ' +

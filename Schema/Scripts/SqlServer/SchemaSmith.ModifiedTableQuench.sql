@@ -410,6 +410,10 @@ BEGIN TRY
     FROM #IndexesRemovedFromProduct ir
     JOIN #IndexesOfAnotherSpelling o ON o.[Schema] = ir.[Schema] AND o.TableName = ir.TableName AND o.IndexName = ir.IndexName
 
+  IF OBJECT_ID('tempdb..#KeptPrimaryKeys') IS NOT NULL DROP TABLE #KeptPrimaryKeys
+  CREATE TABLE #KeptPrimaryKeys ([Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL, [IndexName] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL)
+  EXEC SchemaSmith.KeepUndeclaredPrimaryKeys @DropUnknownIndexes = @DropUnknownIndexes
+
   -- 2016-era per-column catalog metadata (dynamic data masking + Always Encrypted) is version-gated so this
   -- shared apply proc CREATEs on a genuine pre-2016 binary: a STATIC sys.masked_columns / encryption_* column
   -- reference is a CREATE-time binding error below 2016. Stage it via a fn_ServerMajorVersion()>=13 guarded
@@ -2266,6 +2270,8 @@ BEGIN TRY
                    CASE WHEN si.is_padded = 1 THEN ', PAD_INDEX=ON' ELSE '' END) o
     WHERE t.NewTable = 0
       AND NOT EXISTS (SELECT * FROM sys.xml_indexes xi WHERE xi.[object_id] = si.[object_id] AND xi.index_id = si.index_id)
+
+  EXEC SchemaSmith.KeepUndeclaredPrimaryKeys @DropUnknownIndexes = @DropUnknownIndexes
 
   RAISERROR('Detect Index Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#IndexChanges') IS NOT NULL DROP TABLE #IndexChanges

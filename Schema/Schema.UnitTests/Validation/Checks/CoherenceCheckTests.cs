@@ -266,6 +266,31 @@ public class CoherenceCheckTests(string culture)
         Assert.That(RunOnPgTable(pg).Where(f => f.Code == "SS-IDX-007").Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error }));
     }
 
+    [TestCase(null, false, true)]
+    [TestCase("None", false, true)]
+    [TestCase("node", false, false)]
+    [TestCase("Edge", false, false)]
+    [TestCase(null, true, false)]
+    public void ATableWithoutColumns_IsSS_TBL_005_UnlessItIsAGraphTableOrItsColumnsAreOwnedElsewhere(string graphType, bool indexOnly, bool reported)
+    {
+        foreach (var hasList in new[] { true, false })
+        {
+            var template = new Template { Name = "T", IndexOnlyTableQuenches = indexOnly };
+            template.Tables.Add(new SqlServerTable { Name = "[Widget]", Schema = "[dbo]", GraphType = graphType, Columns = hasList ? [] : null });
+            var product = new Product { Name = "Acme", Platform = Platform.SqlServer, TemplateOrder = [] };
+            var findings = new CoherenceCheck().Run(new ValidationContext(product, new[] { template }, "pkg")).Where(f => f.Code == "SS-TBL-005").ToArray();
+            Assert.That(findings.Select(f => f.Severity), Is.EqualTo(reported ? new[] { Severity.Error } : System.Array.Empty<Severity>()));
+        }
+    }
+
+    [Test]
+    public void ATableWithoutColumns_IsSS_TBL_005_OnTheOtherEngines() => Assert.Multiple(() =>
+    {
+        Assert.That(RunOnPgTable(new Schema.Domain.PostgreSQL.PostgreSqlTable { Name = "widget", Schema = "public" }).Select(f => f.Code), Does.Contain("SS-TBL-005"));
+        Assert.That(RunOnMy(new Schema.Domain.MySQL.MySqlTable { Name = "widget" }).Select(f => f.Code), Does.Contain("SS-TBL-005"));
+        Assert.That(RunOnMaria(new Schema.Domain.MariaDb.MariaDbTable { Name = "widget" }).Select(f => f.Code), Does.Contain("SS-TBL-005"));
+    });
+
     // No engine takes two primary keys on a table; the deploy failed partway. Keys behind a ShouldApplyExpression may be
     // alternatives, so only unconditional ones count.
     [Test]

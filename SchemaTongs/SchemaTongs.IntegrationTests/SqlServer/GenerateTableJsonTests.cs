@@ -542,7 +542,7 @@ EXEC sys.sp_addextendedproperty 'Description', 'An integer column', 'SCHEMA', [d
         Assert.That(result.XmlIndexes, Is.Not.Null);
         Assert.That(result.XmlIndexes, Has.Count.EqualTo(0));
         Assert.That(result.UpdateFillFactor, Is.False);
-        Assert.That(result.IsTemporal, Is.False);
+        Assert.That(result.IsTemporal, Is.Null);
 
         Assert.That(result.Extensions?["ExtendedProperties"], Is.Not.Null);
         Assert.That(result.Extensions?["ExtendedProperties"]?["Description"]?.ToString(), Is.EqualTo("Test Table"));
@@ -858,11 +858,10 @@ CREATE TABLE dbo.MyCustomHistTemporal (
     }
 
     [Test]
-    public void ShouldOmitHistoryTableNameAndRetentionWhenDefault()
+    public void ShouldOmitTheDefaultHistoryTableName_AndWriteAnInfiniteRetention()
     {
-        // Default-named history table + no explicit retention (SQL Server's own INFINITE default) must
-        // stay minimal, matching how IsTemporal/PreventDrop/etc. only emit when non-default -- otherwise
-        // every existing temporal table's extracted JSON would grow two new properties for nothing.
+        // A default-named history table says nothing. The retention is written also when it is SQL Server's own INFINITE: a
+        // file without it leaves the retention alone, so an extracted file has to say that there is no limit.
         using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_testConnectionString);
         conn.Open();
         using var cmd = conn.CreateCommand();
@@ -886,10 +885,9 @@ CREATE TABLE dbo.MyDefaultHistTemporal (
             Assert.That(result.IsTemporal, Is.True);
             Assert.That(result.HistoryTableSchema, Is.Null);
             Assert.That(result.HistoryTableName, Is.Null);
-            Assert.That(result.HistoryRetentionPeriod, Is.Null);
+            Assert.That(result.HistoryRetentionPeriod, Is.EqualTo("INFINITE"));
             Assert.That(json, Does.Not.Contain("HistoryTableSchema"));
             Assert.That(json, Does.Not.Contain("HistoryTableName"));
-            Assert.That(json, Does.Not.Contain("HistoryRetentionPeriod"));
         });
 
         conn.Close();

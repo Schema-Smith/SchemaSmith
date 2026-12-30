@@ -3,6 +3,26 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "A protection the file leaves out is kept",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "Table JSON (the table, its columns, Policies and Indexes) and event JSON",
+      "properties": ["DataMaskFunction", "IsTemporal", "RowLevelSecurity", "ForceRowLevelSecurity", "Permissive", "Roles", "Encrypted", "Status", "PrimaryKey"],
+      "fingerprint": "One of these settings missing from the file while the target has the protection on. Until 2027.1.0 the deploy took it off; from 2027.1.0 it is kept with a warning.",
+      "rewrite": "State the value that is meant. To keep the protection, declare it. To take it off: \"DataMaskFunction\": \"\", \"IsTemporal\": false, \"RowLevelSecurity\": false, \"ForceRowLevelSecurity\": false, \"Permissive\": \"PERMISSIVE\", \"Roles\": \"PUBLIC\", \"Encrypted\": false, \"Status\": \"ENABLE\"; drop a primary key in a script."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A table file without columns is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "Table JSON",
+      "properties": ["Columns"],
+      "fingerprint": "Columns missing or an empty list, in a template without IndexOnlyTableQuenches, on a table that is not a SQL Server graph table. Until 2027.1.0 the table or its columns were dropped; from 2027.1.0 the run is refused.",
+      "rewrite": "Give the file its Columns, or delete the file if the table should be dropped."
+    },
+    {
+      "release": "Unreleased",
       "entry": "A token without a value in a `ShouldApplyExpression` is refused",
       "packageFormat": true,
       "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],

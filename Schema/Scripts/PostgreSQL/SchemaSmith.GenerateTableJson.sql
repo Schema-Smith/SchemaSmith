@@ -288,7 +288,7 @@ SELECT "SchemaSmith"."FormatJson"(ROW_TO_JSON(tbl))
                                NULLIF(pol.permissive, 'PERMISSIVE') AS "Permissive",
                                pol.cmd AS "Command",
                                -- Quoted where a name needs it, so a mixed-case role deploys as itself rather than folded to lower case.
-                               (SELECT NULLIF(STRING_AGG(QUOTE_IDENT(r), ',' ORDER BY o), 'public') FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)) AS "Roles",
+                               (SELECT STRING_AGG(QUOTE_IDENT(r), ',' ORDER BY o) FROM UNNEST(pol.roles) WITH ORDINALITY AS u(r, o)) AS "Roles",
                                COALESCE(pol.qual, '') AS "UsingExpression",
                                COALESCE(pol.with_check, '') AS "WithCheckExpression",
                                OBJ_DESCRIPTION((SELECT p.oid FROM pg_policy p

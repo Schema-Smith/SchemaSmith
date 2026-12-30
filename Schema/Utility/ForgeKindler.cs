@@ -985,6 +985,8 @@ public static class ForgeKindler
                 // WhatIf output), and precede the quench procedures that will elect a rebuild.
                 new("SchemaSmith.RebuildTable.sql"),
                 new("SchemaSmith.ValidateTableOwnership.sql"),
+                // Called by the parse.
+                new("SchemaSmith.KeepUndeclaredProtections.sql"),
                 new("SchemaSmith.MissingTableAndColumnQuench.sql"),
                 // Must precede ModifiedTableQuench, which CALLs it. Split out of that procedure because
                 // SQL Server compiles a procedure's statements whether or not they run and caches the plan
@@ -1005,6 +1007,7 @@ public static class ForgeKindler
                 new("SchemaSmith.RecordForeignKeysComingOff.sql"),
                 new("SchemaSmith.MirrorSuspendedHistory.sql"),
                 new("SchemaSmith.ScriptPoliciesOverColumns.sql"),
+                new("SchemaSmith.KeepUndeclaredPrimaryKeys.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 // A temporal table's period columns; MissingIndexesAndConstraintsQuench CALLs it before its index pass.
                 new("SchemaSmith.PeriodColumnQuench.sql"),
@@ -1132,6 +1135,7 @@ public static class ForgeKindler
                 // Called by the two procedures below.
                 new("SchemaSmith.DeclaredStatements.sql"),
                 new("SchemaSmith.ColumnReaders.sql"),
+                new("SchemaSmith.KeepUndeclaredPrimaryKeys.sql"),
                 new("SchemaSmith.ModifiedTableQuench.sql"),
                 new("SchemaSmith.MissingIndexesAndConstraintsQuench.sql"),
                 // Declared descriptions (COMMENT ON), converged once every table, column and index exists.
@@ -1148,6 +1152,8 @@ public static class ForgeKindler
                 new("SchemaSmith.TableQuench.sql", ReplaceParseJson: true),
                 // Same {{ParseJson}} body as TableQuench, exposed on its own so SchemaQuench can hand the
                 // model over as an argument instead of escaping it into an anonymous DO block.
+                // Called by the parse.
+                new("SchemaSmith.KeepUndeclaredProtections.sql"),
                 new("SchemaSmith.ParseTableJson.sql", ReplaceParseJson: true),
                 new("SchemaSmith.IndexOnlyQuench.sql"),
                 new("SchemaSmith.FormatJson.sql"),

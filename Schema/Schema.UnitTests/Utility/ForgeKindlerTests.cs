@@ -390,7 +390,8 @@ public class ForgeKindlerTests
         // +1 on SQL Server = ReplaceColumnsMadeComputed (an ordinary column made computed goes only when its expression is accepted).
         // +1 on SQL Server = RecordForeignKeysComingOff (the keys a column or index change takes off, put back when the deploy fails).
         // +2 on SQL Server = MirrorSuspendedHistory and ScriptPoliciesOverColumns (each used by two steps that replace columns).
-        Assert.That(sqlServer.Length, Is.EqualTo(103));
+        // +2 on SQL Server and PostgreSQL = KeepUndeclaredProtections and KeepUndeclaredPrimaryKeys (what a package leaves out stays as it is).
+        Assert.That(sqlServer.Length, Is.EqualTo(105));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns
@@ -455,7 +456,7 @@ public class ForgeKindlerTests
         //   while the package's rows are written, and back if the deploy fails).
         // + ColumnReaders (what a column's change takes down and puts back).
         // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
-        Assert.That(postgres.Length, Is.EqualTo(86));
+        Assert.That(postgres.Length, Is.EqualTo(88));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

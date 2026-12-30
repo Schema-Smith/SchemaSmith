@@ -617,12 +617,14 @@ BEGIN
                           WHERE i."TableSchema" = rebuild_target."Schema" AND i."TableName" = rebuild_target."Name" AND i."Name" = ic.relname)
          AND NOT EXISTS (SELECT 1 FROM temp_excludes x
                           WHERE x."TableSchema" = rebuild_target."Schema" AND x."TableName" = rebuild_target."Name" AND x."Name" = ic.relname)
-         AND NOT CASE WHEN EXISTS (SELECT 1 FROM temp_product_ownership tp
+         AND (ix.indisprimary AND NOT EXISTS (SELECT 1 FROM temp_indexes i
+                                               WHERE i."TableSchema" = rebuild_target."Schema" AND i."TableName" = rebuild_target."Name" AND COALESCE(i."PrimaryKey", FALSE))
+              OR NOT CASE WHEN EXISTS (SELECT 1 FROM temp_product_ownership tp
                                     WHERE tp."Schema" = rebuild_target."Schema" AND tp."TableName" = rebuild_target."Name" AND tp."IndexName" = ic.relname)
                       THEN p_DropIndexesRemovedFromProduct
                            AND COALESCE((SELECT t."DropIndexesRemovedFromProduct" FROM temp_tables t
                                           WHERE t."Schema" = rebuild_target."Schema" AND t."Name" = rebuild_target."Name"), TRUE)
-                      ELSE p_DropUnknownIndexes END;
+                      ELSE p_DropUnknownIndexes END);
       IF kept_undeclared IS NOT NULL THEN
         RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare %, which the deploy keeps, and a rebuild would lose. Declare them, turn on DropUnknownIndexes (DropIndexesRemovedFromProduct for one the product no longer declares), or change this table with Before/After migration scripts.',
           rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
@@ -699,6 +701,7 @@ BEGIN
 
     RAISE NOTICE 'Collect Existing Index Definitions';
     CALL "SchemaSmith"."BuildExistingIndexesSnapshot"();
+    CALL "SchemaSmith"."KeepUndeclaredPrimaryKeys"(p_DropUnknownIndexes);
 
     -- #242. A partial index's predicate is compared in more than one place (the drop/modify election and the
     -- rename join), and PostgreSQL never renders it the way it was authored. Neutralise the difference ONCE, in

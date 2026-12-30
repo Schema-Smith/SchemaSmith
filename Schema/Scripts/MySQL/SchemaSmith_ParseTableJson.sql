@@ -88,7 +88,7 @@ BEGIN
         PageCompressed TINYINT DEFAULT 0,
         PageCompressionLevel INT DEFAULT NULL,
         Encryption VARCHAR(1) DEFAULT NULL,
-        Encrypted TINYINT DEFAULT 0,
+        Encrypted TINYINT DEFAULT NULL,
         EncryptionKeyId INT DEFAULT NULL,
         -- The InnoDB general tablespace this table is placed in (F2b), MySQL only. Placement, applied only
         -- at CREATE -- an existing table whose declared value disagrees with what is deployed is refused
@@ -182,7 +182,7 @@ BEGIN
                 COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].PageCompressed'))), 0) AS PageCompressed,
                 SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].PageCompressionLevel'))) AS PageCompressionLevel,
                 NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Encryption')))), '') AS Encryption,
-                COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Encrypted'))), 0) AS Encrypted,
+                SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Encrypted'))) AS Encrypted,
                 SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].EncryptionKeyId'))) AS EncryptionKeyId,
                 NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_TableDefinitions, CONCAT('$[', v_TblIdx, '].Tablespace')))), '') AS Tablespace,
                 -- Strip a trailing '/' on the DECLARED value so it matches SchemaSmith_TableDataDirectory's
@@ -253,6 +253,25 @@ BEGIN
     -- The optimizer can cache/materialize INFORMATION_SCHEMA results incorrectly
     -- when used in correlated subqueries (both in JSON_TABLE and UPDATE contexts).
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+
+    -- A table the package leaves Encrypted out of keeps its encryption and its key; false takes the encryption off.
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+    SELECT CONNECTION_ID(),
+           CASE WHEN t.Encrypted IS NULL
+                THEN CONCAT('  WARNING: Kept encryption on ', SchemaSmith_StripBacktickWrapping(t.TableName),
+                            ': the package does not set it. "Encrypted": true declares it, "Encrypted": false switches it off')
+                ELSE CONCAT('  WARNING: Switching encryption off on ', SchemaSmith_StripBacktickWrapping(t.TableName),
+                            ', as the package declares: its data is written unencrypted') END
+      FROM _SchemaSmith_Tables t
+      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.TableKey OR ct.TableKey = t.OldNameKey
+     WHERE COALESCE(t.Encrypted, 0) = 0 AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')) AS BINARY) = CAST('YES' AS BINARY)
+       AND VERSION() LIKE '%MariaDB%';
+    UPDATE _SchemaSmith_Tables t
+      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.TableKey OR ct.TableKey = t.OldNameKey
+       SET t.Encrypted = 1, t.EncryptionKeyId = COALESCE(t.EncryptionKeyId, SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTION_KEY_ID'))
+     WHERE t.Encrypted IS NULL AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')) AS BINARY) = CAST('YES' AS BINARY);
+    UPDATE _SchemaSmith_Tables SET Encrypted = 0 WHERE Encrypted IS NULL;
+
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ExistingTables;
     CREATE TEMPORARY TABLE _SchemaSmith_ExistingTables (
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY

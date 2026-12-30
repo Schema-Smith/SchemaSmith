@@ -258,7 +258,9 @@ SELECT QUOTENAME(TABLE_SCHEMA) AS [Schema],
        -- <text>) always fails to convert non-numeric text, so the surrounding CONVERT(NVARCHAR(10), ...)
        -- keeps this branch's static type consistent with its siblings while still raising Msg 245 with the
        -- offending unit named in the message text.
-       CASE WHEN st.temporal_type = 2 AND st.history_retention_period_unit_desc <> 'INFINITE'
+       -- INFINITE is written out: a package that leaves the property out leaves the live retention alone.
+       CASE WHEN st.temporal_type = 2 AND st.history_retention_period_unit_desc = 'INFINITE' THEN 'INFINITE'
+            WHEN st.temporal_type = 2
             THEN CAST(st.history_retention_period AS NVARCHAR(10)) + ' ' +
                  CASE st.history_retention_period_unit_desc
                    WHEN 'DAY' THEN 'DAYS' WHEN 'WEEK' THEN 'WEEKS' WHEN 'MONTH' THEN 'MONTHS' WHEN 'YEAR' THEN 'YEARS'

@@ -599,7 +599,6 @@
         [Name] = SchemaSmith.fn_SafeBracketWrap([Name]),
         [CompressionType] = ISNULL(NULLIF(RTRIM([CompressionType]), ''), 'NONE'),
         [XmlCompression] = ISNULL([XmlCompression], 0),
-        [IsTemporal] = ISNULL([IsTemporal], 0),
         [UpdateFillFactor] = ISNULL([UpdateFillFactor], 0),
         -- History table identity/retention (#depth-gap): schema/name left NULL (not defaulted) so the
         -- apply-side quench can tell "unset -> use SchemaSmith's own <Table>_Hist default" apart from an
@@ -642,6 +641,13 @@
     FROM #TableDefinitions WITH (NOLOCK)
     WHERE RTRIM(ISNULL([ShouldApplyExpression], '')) <> ''
   EXEC(@v_SQL)
+
+  -- The masks the server has, for the columns that do not say. Filled, with what a table leaves out about versioning, here.
+  IF OBJECT_ID('tempdb..#LiveMasks') IS NOT NULL DROP TABLE #LiveMasks
+  CREATE TABLE #LiveMasks ([Schema] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [ColumnName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL,
+                           [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
+  EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'tables'
+  UPDATE #TableDefinitions SET [IsTemporal] = 0 WHERE [IsTemporal] IS NULL
 
   INSERT INTO #Tables ([Schema], [Name], [CompressionType], [XmlCompression], [IsTemporal], [HistoryTableSchema], [HistoryTableName], [HistoryRetentionPeriod], [FileGroup], [PartitionScheme], [PartitionColumn], [FileStreamFileGroup], [TextImageFileGroup], [UpdateFillFactor], [EnableCDC], [CdcFilegroup], [CdcSupportsNetChanges], [CdcIndexName], [EnableChangeTracking], [TrackColumnsUpdated], [GraphType], [Ledger], [MemoryOptimized], [Durability], [OldName], [VariantName], [NewTable], [DropColumnsRemovedFromProduct], [DropForeignKeysRemovedFromProduct], [DropCheckConstraintsRemovedFromProduct], [DropExcludeConstraintsRemovedFromProduct], [DropStatisticsRemovedFromProduct], [DropIndexesRemovedFromProduct], [RebuildPolicyMode], [RebuildPolicyThreshold], [RebuildPolicyOnOrderMismatch], [RebuildPolicySpecified], [PreventDrop], [OnlineApply], [Description], [LedgerViewSchema], [LedgerViewName], [LedgerTransactionIdColumn], [LedgerSequenceNumberColumn], [LedgerOperationTypeColumn], [LedgerOperationTypeDescColumn])
   SELECT [Schema], [Name], [CompressionType], [XmlCompression], [IsTemporal], [HistoryTableSchema], [HistoryTableName], [HistoryRetentionPeriod], [FileGroup], [PartitionScheme], [PartitionColumn], [FileStreamFileGroup], [TextImageFileGroup], [UpdateFillFactor], [EnableCDC], [CdcFilegroup], [CdcSupportsNetChanges], [CdcIndexName], [EnableChangeTracking], [TrackColumnsUpdated], [GraphType], [Ledger], [MemoryOptimized], [Durability], [OldName], [VariantName],
@@ -705,6 +711,23 @@
   --
   -- It is derived here rather than supplied by an ingest path, so neither producer has to know the rule.
   UPDATE #Columns SET [NullableDeclared] = [Nullable]
+
+  -- A column that does not set DataMaskFunction keeps the live mask; an empty string takes it off.
+  IF EXISTS (SELECT 1 FROM #LiveMasks)
+  BEGIN
+    UPDATE m
+      SET [Undeclared] = 1
+      FROM #LiveMasks m
+      JOIN #Columns c ON SchemaSmith.fn_SafeBracketWrap(c.[Schema]) = m.[Schema] AND SchemaSmith.fn_SafeBracketWrap(c.[TableName]) = m.[TableName]
+                     AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]))
+      WHERE c.[DataMaskFunction] IS NULL
+    UPDATE c
+      SET [DataMaskFunction] = m.[MaskFunction]
+      FROM #Columns c
+      JOIN #LiveMasks m ON SchemaSmith.fn_SafeBracketWrap(c.[Schema]) = m.[Schema] AND SchemaSmith.fn_SafeBracketWrap(c.[TableName]) = m.[TableName]
+                       AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]))
+      WHERE c.[DataMaskFunction] IS NULL AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND ISNULL(NULLIF(RTRIM(c.[EncryptionType]), ''), 'NONE') = 'NONE'
+  END
 
   -- NORMALIZE -- every default, canonicalization and derived value for #Columns, applied to whatever is
   -- in the table however it got there. Idempotent throughout: fn_SafeBracketWrap strips before it wraps,
@@ -922,6 +945,8 @@
     FROM #Columns WITH (NOLOCK)
     WHERE RTRIM(ISNULL([ShouldApplyExpression], '')) <> ''
   EXEC(@v_SQL)
+
+  IF EXISTS (SELECT 1 FROM #LiveMasks) EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'columns'
 
   -- The declared period columns go onto their table row and off #Columns, so no ordinary column pass sees them.
   IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('ROWSTART', 'ROWEND')) EXEC SchemaSmith.LiftPeriodColumns
