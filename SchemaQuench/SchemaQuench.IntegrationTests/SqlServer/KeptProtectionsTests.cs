@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -26,7 +27,7 @@ public class KeptProtectionsTests : ObjectScriptDeployFixture
     private const string DropTables = """
         IF OBJECTPROPERTY(OBJECT_ID('dbo.kp'), 'TableTemporalType') = 2 ALTER TABLE dbo.kp SET (SYSTEM_VERSIONING = OFF);
         IF OBJECTPROPERTY(OBJECT_ID('dbo.kp_new'), 'TableTemporalType') = 2 ALTER TABLE dbo.kp_new SET (SYSTEM_VERSIONING = OFF);
-        IF OBJECT_ID('dbo.kp') IS NOT NULL DROP TABLE dbo.kp; IF OBJECT_ID('dbo.kp_new') IS NOT NULL DROP TABLE dbo.kp_new; IF OBJECT_ID('dbo.kp_past') IS NOT NULL DROP TABLE dbo.kp_past;
+        IF OBJECT_ID('dbo.kp') IS NOT NULL DROP TABLE dbo.kp; IF OBJECT_ID('dbo.kp_new') IS NOT NULL DROP TABLE dbo.kp_new; IF OBJECT_ID('dbo.kp_past') IS NOT NULL DROP TABLE dbo.kp_past; IF OBJECT_ID('dbo.kp_Hist') IS NOT NULL DROP TABLE dbo.kp_Hist;
         """;
 
     [SetUp]
@@ -137,6 +138,29 @@ public class KeptProtectionsTests : ObjectScriptDeployFixture
             Assert.That(Warnings(preview), Has.Exactly(1).EndsWith("Kept system versioning on [dbo].[kp]: the package does not set it. \"IsTemporal\": true declares it, \"IsTemporal\": false switches it off"), string.Join("\n", preview.Log));
             Assert.That(preview.Audit, Is.Empty, preview.DescribeAudit());
             Assert.That(deploy.Audit, Is.Empty, deploy.DescribeAudit());
+        });
+    }
+
+    // The file still lists the period columns as ordinary ones: that says nothing about versioning either.
+    [Test]
+    public void VersioningThePackageLeavesOut_Stays_WhenTheFileListsThePeriodColumns([Values] bool legacy, [Values("warn", "fail")] string policy)
+    {
+        const string periodColumns = """ }, { "Name": "[ValidFrom]", "DataType": "DATETIME2(7)", "Nullable": false }, { "Name": "[ValidTo]", "DataType": "DATETIME2(7)", "Nullable": false """;
+        var settings = new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = policy };
+        Write(Table(""" "IsTemporal": true, """, "", Key), legacy);
+        Deploy(settings: settings);
+        Exec("INSERT dbo.kp (id, email) VALUES (1, 'a'); UPDATE dbo.kp SET email = 'b'");
+
+        Write(Table("", "", Key, more: periodColumns), legacy);
+        var deploy = Deploy(settings: settings);
+        Exec("UPDATE dbo.kp SET email = 'c'");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count("SELECT COUNT(*) FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.kp') AND temporal_type = 2"), Is.EqualTo(1), "still versioned");
+            Assert.That(Count("SELECT COUNT(*) FROM dbo.kp_Hist"), Is.EqualTo(2), "both old values are kept");
+            Assert.That(Warnings(deploy), Has.Exactly(1).Contains("Kept system versioning on [dbo].[kp]"), string.Join("\n", deploy.Log));
+            Assert.That(deploy.Audit.Where(a => a.ObjectType is "column" or "table"), Is.Empty, deploy.DescribeAudit());
         });
     }
 
