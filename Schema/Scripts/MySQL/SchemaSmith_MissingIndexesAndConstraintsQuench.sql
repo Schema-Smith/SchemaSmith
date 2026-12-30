@@ -684,6 +684,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             ColumnName VARCHAR(260),
             ColumnScript LONGTEXT,
             Candidates INT,
+            IsFirst TINYINT NOT NULL DEFAULT 0,
             Label TEXT
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005 THEN
@@ -702,9 +703,10 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             EXECUTE stmt;
             DEALLOCATE PREPARE stmt;
             UPDATE _SchemaSmith_StaleColumnChecks s
-              JOIN (SELECT TableName, ConstraintName, COUNT(*) AS Candidates FROM _SchemaSmith_StaleColumnChecks GROUP BY TableName, ConstraintName) n
+              JOIN (SELECT TableName, ConstraintName, COUNT(*) AS Candidates, MIN(RowId) AS FirstRowId FROM _SchemaSmith_StaleColumnChecks GROUP BY TableName, ConstraintName) n
                 ON n.TableName = s.TableName AND n.ConstraintName = s.ConstraintName
                SET s.Candidates = n.Candidates,
+                   s.IsFirst = s.RowId = n.FirstRowId,
                    -- The log names the column only where there is just the one it can be.
                    s.Label = CONCAT('  `', SchemaSmith_EscapeBackticks(s.TableName), '`', IF(n.Candidates = 1, CONCAT('.', s.ColumnName), ''));
             -- A column that declares a check of its own, or gets one from the server as JSON does, is restated with it: a
@@ -726,7 +728,7 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT(s.Label, ' would drop its CHECK (', s.Clause, '), which the package does not declare')
             FROM _SchemaSmith_StaleColumnChecks s
-            JOIN (SELECT MIN(RowId) AS RowId FROM _SchemaSmith_StaleColumnChecks GROUP BY TableName, ConstraintName) f ON f.RowId = s.RowId;
+            WHERE s.IsFirst = 1;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
             FROM _SchemaSmith_ChecksToDropByAbsence d

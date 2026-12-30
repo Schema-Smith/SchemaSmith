@@ -93,6 +93,41 @@ public class MySqlScriptGuardTests
     }
 
     /// <summary>
+    /// MySQL refuses a statement that reads one temporary table twice ("Can't reopen table"), when it runs and not when the
+    /// procedure is created. MariaDB takes it, so a statement only MariaDB reaches is listed here with the work table it reads.
+    /// </summary>
+    [Test]
+    public void NoStatementMySqlReaches_ReadsOneTemporaryTableTwice()
+    {
+        string[] mariaDbOnly =
+        [
+            "SchemaSmith_MissingIndexesAndConstraintsQuench.sql: UPDATE _SchemaSmith_StaleColumnChecks",
+            "SchemaSmith_ModifiedTableQuench.sql: CREATE TEMPORARY TABLE _SchemaSmith_LostColumnChecks",
+        ];
+        var reads = 0;
+        var twice = new List<string>();
+        foreach (var (name, sql) in Scripts())
+        {
+            if (!name.Contains(".MySQL.")) continue;
+            var code = Regex.Replace(sql, @"--[^\r\n]*|/\*(?!M?!).*?\*/|'(?:[^'\\]|\\.|'')*'", " ", RegexOptions.Singleline);
+            foreach (var part in code.Split(';'))
+            {
+                var statement = Regex.Split(part, @"\b(?:BEGIN|DO|THEN|ELSE)\b(?=\s*(?:SELECT|INSERT|UPDATE|DELETE|CREATE|SET|IF)\b)", RegexOptions.IgnoreCase)[^1];
+                var tables = Regex.Matches(statement, @"\b(?:FROM|JOIN|INTO|UPDATE)\s+(?<table>_SchemaSmith_\w+)(?!\w*\.)", RegexOptions.IgnoreCase)
+                    .Select(m => m.Groups["table"].Value).ToList();
+                reads += tables.Count;
+                if (tables.Count == tables.Distinct().Count()) continue;
+                var line = $"{name[(name.IndexOf(".MySQL.", StringComparison.Ordinal) + 7)..]}: {Regex.Replace(statement.Trim(), @"\s+", " ")}";
+                if (!mariaDbOnly.Any(line.StartsWith)) twice.Add(line[..Math.Min(260, line.Length)]);
+            }
+        }
+
+        Assert.That(reads, Is.GreaterThan(500), "too few reads of work tables found; the scan is broken");
+        Assert.That(twice, Is.Empty, "MySQL cannot read a temporary table twice in one statement (error 1137). Keep what the "
+            + "second read finds in a column or another table:\n  " + string.Join("\n  ", twice));
+    }
+
+    /// <summary>
     /// On MariaDB and MySQL 5.7 a catalog read of the whole target database waits for each table another session's DDL
     /// holds, or fails on it in strict mode, even one the deploy cannot act on. The deploy names those
     /// (@ss_exempt_held, SchemaSmith_FirstRelevantSkip), and every read of the target database leaves them out by a
