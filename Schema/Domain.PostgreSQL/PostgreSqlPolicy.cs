@@ -29,8 +29,7 @@ namespace Schema.Domain.PostgreSQL
         /// </summary>
         [SchemaProperty(Pattern = "PERMISSIVE|RESTRICTIVE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 2)]
-        [DefaultValue("PERMISSIVE")]
-        public string Permissive { get; set; } = "PERMISSIVE";
+        public string Permissive { get; set; }
 
         [SchemaProperty(Pattern = "ALL|SELECT|INSERT|UPDATE|DELETE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 3)]
@@ -43,8 +42,7 @@ namespace Schema.Domain.PostgreSQL
         /// not exist fails with PostgreSQL's own error.
         /// </summary>
         [JsonProperty(Order = 4)]
-        [DefaultValue("PUBLIC")]
-        public string Roles { get; set; } = "PUBLIC";
+        public string Roles { get; set; }
 
         /// <summary>
         /// The <c>USING</c> expression — which existing rows are visible. Omitted for an INSERT-only

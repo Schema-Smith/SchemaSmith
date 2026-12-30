@@ -91,7 +91,7 @@ namespace Schema.Domain.SqlServer
         public bool XmlCompression { get; set; }
 
         [JsonProperty(Order = 102)]
-        public bool IsTemporal { get; set; }
+        public bool? IsTemporal { get; set; }
 
         // Temporal history-table identity + retention (#depth-gap): a history table has a name and a
         // schema like any other table, so it gets the same two-flat-string shape ForeignKey already uses

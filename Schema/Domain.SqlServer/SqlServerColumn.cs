@@ -29,7 +29,7 @@ namespace Schema.Domain.SqlServer
         [JsonProperty(Order = 104)]
         public string Collation { get; set; }
 
-        [JsonProperty(Order = 105)]
+        [JsonProperty(Order = 105, NullValueHandling = NullValueHandling.Ignore)]
         public string DataMaskFunction { get; set; }
 
         [SchemaProperty(Pattern = "DETERMINISTIC|RANDOMIZED|NONE", PatternIgnoreCase = true)]

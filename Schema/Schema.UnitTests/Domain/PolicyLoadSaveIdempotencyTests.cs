@@ -62,9 +62,9 @@ public class PolicyLoadSaveIdempotencyTests
         Assert.Multiple(() =>
         {
             Assert.That(rebuild!.Mode, Is.EqualTo("NEVER"));
-            Assert.That(policy!.Permissive, Is.EqualTo("PERMISSIVE"));
-            Assert.That(policy.Command, Is.EqualTo("ALL"));
-            Assert.That(policy.Roles, Is.EqualTo("PUBLIC"));
+            Assert.That(policy!.Command, Is.EqualTo("ALL"));
+            Assert.That(policy.Permissive, Is.Null, "left out is not the same as PERMISSIVE: the deploy keeps what the server has");
+            Assert.That(policy.Roles, Is.Null, "left out is not the same as PUBLIC: the deploy keeps what the server has");
         });
     }
 }

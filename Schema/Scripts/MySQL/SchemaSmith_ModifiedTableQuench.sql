@@ -1615,6 +1615,18 @@ BEGIN
             SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': undeclared index ', @v_kept_undeclared, ' would be lost. See the deploy log.'), 128);
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
+        -- The primary key: no setting drops one the package does not declare, so it is always one the deploy keeps.
+        IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
+                        WHERE i.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND i.IsPrimaryKey = 1)
+           AND EXISTS (SELECT 1 FROM information_schema.statistics s
+                        WHERE s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                          AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = SchemaSmith_IdentifierKey(@v_rebuild_table) /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_NAME = CONVERT(IF(@@lower_case_table_names = 0, @v_rebuild_table, LOWER(@v_rebuild_table)) USING utf8mb3)) */
+                          AND s.INDEX_NAME = 'PRIMARY') THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for `', @v_rebuild_table, '`: the package does not declare its primary key, which the deploy keeps, and a rebuild would lose. Declare it, or change this table with Before/After migration scripts.'));
+            SET @ss_msg = LEFT(CONCAT('Table rebuild refused for ', @v_rebuild_table, ': its undeclared primary key would be lost. See the deploy log.'), 128);
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
         -- A check or foreign key the package does not declare and its drop setting keeps, for the same reason. MariaDB
         -- before 10.2.22 cannot say what a check is, so there one is kept whatever the setting says. The exclusions are
         -- those of the drop by absence (SchemaSmith_MissingIndexesAndConstraintsQuench).

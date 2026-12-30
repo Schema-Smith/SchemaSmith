@@ -52,7 +52,8 @@ BEGIN
                            WHEN e.STARTS = CONVERT_TZ(e.CREATED, @@SESSION.time_zone, e.TIME_ZONE) THEN NULL
                            ELSE CAST(e.STARTS AS CHAR) END,
             'Ends', CAST(e.ENDS AS CHAR),
-            'Status', CASE e.STATUS WHEN 'ENABLED' THEN 'ENABLE'
+            -- An enabled event says nothing, as a new event is created enabled.
+            'Status', CASE e.STATUS WHEN 'ENABLED' THEN NULL
                                     WHEN 'DISABLED' THEN 'DISABLE'
                                     WHEN 'SLAVESIDE_DISABLED' THEN 'DISABLE ON SLAVE'
                                     -- MySQL 8.4 renamed this catalog value as part of its SLAVE ->
@@ -82,7 +83,8 @@ BEGIN
              THEN '$.Starts' ELSE '$.___dummy___' END,
         CASE WHEN e.ENDS IS NULL THEN '$.Ends' ELSE '$.___dummy___' END,
         CASE WHEN e.TIME_ZONE = 'SYSTEM' THEN '$.TimeZone' ELSE '$.___dummy___' END,
-        CASE WHEN COALESCE(e.EVENT_COMMENT, '') = '' THEN '$.Description' ELSE '$.___dummy___' END
+        CASE WHEN COALESCE(e.EVENT_COMMENT, '') = '' THEN '$.Description' ELSE '$.___dummy___' END,
+        CASE WHEN e.STATUS = 'ENABLED' THEN '$.Status' ELSE '$.___dummy___' END
     ) AS EventJson
     FROM INFORMATION_SCHEMA.EVENTS e
     WHERE e.EVENT_SCHEMA = p_Schema AND SchemaSmith_IdentifierKey(e.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_Schema)

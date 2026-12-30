@@ -23,7 +23,7 @@ namespace Schema.UnitTests.Domain.MySQL
             Assert.Multiple(() =>
             {
                 Assert.That(ev.ScheduleType, Is.EqualTo("EVERY"), "recurring is the common case");
-                Assert.That(ev.Status, Is.EqualTo("ENABLE"), "the DDL spelling, not the catalog's ENABLED");
+                Assert.That(ev.Status, Is.Null, "left out is not the same as ENABLE: the deploy keeps what the server has");
                 Assert.That(ev.Preserve, Is.False, "the engine's own default is NOT PRESERVE");
                 Assert.That(ev.Interval, Is.Null);
                 Assert.That(ev.Starts, Is.Null);

@@ -1058,7 +1058,8 @@ On every engine a rebuild is also refused when the table has an index the packag
 would keep: an unknown one with [`DropUnknownIndexes`](#dropunknownindexes) off, or one the product no longer declares
 with [`DropIndexesRemovedFromProduct`](#dropindexesremovedfromproduct) off. The rebuilt table has the declared
 indexes only, so it would lose that index. Declare it, turn the setting on, or change the table with Before/After
-migration scripts.
+migration scripts. On MySQL and MariaDB no setting drops an undeclared primary key, so one stops the rebuild whatever the
+settings say: declare it.
 
 The same goes for a check constraint, a foreign key on the table, an exclude constraint (PostgreSQL) or a statistics
 object (SQL Server, PostgreSQL) that the package does not declare and the deploy would keep, because its setting
