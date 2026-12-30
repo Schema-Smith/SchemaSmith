@@ -307,6 +307,40 @@ SELECT s.relname
         conn.Close();
     }
 
+    [Test]
+    public void ASequenceAnotherSessionIsDropping_DoesNotStopTheRebuild()
+    {
+        var schema = NewSchema("RbSeqDrop");
+        using var conn = OpenMainDb();
+        using var cmd = conn.CreateCommand();
+        Exec(cmd, $"""
+            CREATE SCHEMA "{schema}";
+            CREATE SEQUENCE "{schema}".other_seq; -- first: a read that stops at the table's own sequence passes over a later one
+            CREATE TABLE "{schema}"."T" ("Id" INT GENERATED ALWAYS AS IDENTITY, "Val" TEXT NULL);
+            INSERT INTO "{schema}"."T" ("Val") VALUES ('a'), ('b');
+            """);
+        using var other = OpenMainDb();
+        using var dropping = other.CreateCommand();
+        Exec(dropping, $"BEGIN; DROP SEQUENCE \"{schema}\".other_seq");
+        try
+        {
+            Exec(cmd, "SET lock_timeout = '3s'");
+
+            Rebuild(cmd, $$"""
+                { "Schema": "{{schema}}", "Name": "T", "Columns": [
+                  { "Name": "Id", "DataType": "INT", "Nullable": false, "Generated": "GENERATED ALWAYS AS IDENTITY" }, { "Name": "Val", "DataType": "VARCHAR(20)", "Nullable": true } ] }
+                """, schema, "T");
+
+            Exec(cmd, $"INSERT INTO \"{schema}\".\"T\" (\"Val\") VALUES ('c')");
+            Assert.That(Int(cmd, $"SELECT \"Id\" FROM \"{schema}\".\"T\" WHERE \"Val\" = 'c'"), Is.EqualTo(3), "the rebuilt table goes on from its own sequence's position");
+        }
+        finally
+        {
+            Exec(dropping, "ROLLBACK");
+            Exec(cmd, $"RESET lock_timeout; DROP SCHEMA \"{schema}\" CASCADE");
+        }
+    }
+
     // ---- new column ---------------------------------------------------------
 
     [Test]

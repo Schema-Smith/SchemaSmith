@@ -609,6 +609,17 @@ BEGIN
       -- deploy keeps -- an unknown index with DropUnknownIndexes off, or one the product no longer declares with
       -- DropIndexesRemovedFromProduct off -- would be lost. Re-creating it could put it over a column the rebuild changes
       -- or drops, so the rebuild is refused by name.
+      SELECT quote_ident(ic.relname) INTO kept_undeclared
+        FROM pg_catalog.pg_index ix
+        JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
+       WHERE ix.indrelid = to_regclass(quote_ident(rebuild_target."Schema") || '.' || quote_ident(rebuild_target."Name")) AND ix.indisprimary
+         AND NOT EXISTS (SELECT 1 FROM temp_indexes i
+                          WHERE i."TableSchema" = rebuild_target."Schema" AND i."TableName" = rebuild_target."Name"
+                            AND (COALESCE(i."PrimaryKey", FALSE) OR i."Name" = ic.relname));
+      IF kept_undeclared IS NOT NULL THEN
+        RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare its primary key %, which the deploy keeps, and a rebuild would lose. Declare it, or change this table with Before/After migration scripts.',
+          rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
+      END IF;
       SELECT STRING_AGG(ic.relname, ', ' ORDER BY ic.relname) INTO kept_undeclared
         FROM pg_catalog.pg_index ix
         JOIN pg_catalog.pg_class ic ON ic.oid = ix.indexrelid
@@ -619,16 +630,29 @@ BEGIN
                           WHERE i."TableSchema" = rebuild_target."Schema" AND i."TableName" = rebuild_target."Name" AND i."Name" = ic.relname)
          AND NOT EXISTS (SELECT 1 FROM temp_excludes x
                           WHERE x."TableSchema" = rebuild_target."Schema" AND x."TableName" = rebuild_target."Name" AND x."Name" = ic.relname)
-         AND (ix.indisprimary AND NOT EXISTS (SELECT 1 FROM temp_indexes i
-                                               WHERE i."TableSchema" = rebuild_target."Schema" AND i."TableName" = rebuild_target."Name" AND COALESCE(i."PrimaryKey", FALSE))
-              OR NOT CASE WHEN EXISTS (SELECT 1 FROM temp_product_ownership tp
+         AND NOT CASE WHEN EXISTS (SELECT 1 FROM temp_product_ownership tp
                                     WHERE tp."Schema" = rebuild_target."Schema" AND tp."TableName" = rebuild_target."Name" AND tp."IndexName" = ic.relname)
                       THEN p_DropIndexesRemovedFromProduct
                            AND COALESCE((SELECT t."DropIndexesRemovedFromProduct" FROM temp_tables t
                                           WHERE t."Schema" = rebuild_target."Schema" AND t."Name" = rebuild_target."Name"), TRUE)
-                      ELSE p_DropUnknownIndexes END);
+                      ELSE p_DropUnknownIndexes END;
       IF kept_undeclared IS NOT NULL THEN
         RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare %, which the deploy keeps, and a rebuild would lose. Declare them, turn on DropUnknownIndexes (DropIndexesRemovedFromProduct for one the product no longer declares), or change this table with Before/After migration scripts.',
+          rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
+      END IF;
+      -- A trigger or rule nothing in this deploy creates again. The old table takes them with it, and only SchemaQuench knows
+      -- which ones a later script creates. Without that list none is known to come back.
+      CREATE TEMPORARY TABLE IF NOT EXISTS temp_triggers_created_later ("Kind" TEXT, "Schema" TEXT, "OnTable" TEXT, "Name" TEXT);
+      SELECT STRING_AGG(k.kind || ' ' || quote_ident(k.name), ', ' ORDER BY k.kind DESC, k.name) INTO kept_undeclared
+        FROM (SELECT 'trigger' AS kind, tg.tgname::TEXT AS name FROM pg_catalog.pg_trigger tg
+               WHERE tg.tgrelid = to_regclass(quote_ident(rebuild_target."Schema") || '.' || quote_ident(rebuild_target."Name")) AND NOT tg.tgisinternal
+              UNION ALL
+              SELECT 'rule', rw.rulename::TEXT FROM pg_catalog.pg_rewrite rw
+               WHERE rw.ev_class = to_regclass(quote_ident(rebuild_target."Schema") || '.' || quote_ident(rebuild_target."Name"))) k
+       WHERE NOT EXISTS (SELECT 1 FROM temp_triggers_created_later b
+                          WHERE b."Kind" = k.kind AND b."Schema" = rebuild_target."Schema" AND b."OnTable" = rebuild_target."Name" AND b."Name" = k.name);
+      IF kept_undeclared IS NOT NULL THEN
+        RAISE EXCEPTION 'Table rebuild refused for %.%: a rebuild would lose %, because no script of this deploy creates it again afterwards. Put its script in the Triggers folder of the template that declares the table, or of one later in TemplateOrder, or set RebuildPolicy to NEVER on this table.',
           rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
       END IF;
       -- A temporal foreign key (PERIOD, 18+) is kept whatever the settings, and no package can declare it.

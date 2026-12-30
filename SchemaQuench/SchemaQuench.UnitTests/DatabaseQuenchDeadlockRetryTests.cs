@@ -108,6 +108,30 @@ public class DatabaseQuenchDeadlockRetryTests
     }
 
     [Test]
+    public void AnErrorThatClosedTheConnection_IsReportedAsItIs_NotRetried()
+    {
+        var quench = NewQuench();
+        var state = ConnectionState.Open;
+        var connection = Substitute.For<IDbConnection>();
+        connection.State.Returns(_ => state);
+        var cmd = CommandFailing(int.MaxValue, () =>
+        {
+            if (state != ConnectionState.Open) return new InvalidOperationException("Connection is not open");
+            state = ConnectionState.Closed;
+            return new PostgresException("could not open relation with OID 189676", "ERROR", "ERROR", "XX000");
+        }, out var calls);
+        cmd.Connection.Returns(connection);
+
+        var error = Assert.Throws<PostgresException>(() => quench.ExecuteNonQueryHandlingMessages(cmd, retryOnDeadlock: true));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(error.Message, Does.Contain("could not open relation with OID 189676"));
+            Assert.That(calls(), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
     public void RetryEnabled_UnrelatedInternalError_ThrowsImmediately()
     {
         // A generic XX000 that is NOT the relation-open race must not be retried — the classifier

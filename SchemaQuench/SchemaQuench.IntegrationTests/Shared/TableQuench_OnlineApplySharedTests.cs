@@ -423,7 +423,8 @@ public abstract class TableQuench_OnlineApplySharedTests : BaseTableQuenchTests
         try
         {
             Seed(cmd, "onl_ord_off", ", c INT NULL");
-            Deploy(cmd, Table("onl_ord_off", string.Join(", ", Col("id", nullable: false), Col("a"), Col("c"), Col("b")), OrderPolicy), "OFF");
+            Deploy(cmd, Table("onl_ord_off", string.Join(", ", Col("id", nullable: false), Col("a"), Col("c"), Col("b")),
+                """, "Indexes": [{ "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" }]""" + OrderPolicy), "OFF");
             Assert.Multiple(() =>
             {
                 Assert.That(ColumnOrder(cmd, "onl_ord_off"), Is.EqualTo("id,a,c,b"));
@@ -443,7 +444,8 @@ public abstract class TableQuench_OnlineApplySharedTests : BaseTableQuenchTests
         {
             Seed(cmd, "onl_ord_gen", ", c INT NULL, g INT AS (a + 1) VIRTUAL");
             Deploy(cmd, Table("onl_ord_gen", string.Join(", ", Col("id", nullable: false), Col("a"), Col("c"), Col("b"),
-                """{ "Name": "g", "DataType": "INT", "Nullable": true, "GenerationExpression": "`a` + 1", "Generated": "VIRTUAL" }"""), OrderPolicy), "PREFER");
+                """{ "Name": "g", "DataType": "INT", "Nullable": true, "GenerationExpression": "`a` + 1", "Generated": "VIRTUAL" }"""),
+                """, "Indexes": [{ "Name": "PRIMARY", "PrimaryKey": true, "IndexColumns": "id" }]""" + OrderPolicy), "PREFER");
             Assert.Multiple(() =>
             {
                 Assert.That(ColumnOrder(cmd, "onl_ord_gen"), Is.EqualTo("id,a,c,b,g"));

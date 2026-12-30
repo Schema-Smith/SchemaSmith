@@ -997,9 +997,10 @@ guessing:
 - It needs roughly **twice the table’s space** while the copy exists.
 - It **holds a lock for the duration of the copy**. On a large table that is not a short operation.
 - **The rebuilt table is without its unique indexes, its check constraints and its own foreign keys until later steps of the same deploy**, on SQL Server and PostgreSQL without its primary key too, and on PostgreSQL without its exclusion constraints. On MariaDB a column's own check (`CheckExpression`) stays in place. A row that breaks one of them is accepted in between, and the deploy then fails because the constraint cannot be created. Stop writes to a table for the whole deploy when it is rebuilt. After a failed deploy that rebuilt a table, check its keys and constraints before writes resume. To repair it, remove the rows that break a key or constraint and deploy again.
-- Objects SchemaSmith does not manage — triggers and indexes you did not declare — live on the old
-  table and do **not** survive. An in-place alter would have preserved them. Declared objects are
-  rebuilt normally. On SQL Server and PostgreSQL the table's grants, owner and comments or extended properties are carried across.
+- The old table goes, and everything on it that the deploy cannot make again goes with it: an index, a constraint or a
+  trigger the package does not hold. So a rebuild that would lose one is
+  [refused](#when-schemaquench-refuses). Declared objects are rebuilt normally, and the scripts that create the table's
+  triggers run after the rebuild. On SQL Server and PostgreSQL the table's grants, owner and comments or extended properties are carried across.
 - On PostgreSQL every row is copied, including rows that [row-level security](table-json.md#row-level-security-policies-postgresql)
   hides from the deploy account.
 - **Foreign keys other tables hold against it** come off for the swap. Each one is set aside and put back by
@@ -1062,7 +1063,8 @@ would keep: an unknown one with [`DropUnknownIndexes`](#dropunknownindexes) off,
 with [`DropIndexesRemovedFromProduct`](#dropindexesremovedfromproduct) off. The rebuilt table has the declared
 indexes only, so it would lose that index. Declare it, turn the setting on, or change the table with Before/After
 migration scripts. On MySQL and MariaDB no setting drops an undeclared primary key, so one stops the rebuild whatever the
-settings say: declare it.
+settings say: declare it. On SQL Server and PostgreSQL a table whose package declares no primary key keeps the one it has,
+so that stops the rebuild in the same way.
 
 The same goes for a check constraint, a foreign key on the table, an exclude constraint (PostgreSQL) or a statistics
 object (SQL Server, PostgreSQL) that the package does not declare and the deploy would keep, because its setting
@@ -1073,6 +1075,28 @@ object (SQL Server, PostgreSQL) that the package does not declare and the deploy
 before 10.2.22 cannot say what a check is, so there an undeclared check stops the rebuild whatever the setting. A temporal foreign key on the table (`PERIOD`,
 PostgreSQL 18) stops it too, because a package cannot declare one: drop the key in a Before script and create it again
 in an After script.
+
+**Triggers, and rules on PostgreSQL.** The old table takes them with it, so a rebuild is refused when the table has one that
+no script creates again after the rebuild in the same deploy. A script counts when it is in a folder that runs after the
+tables, such as `Triggers`, of the template that declares the table or of one later in `TemplateOrder`. These do not count:
+
+- a run-once script that has already run on this database, because it does not run again;
+- a script of a template that comes earlier in `TemplateOrder`, because it has already run in this deploy;
+- in a later template, a script of any folder but the object folders.
+
+A script in a folder that runs *before* the tables, such as `Functions`, runs a second time after the rebuild, whole, and
+the log and the preview name it. That happens only when a second run can do nothing but create the trigger again. Such a
+script may hold only:
+
+- `CREATE TRIGGER`, or on PostgreSQL `CREATE RULE`, all on one table;
+- `DROP TRIGGER` and `DROP RULE`, on SQL Server also behind `IF OBJECT_ID(...) IS NOT NULL`;
+- `SET` statements;
+- a function, procedure or view created with `OR REPLACE` or `OR ALTER`.
+
+With anything else in it, an `INSERT` for example, the rebuild is refused: put the trigger's script in the `Triggers`
+folder. Or set the table's `RebuildPolicy` to `NEVER`, and the table is altered in place and keeps its triggers. On MySQL and
+MariaDB the deploy account sees a trigger only with the `TRIGGER` right on the table; without it, a trigger can be lost
+unseen.
 
 The refusal fires under `WhatIfONLY` too, so a preview shows the impossibility rather than leaving it to the
 real run.

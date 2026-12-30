@@ -1935,8 +1935,11 @@ public class ProductQuench
         // As tables: only a template with views drops a view.
         var viewsMatter = identified.Count(DeclaresViews) > 1;
         var eventsMatter = DropsRemovedEvents && templates.Count > 1;
+        // A rebuild may drop a trigger that a later template's script creates again.
+        var firstWithTables = identified.FindIndex(DeclaresTables);
+        bool TriggersMatter(Template t) => firstWithTables >= 0 && identified.IndexOf(t) > firstWithTables && CreatesTriggers(t);
 
-        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (viewsMatter && DeclaresViews(t)) || (eventsMatter && t.Events.Count > 0)))
+        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (viewsMatter && DeclaresViews(t)) || (eventsMatter && t.Events.Count > 0) || TriggersMatter(t)))
         {
             _templatesByName[template.Name] = template;
             MapTemplate(template);
@@ -1946,6 +1949,8 @@ public class ProductQuench
     // A template a table scope left with no table still declares the ones it left out.
     private bool DeclaresTables(Template template) =>
         template.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(template.Name) is { Count: > 0 };
+
+    private bool CreatesTriggers(Template template) => template.AfterTablesObjectScripts.Any(s => TableTrigger.CreatedBy(s, _product.Platform).Count > 0);
 
     private static bool DeclaresViews(Template template) => template.MaterializedViews.Count > 0 || template.IndexedViews.Count > 0;
 
