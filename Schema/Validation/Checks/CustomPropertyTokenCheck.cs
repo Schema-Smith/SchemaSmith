@@ -19,7 +19,7 @@ namespace Schema.Validation.Checks;
 /// substitutes are read.
 /// <list type="bullet">
 /// <item><c>SS-TOK-006</c>: a token that resolves to nothing on its object, though SS-TOK-001 counts it as defined
-/// somewhere. The deploy leaves it as written.</item>
+/// somewhere. The deploy refuses it in a ShouldApplyExpression, and leaves it as written anywhere else.</item>
 /// <item><c>SS-TOK-007</c>: two entries in one object's list share a name, so the first silently wins.</item>
 /// <item><c>SS-TOK-008</c>: a property no token can reach, because a reference to it would not parse as one token.</item>
 /// </list>
@@ -222,8 +222,9 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
             {
                 if (resolves.Contains(token) || !definedSomewhere.TryGetValue(token, out var where) || !reported.Add(token)) continue;
                 var field = location.Length == 0 ? prop.Name : $"{location}.{prop.Name}";
-                var consequence = gate
-                    ? "The deploy leaves the text as written, so the gate reads as false and what it gates is not declared."
+                var refused = gate && UnresolvedGateTokens.IsToken(token);
+                var consequence = refused ? "A deploy refuses the package."
+                    : gate ? "The deploy leaves the text as written, so the gate reads as false and what it gates is not declared."
                     : "The deploy leaves the text as written, and the expression reaches the server that way.";
                 var advice = queryTokens.Contains(token)
                     ? $"'{token}' is a query token, and query tokens reach scripts, never a table's or view's expressions. Use a plain " +
@@ -233,7 +234,7 @@ public sealed class CustomPropertyTokenCheck : ISchemaCheck
                       "(Table., IndexedView., MaterializedView.) from a component, and bare only in a table's own gate; a component's own " +
                       "property is read bare, in that component only. Correct the prefix or move the property."
                     : $"'{token}' is given in {where}, not here. Declare it here (an empty value is enough) or correct the name.";
-                yield return new Finding(Severity.Warning, ElsewhereCode, Category, path,
+                yield return new Finding(refused ? Severity.Error : Severity.Warning, ElsewhereCode, Category, path,
                     $"{owner}: '{{{{{token}}}}}' in {field} has no value on this object. {advice} {consequence}");
             }
         }

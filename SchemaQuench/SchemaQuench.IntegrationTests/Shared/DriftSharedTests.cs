@@ -685,7 +685,7 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
     // false, and the deploy drops the column it gates. --Validate cannot catch it package-wide (SS-TOK-001 sees the name
     // declared somewhere); SS-TOK-006 resolves it per object and warns.
     [Test]
-    public void AGateNamingAPropertyOfAnotherTable_DropsTheColumn_AndValidateWarns()
+    public void AGateNamingAPropertyOfAnotherTable_IsRefusedByTheDeployAndByValidate_AndTheColumnStays()
     {
         try
         {
@@ -721,13 +721,14 @@ public abstract class DriftSharedTests : ObjectScriptDeployFixture
                     Schema.Isolators.FactoryContainer.Register(saved);
                 }
             }
-            Deploy();
+            var refused = RunDrift("");
 
             Assert.Multiple(() =>
             {
-                Assert.That(ColumnBExists(), Is.False, "the gate read as false, so the column is no longer declared and is dropped");
+                Assert.That(refused.ExitCode, Is.EqualTo(2), refused.Describe());
+                Assert.That(ColumnBExists(), Is.True, "refused before anything changes");
                 Assert.That(findings.Where(f => f.Code == "SS-TOK-001"), Is.Empty, "the name is declared somewhere, so the package-wide check passes it");
-                Assert.That(findings.Where(f => f.Code == "SS-TOK-006").Select(f => f.Message),
+                Assert.That(findings.Where(f => f.Code == "SS-TOK-006" && f.Severity == Schema.Validation.Severity.Error).Select(f => f.Message),
                     Has.Some.Contains("{{Table.Tier}}").And.Some.Contains("ShouldApplyExpression"), string.Join("\n", findings.Select(f => $"{f.Code} {f.Message}")));
             });
         }

@@ -1,12 +1,13 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
 using Schema.Domain.MySQL;
 using Schema.Domain.PostgreSQL;
 using Schema.Domain.Settings;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.Domain;
 
 [TestFixture]
 public class UnresolvedGateTokenTests
@@ -20,7 +21,7 @@ public class UnresolvedGateTokenTests
         return template;
     }
 
-    private static string[] Find(Template template, Product product = null) => [.. UnresolvedGateTokens.Find(product ?? new Product(), [template])];
+    private static string[] Find(Template template, Product product = null) => [.. UnresolvedGateTokens.Find(product ?? new Product(), [template]).Select(t => t.Message)];
 
     [Test]
     public void ATokenNothingDefines_IsNamedWithItsTable_AndOnlyOnce()
@@ -37,6 +38,12 @@ public class UnresolvedGateTokenTests
     public void AColumnsOwnExpression_IsNamedWithItsTable() =>
         Assert.That(Find(TemplateWith(new MySqlTable { Name = "Orders", Columns = [new() { Name = "Note", ShouldApplyExpression = Undefined }] })),
             Has.One.Items.And.Some.Contains("of column Note of table Orders uses {{ReproEnv}}"));
+
+    // On PostgreSQL the column's CheckExpression is a check of the table's, and carries the column's expression.
+    [Test]
+    public void AColumnWithACheckExpression_IsNamedOnce() =>
+        Assert.That(Find(TemplateWith(new PostgreSqlTable { Name = "Orders", Columns = [new PostgreSqlColumn { Name = "Note", CheckExpression = "x > 0", ShouldApplyExpression = Undefined }] })),
+            Has.One.Items.And.Some.Contains("of column Note"));
 
     [Test]
     public void TwoTablesWithOneExpression_AreBothNamed() =>

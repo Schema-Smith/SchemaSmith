@@ -28,6 +28,9 @@ internal sealed record DeclaredObject(string Kind, object Owner, string OwnerLab
 /// </summary>
 internal static class PackageDeclarations
 {
+    /// <summary>Follows the file of a check that a PostgreSQL column's CheckExpression makes.</summary>
+    internal const string FromCheckExpression = " (CheckExpression of column ";
+
     public const string Table = "table";
     public const string Column = "column";
     public const string Index = "index";
@@ -118,7 +121,7 @@ internal static class PackageDeclarations
         var declared = Owner(self, table, parts);
         return table is PostgreSqlTable
             ? declared.Concat(ColumnChecks(table).SelectMany(c => Owner(self, table, [(CheckConstraint, c.Name, c.Column.ShouldApplyExpression)]).Skip(1)
-                .Select(d => d with { File = $"{d.File} (CheckExpression of column '{Plain(c.Column.Name)}')" })))
+                .Select(d => d with { File = $"{d.File}{FromCheckExpression}'{Plain(c.Column.Name)}')" })))
             : declared;
     }
 

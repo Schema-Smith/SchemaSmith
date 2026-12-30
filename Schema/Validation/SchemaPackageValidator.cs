@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using Schema.Domain;
+using Schema.Validation.Checks;
 
 namespace Schema.Validation;
 
@@ -61,7 +62,9 @@ public sealed class SchemaPackageValidator
         // aborted on (see PackageLoader) — merged in so a skip during loading is reported exactly
         // like any other finding, instead of vanishing because the load itself didn't throw.
         var loadFindings = pkg.LoadFindings ?? Array.Empty<Finding>();
-        var checkFindings = _checks.SelectMany(check => check.Run(ctx)).ToList();
+        var checkFindings = new List<Finding>();
+        foreach (var check in _checks)
+            checkFindings.AddRange((check is GateTokenCheck ? GateTokenCheck.Run(ctx, checkFindings) : check.Run(ctx)).ToList());
         // The same file reaches the checks and the loader spelled differently ("./pkg\x.json" against ".\pkg\x.json"), so
         // they are compared as full paths: one finding per cause.
         var named = checkFindings.Select(f => SamePath(f.Location)).ToHashSet(PathComparer);
@@ -69,9 +72,9 @@ public sealed class SchemaPackageValidator
         return new ValidationResult(loadFindings.Concat(unnamed).Concat(checkFindings));
     }
 
-    private static readonly StringComparer PathComparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+    internal static readonly StringComparer PathComparer = OperatingSystem.IsLinux() ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
-    private static string SamePath(string location)
+    internal static string SamePath(string location)
     {
         if (string.IsNullOrEmpty(location)) return location ?? "";
         try { return Path.GetFullPath(location); }

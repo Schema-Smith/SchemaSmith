@@ -184,9 +184,9 @@ public class CustomPropertyTokenCheckTests
         Assert.Multiple(() =>
         {
             Assert.That(findings, Has.Count.EqualTo(2), string.Join("\n", findings.Select(f => f.Message)));
-            Assert.That(findings.Select(f => f.Severity), Is.All.EqualTo(Severity.Warning));
+            Assert.That(findings.Select(f => f.Severity), Is.EqualTo(new[] { Severity.Error, Severity.Warning }), "a deploy refuses the gate, and sends the filter as written");
             Assert.That(findings[0].Message, Does.Contain("cold Columns[0] 'b'").And.Contain("{{Table.Tier}}").And.Contain("Columns[0] 'b'.ShouldApplyExpression")
-                .And.Contain($"is given in {hot}").And.Contain("the gate reads as false"));
+                .And.Contain($"is given in {hot}").And.Contain("A deploy refuses the package"));
             Assert.That(findings[1].Message, Does.Contain("{{Tier}}").And.Contain("FilterExpression").And.Contain("reaches the server"));
         });
     }
