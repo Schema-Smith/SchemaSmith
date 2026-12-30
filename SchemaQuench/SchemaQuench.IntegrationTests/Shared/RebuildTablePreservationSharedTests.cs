@@ -228,6 +228,24 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
+    // No setting drops an undeclared primary key, so DropUnknownIndexes does not let the rebuild lose it either.
+    [Test]
+    public void APrimaryKeyThePackageDoesNotDeclare_RefusesTheRebuild_AndStaysInForce([Values] bool dropUnknownIndexes)
+    {
+        using var r = Seeded();
+        var before = r.CreateTime();
+        NextSecond();
+
+        var ex = Assert.Catch(() => Deploy(r, r.Json("VARCHAR(60)", primaryKey: false, uniqueCode: true), dropUnknownIndexes: dropUnknownIndexes));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ex!.Message, Does.Contain(r.Parent).And.Contain("primary key"), r.Why());
+            Assert.That(r.CreateTime(), Is.EqualTo(before), "the table was not rebuilt");
+            Assert.That(r.Scalar($"SELECT COUNT(*) FROM INFORMATION_SCHEMA.STATISTICS WHERE TABLE_SCHEMA = '{r.Db}' AND TABLE_NAME = '{r.Parent}' AND INDEX_NAME = 'PRIMARY'"), Is.EqualTo("1"), "the key is still there");
+        });
+    }
+
     // The same rule for a check or a foreign key: a drop setting off, for the run or for the table, keeps it, and the rebuild
     // took it without a word.
     // The run-wide check setting is a parameter of the procedure, which the shared helper leaves on.

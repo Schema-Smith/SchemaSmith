@@ -113,6 +113,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a table rebuild that would lose a primary key the package does not declare is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: a table rebuild that would lose an index the product no longer declares is refused when `DropIndexesRemovedFromProduct` is off",
       "packageFormat": false
     },

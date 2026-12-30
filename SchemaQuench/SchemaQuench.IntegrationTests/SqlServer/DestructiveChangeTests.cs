@@ -70,6 +70,81 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
         }
     }
 
+    // The versioning was switched off before the policy was asked, so a refused deploy left the table without a history.
+    [Test]
+    public void UnderFail_ARefusedDeploy_LeavesSystemVersioningOn()
+    {
+        if (Convert.ToInt32(Scalar("SELECT CONVERT(INT, SERVERPROPERTY('ProductMajorVersion'))")) < 13) Assert.Ignore("System versioning is SQL Server 2016.");
+        const string versioned = "dc_versioned";
+        static string Json(bool temporal) => $$"""
+            { "Schema": "[dbo]", "Name": "[{{versioned}}]", "IsTemporal": {{(temporal ? "true, \"HistoryTableSchema\": \"[dbo]\", \"HistoryTableName\": \"[dc_versioned_History]\"" : "false")}},
+              "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false }, { "Name": "[v]", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "[PK_{{versioned}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ] }
+            """;
+        const string drop = $"IF OBJECTPROPERTY(OBJECT_ID('dbo.{versioned}'), 'TableTemporalType') = 2 ALTER TABLE dbo.{versioned} SET (SYSTEM_VERSIONING = OFF); DROP TABLE IF EXISTS dbo.{versioned}; DROP TABLE IF EXISTS dbo.dc_versioned_History;";
+        Exec(drop);
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", $"dbo.{versioned}.json", Json(temporal: true));
+            Deploy();
+            Exec($"INSERT dbo.{versioned} (id, v) VALUES (1, 1)");
+            Exec($"UPDATE dbo.{versioned} SET v = 2");
+
+            WriteFile("Tables", $"dbo.{versioned}.json", Json(temporal: false));
+            var result = Deploy(expectSuccess: false, settings: Policy("fail"));
+
+            Assert.That(result.Failure, Is.Not.Null, "the period columns go, so the deploy must be refused");
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure!.Error, Does.Contain("Destructive change refused"), result.Failure.Error);
+                Assert.That(Count($"SELECT OBJECTPROPERTY(OBJECT_ID('dbo.{versioned}'), 'TableTemporalType')"), Is.EqualTo(2), "the table is still system-versioned");
+                Assert.That(result.Audit.Where(a => a.ObjectType == "temporal"), Is.Empty, "and the summary does not say otherwise");
+            });
+
+            Deploy();
+            Assert.That(Count($"SELECT OBJECTPROPERTY(OBJECT_ID('dbo.{versioned}'), 'TableTemporalType')"), Is.Zero, "without the policy the file's false is carried out");
+        }
+        finally
+        {
+            Exec(drop);
+        }
+    }
+
+    // The schema-bound view over the column was dropped before the policy was asked, and a refused deploy never put it back.
+    [Test]
+    public void UnderFail_ARefusedDeploy_LeavesASchemaBoundViewOverTheColumn()
+    {
+        const string view = "vw_dc_typed";
+        Exec($"DROP VIEW IF EXISTS dbo.{view}");
+        void Write(string type)
+        {
+            WritePackage("""{ "FolderPath": "Bound", "QuenchSlot": "AfterTablesObjects", "ObjectType": "SchemaBoundViews" }""", "Bound");
+            WriteFile("Tables", $"dbo.{Typed}.json", TypedJson(type));
+            WriteFile("Bound", $"{view}.sql", $"SET ANSI_NULLS ON\r\nSET QUOTED_IDENTIFIER ON\r\nGO\r\nCREATE OR ALTER VIEW dbo.{view} WITH SCHEMABINDING AS SELECT id, v FROM dbo.{Typed}\r\nGO\r\n");
+        }
+        Exec($"DROP TABLE IF EXISTS dbo.{Typed}");
+        try
+        {
+            Write("DATETIME2(7)");
+            Deploy();
+            Write("DATE");
+
+            var result = Deploy(expectSuccess: false, dropSchemaBoundDependents: true, settings: Policy("fail"));
+
+            Assert.That(result.Failure, Is.Not.Null, "a time is lost, so the deploy must be refused");
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure!.Error, Does.Contain("Destructive change refused"), result.Failure.Error);
+                Assert.That(Count($"SELECT COUNT(*) FROM sys.views WHERE [name] = '{view}'"), Is.EqualTo(1), "the view is still there");
+            });
+        }
+        finally
+        {
+            Exec($"DROP VIEW IF EXISTS dbo.{view}");
+        }
+    }
+
     // H3 slice B: a type change that loses values silently, and a plain column replaced by a computed or identity one.
 
     private const string Typed = "dc_typed";

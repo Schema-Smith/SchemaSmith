@@ -346,8 +346,11 @@ public abstract class PackageRoundTripSharedTests
             using var conn = Open(db);
             using var cmd = conn.CreateCommand();
             Run(cmd, "INSERT INTO t (id) VALUES (1)");
-            cmd.CommandText = "SELECT CONCAT_WS(' | ', hex, sum, word, fn, bits, kind, kinds, slashed, HEX(raw)) FROM t";
-            return cmd.ExecuteScalar()?.ToString();
+            // Joined here: MySQL 5.7 refuses CONCAT_WS over columns of these collations.
+            cmd.CommandText = "SELECT hex, sum, word, fn, bits, kind, kinds, slashed, HEX(raw) FROM t";
+            using var reader = cmd.ExecuteReader();
+            Assert.That(reader.Read(), Is.True, "the row just written");
+            return string.Join(" | ", Enumerable.Range(0, reader.FieldCount).Select(i => reader.GetValue(i).ToString()));
         }
 
         using (var conn = Open(_sourceDb))

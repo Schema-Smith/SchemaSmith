@@ -79,17 +79,6 @@ BEGIN TRY
     INTO #SchemaList
     FROM #Tables t WITH (NOLOCK)
 
-  RAISERROR('Turn off Temporal Tracking for tables no longer defined temporal', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Turn OFF Temporal Tracking for ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' SET (SYSTEM_VERSIONING = OFF);' + CHAR(13) + CHAR(10) +
-                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DROP PERIOD FOR SYSTEM_TIME;' + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''temporal'', ''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
-                           FROM #Tables t WITH (NOLOCK)
-                           WHERE t.IsTemporal = 0
-                             AND OBJECTPROPERTY(OBJECT_ID([Schema] + '.' + [Name]), 'TableTemporalType') = 2
-                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
-  
   RAISERROR('Collect table level extended properties', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#TableProperties') IS NOT NULL DROP TABLE #TableProperties
   SELECT [Schema], objname COLLATE DATABASE_DEFAULT AS TableName, x.[Name] COLLATE DATABASE_DEFAULT AS PropertyName, CONVERT(NVARCHAR(200), x.[value]) COLLATE DATABASE_DEFAULT AS [value]
@@ -1622,6 +1611,12 @@ BEGIN TRY
       RAISERROR('Stored rows or column types break a unique index, foreign key, check or NOT NULL as declared; nothing was changed. The log above names each.', 16, 1)
   END
 
+  -- The destructive-change gate (H3) runs before every step that takes something away, a dropped schema-bound module and
+  -- system versioning switched off among them, and before the rebuilds: a rebuild copies only the declared columns, so a column
+  -- the package stopped declaring, or a narrowed one, is lost there just as an in-place drop would lose it.
+  RAISERROR('Check destructive changes', 10, 100) WITH NOWAIT
+  EXEC SchemaSmith.DestructiveChangeGate @Policy = @DestructiveChangePolicy, @Accept = @AcceptDestructive, @WhatIf = @WhatIf, @IncludeColumns = 1
+
   RAISERROR('Check for SCHEMABINDING dependents blocking column changes', 10, 100) WITH NOWAIT
   -- SQL Server refuses ALTER COLUMN while a SCHEMABINDING module references the column, with error 4922
   -- ("one or more objects access this column") -- which names neither the module nor what to do about it.
@@ -1780,10 +1775,16 @@ BEGIN TRY
 
   RAISERROR('Elect tables for rebuild', 10, 100) WITH NOWAIT
 
-  -- The destructive-change gate (H3) runs before the rebuilds: a rebuild copies only the declared columns, so a column
-  -- the package stopped declaring, or a narrowed one, is lost there just as an in-place drop would lose it.
-  RAISERROR('Check destructive changes', 10, 100) WITH NOWAIT
-  EXEC SchemaSmith.DestructiveChangeGate @Policy = @DestructiveChangePolicy, @Accept = @AcceptDestructive, @WhatIf = @WhatIf, @IncludeColumns = 1
+  RAISERROR('Turn off Temporal Tracking for tables no longer defined temporal', 10, 100) WITH NOWAIT
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Turn OFF Temporal Tracking for ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' SET (SYSTEM_VERSIONING = OFF);' + CHAR(13) + CHAR(10) +
+                                  'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DROP PERIOD FOR SYSTEM_TIME;' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''temporal'', ''' + REPLACE((t.[Schema] + '.' + t.[Name]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
+                           FROM #Tables t WITH (NOLOCK)
+                           WHERE t.IsTemporal = 0
+                             AND OBJECTPROPERTY(OBJECT_ID([Schema] + '.' + [Name]), 'TableTemporalType') = 2
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
 
   IF EXISTS (SELECT 1 FROM #RebuildElection)
   BEGIN
