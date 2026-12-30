@@ -256,6 +256,72 @@ public class ServerDescriptorTests
         });
     }
 
+    // What the servers themselves report, measured: MySQL 8.4 gives COMPILED for these two whatever set them, a persisted value
+    // after a restart included, and MariaDB 11.4 gives COMPILE-TIME with the value that was set as the default.
+    private static CapturedSetting CapturedVariable(Platform platform, string version, string[] row)
+    {
+        var cmd = Substitute.For<IDbCommand>();
+        cmd.ExecuteReader().Returns(_ => Reader(cmd.CommandText.Contains("VERSION()") ? [[version]] : [row]));
+        return new MySqlVariableDescriptor(platform, int.Parse(version.Split('.')[0], System.Globalization.CultureInfo.InvariantCulture)).Enumerate(cmd, null).Single();
+    }
+
+    [TestCase("back_log", "80", "COMPILED", "100", "100", false, TestName = "MySql8Variable_PersistedOnly_IsCapturedAtItsNewValue")]
+    [TestCase("innodb_buffer_pool_chunk_size", "2097152", "COMPILED", "1500000", "1500000", false, TestName = "MySql8Variable_PersistedAndAdjusted_IsCapturedAsDeclared")]
+    [TestCase("sort_buffer_size", "300000", "DYNAMIC", "300000", "300000", false, TestName = "MySql8Variable_PersistedInThisRun_IsCaptured")]
+    [TestCase("character_set_server", "latin2", "COMPILED", "latin2", "latin2", false, TestName = "MySql8Variable_CharacterSetPersisted_IsCaptured")]
+    [TestCase("character_set_server", "latin2", "COMPILED", null, "latin2", false, TestName = "MySql8Variable_CharacterSetFromAnOptionFile_IsCaptured")]
+    [TestCase("collation_server", "latin2_general_ci", "COMPILED", null, "latin2_general_ci", false, TestName = "MySql8Variable_CollationFromAnOptionFile_IsCaptured")]
+    [TestCase("character_set_server", "utf8mb4", "COMPILED", null, "utf8mb4", true, TestName = "MySql8Variable_TheBuildsCharacterSet_IsADefault")]
+    [TestCase("collation_server", "utf8mb4_0900_ai_ci", "COMPILED", null, "utf8mb4_0900_ai_ci", true, TestName = "MySql8Variable_TheBuildsCollation_IsADefault")]
+    [TestCase("back_log", "80", "COMPILED", null, "80", true, TestName = "MySql8Variable_NobodySet_IsADefault")]
+    public void MySql8Variable_IsAChoiceWhenItWasPersisted_OrDiffersFromTheBuild(string name, string running, string source, string persisted, string value, bool isDefault)
+    {
+        var captured = CapturedVariable(Platform.MySQL, "8.4.13", [name, running, source, persisted]);
+
+        Assert.That((captured.Value, captured.IsDefault), Is.EqualTo((value, isDefault)));
+    }
+
+    [TestCase("11.4.14-MariaDB-ubu2404", "character_set_server", "latin2", false)]
+    [TestCase("11.4.14-MariaDB-ubu2404", "character_set_server", "utf8mb4", false)]
+    [TestCase("11.4.14-MariaDB-ubu2404", "character_set_server", "latin1", true)]
+    [TestCase("10.6.28-MariaDB-ubu2204", "collation_server", "utf8mb4_general_ci", false)]
+    [TestCase("10.2.44-MariaDB", "collation_server", "latin1_swedish_ci", true)]
+    [TestCase("11.8.10-MariaDB", "character_set_server", "utf8mb4", true)]
+    [TestCase("13.1.2-MariaDB", "collation_server", "utf8mb4_uca1400_ai_ci", true)]
+    [TestCase("13.1.2-MariaDB", "character_set_server", "latin1", false)]
+    [TestCase("11.6.2-MariaDB", "character_set_server", "latin2", true)]
+    [TestCase("14.0.1-MariaDB", "character_set_server", "latin2", true)]
+    [TestCase("11.4.14-MariaDB-ubu2404", "innodb_open_files", "2000", true)]
+    public void MariaDbCharacterSet_IsAChoiceWhenItDiffersFromTheBuild_AndIsLeftOutWhereTheBuildIsNotKnown(string version, string name, string value, bool isDefault)
+    {
+        Assert.That(CapturedVariable(Platform.MariaDb, version, [name, value, value, "COMPILE-TIME"]).IsDefault, Is.EqualTo(isDefault));
+    }
+
+    [TestCase(Platform.MariaDb, "14.0.1-MariaDB", true)]
+    [TestCase(Platform.MariaDb, "11.6.2-MariaDB", true)]
+    [TestCase(Platform.MySQL, "27.1.0", true)]
+    [TestCase(Platform.MySQL, "8.4.13", false)]
+    [TestCase(Platform.MySQL, "5.7.44", false)]
+    [TestCase(Platform.MariaDb, "10.2.13-MariaDB", false)]
+    public void AServerWhoseBuildIsNotKnown_IsNamed_WithTheAllowlist(Platform platform, string version, bool named)
+    {
+        Assert.That(BuiltInCharacterSet.NoteOnAnUnknownBuild(platform, version), named ? Does.Contain(version).And.Contain("ShouldCast:SettingsAllowlist") : Is.Null);
+    }
+
+    // A version CI tests and the table does not know is a server whose two values extraction silently leaves out.
+    [TestCase(Platform.MySQL, "mysql")]
+    [TestCase(Platform.MariaDb, "mariadb")]
+    public void TheBuildsCharacterSet_IsKnownForEveryVersionCiTests(Platform platform, string engine)
+    {
+        var (exit, output) = CiTestedPathsTests.Python(System.IO.Path.Join(RepoSources.Root, "scripts", "ci_matrix.py"), engine);
+        Assert.That(exit, Is.EqualTo(0), output);
+        var versions = output.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(l => l.Split('\t')[1]).Where(v => !v.StartsWith("5.", StringComparison.Ordinal)).ToList();
+
+        Assert.That(versions, Is.Not.Empty);
+        Assert.That(versions.Where(v => BuiltInCharacterSet.Of(platform, v.Contains('.') ? v : v + ".0") == null), Is.Empty,
+            "add a row to BuiltInCharacterSet with what `mysqld --no-defaults --verbose --help` prints on that version");
+    }
+
     // The lines are what a PostgreSQL 17 server reported: a value waiting for a restart carries the same error as an invalid
     // one, and only pending_restart tells them apart.
     private const string NotApplied = "setting could not be applied";

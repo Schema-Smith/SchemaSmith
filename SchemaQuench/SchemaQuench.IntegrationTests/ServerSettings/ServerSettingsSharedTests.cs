@@ -103,6 +103,13 @@ public abstract class ServerSettingsSharedTests
         return Descriptor().Enumerate(cmd, null).Single(s => s.Name == name).Value;
     }
 
+    // What an extraction without an allowlist writes: nothing for a setting nobody changed.
+    protected string CapturedAsAChoice(string name)
+    {
+        using var cmd = _admin.CreateCommand();
+        return Descriptor().Enumerate(cmd, null).SingleOrDefault(s => s.Name == name && !s.IsDefault)?.Value;
+    }
+
     protected void Exec(string sql)
     {
         using var cmd = _admin.CreateCommand();

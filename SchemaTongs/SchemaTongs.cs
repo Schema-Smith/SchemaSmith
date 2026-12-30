@@ -803,6 +803,7 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
         var captured = SettingKinds.For(_platform, scope).SelectMany(kind => descriptorFor(scope, kind).Enumerate(command, targetDb)).ToList();
         if (allowlist == null && _platform == Platform.MySQL && scope == SettingScope.Server && captured.All(s => s.IsDefault))
             _progressLog.Warn("  This server does not say which variables were changed from their defaults (MySQL 5.7): only ShouldCast:SettingsAllowlist captures server variables here.");
+        if (allowlist == null && _platform.GetBasePlatform() == Platform.MySQL && scope == SettingScope.Server) WarnOfAnUnknownBuild(command);
         var (file, notOnServer) = SettingsCaster.Capture(captured, scope, allowlist?.For(scope), _settingsPolicy);
         foreach (var missing in notOnServer)
             _progressLog.Warn($"  {missing} is on the settings allowlist but this server does not have it.");
@@ -829,6 +830,12 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
             if (_settingsOutput == SettingsOutput.Script) RegisterSettingsFolder(server, folder);
         }
         _progressLog.Info($"  Cast {file.Settings.Count} {label} setting(s)");
+    }
+
+    private void WarnOfAnUnknownBuild(IDbCommand command)
+    {
+        command.CommandText = "SELECT VERSION()";
+        if (BuiltInCharacterSet.NoteOnAnUnknownBuild(_platform, command.ExecuteScalar()?.ToString()) is { } note) _progressLog.Warn($"  {note}");
     }
 
     private void RegisterSettingsFolder(bool server, string folder)

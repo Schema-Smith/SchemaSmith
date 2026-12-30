@@ -151,6 +151,27 @@ public class MySqlServerSettingsTests : ServerSettingsSharedTests
         if (name == "max_connections") Exec("SET GLOBAL max_connections = 151");
     }
 
+    // Until a restart the server names the source of the value that is being replaced, so neither was taken for a choice.
+    [TestCase("back_log", "100", "PERSIST_ONLY")]
+    [TestCase("character_set_server", "latin2", "PERSIST_ONLY")]
+    [TestCase("sort_buffer_size", "300000", "PERSIST")]
+    public void APersistedVariable_IsCaptured_BeforeTheServerRestarts(string name, string value, string how)
+    {
+        if (!Persists) Assert.Ignore("MySQL 5.7 persists no variable.");
+        try
+        {
+            Exec($"SET {how} {name} = {(char.IsDigit(value[0]) ? value : $"'{value}'")}");
+            Assert.That(CapturedAsAChoice(name), Is.EqualTo(value));
+        }
+        finally
+        {
+            Exec($"RESET PERSIST IF EXISTS {name}");
+            if (how == "PERSIST") Exec($"SET GLOBAL {name} = DEFAULT");
+        }
+
+        Assert.That(CapturedAsAChoice(name), Is.Null, "nothing sets it now");
+    }
+
     // The server rounds the buffer pool up to a whole number of chunks (128 MB by default) without an error: the run says
     // what it holds, so the package can declare that. Enforced, it still stops the deploy: the server does not hold what the
     // package says. On MySQL 5.7 the resize lands a moment after the SET, which the step waits for.

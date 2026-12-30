@@ -451,13 +451,17 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
     // MySQL 8 says where each value came from; MariaDB keeps each variable's default; MySQL 5.7 has neither, so nothing
     // counts as changed there and only an allowlist captures anything. MySQL reports DYNAMIC for a variable a session set
     // (SchemaSmith's own routines set foreign_key_checks and group_concat_max_len for their session), so DYNAMIC counts
-    // as a choice only for a variable no session can set.
+    // as a choice only for a variable no session can set. A persisted variable is a choice whatever its source says: until a
+    // restart the source is that of the value it replaces, and for the server's character set it says COMPILED after one too.
     public IEnumerable<CapturedSetting> Enumerate(IDbCommand cmd, string database)
     {
+        var builtIn = platform == Platform.MySQL && !CanPersist ? null : BuiltInCharacterSet.Of(platform, SettingSql.FirstRow(cmd, "SELECT VERSION()")?[0]);
         if (CanPersist)
-            return SettingSql.Rows(cmd, "SELECT v.VARIABLE_NAME, g.VARIABLE_VALUE, v.VARIABLE_SOURCE FROM performance_schema.variables_info v " +
-                                        "JOIN performance_schema.global_variables g ON g.VARIABLE_NAME = v.VARIABLE_NAME")
-                .Select(r => new CapturedSetting(Kind, r[0], r[1], r[2] == "COMPILED" || (r[2] == "DYNAMIC" && HasSessionScope(cmd, r[0])),
+            return SettingSql.Rows(cmd, "SELECT v.VARIABLE_NAME, g.VARIABLE_VALUE, v.VARIABLE_SOURCE, p.VARIABLE_VALUE FROM performance_schema.variables_info v " +
+                                        "JOIN performance_schema.global_variables g ON g.VARIABLE_NAME = v.VARIABLE_NAME " +
+                                        "LEFT JOIN performance_schema.persisted_variables p ON p.VARIABLE_NAME = v.VARIABLE_NAME")
+                .Select(r => new CapturedSetting(Kind, r[0], r[3] ?? r[1],
+                    r[3] == null && (r[2] == "COMPILED" ? !DiffersFromTheBuild(builtIn, r[0], r[1]) : r[2] == "DYNAMIC" && HasSessionScope(cmd, r[0])),
                     MachineIdentity.Contains(r[0])))
                 .ToList();
         // MariaDB says where each global value came from. A COMPILE-TIME value can still differ from DEFAULT_VALUE (one
@@ -466,7 +470,17 @@ public sealed class MySqlVariableDescriptor(Platform platform, int serverMajorVe
         if (platform == Platform.MariaDb)
             return SettingSql.Rows(cmd, "SELECT LOWER(VARIABLE_NAME), GLOBAL_VALUE, DEFAULT_VALUE, GLOBAL_VALUE_ORIGIN FROM information_schema.SYSTEM_VARIABLES WHERE GLOBAL_VALUE IS NOT NULL")
                 .Select(r => new CapturedSetting(Kind, r[0], r[1],
-                    r[3] is "COMPILE-TIME" or "AUTO" || r[2] == null || SettingValueComparer.Boolish(r[1], r[2]), MachineIdentity.Contains(r[0])));
+                    !DiffersFromTheBuild(builtIn, r[0], r[1]) &&
+                    (r[3] is "COMPILE-TIME" or "AUTO" || r[2] == null || SettingValueComparer.Boolish(r[1], r[2])), MachineIdentity.Contains(r[0])));
         return SettingSql.Rows(cmd, "SHOW GLOBAL VARIABLES").Select(r => new CapturedSetting(Kind, r[0], r[1], true, MachineIdentity.Contains(r[0])));
     }
+
+    // Neither server says that one of these two was set in an option file or on the command line (see BuiltInCharacterSet).
+    private static bool DiffersFromTheBuild((string CharacterSet, string Collation)? builtIn, string name, string value) =>
+        builtIn is var (characterSet, collation) && name.ToLowerInvariant() switch
+        {
+            "character_set_server" => !string.Equals(value, characterSet, StringComparison.OrdinalIgnoreCase),
+            "collation_server" => !string.Equals(value, collation, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
 }
