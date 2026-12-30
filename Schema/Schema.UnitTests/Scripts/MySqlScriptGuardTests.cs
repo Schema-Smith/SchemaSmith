@@ -510,6 +510,39 @@ public class MySqlScriptGuardTests
         });
     }
 
+    /// <summary>
+    /// An UPDATE with a join can keep its target's row ids, the primary key, in an internal temporary table. A key over 1,024
+    /// bytes then fails with error 1071 on MySQL 8.0.11 and 8.0.12, and on 8.0.13 where that table is a MEMORY one. Whether
+    /// it does depends on the join order, so a passing deploy proves nothing.
+    /// </summary>
+    [Test]
+    public void NoJoinedUpdate_TargetsAWorkingTableWithALongKey()
+    {
+        var scripts = Scripts().Select(s => (s.Name, Sql: Regex.Replace(s.Sql, @"--[^\r\n]*", string.Empty))).ToList();
+        var keyBytes = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var (_, sql) in scripts)
+            foreach (Match table in Regex.Matches(sql, @"CREATE\s+TEMPORARY\s+TABLE\s+(\w+)\s*\("))
+            {
+                var open = table.Index + table.Length - 1;
+                var close = ClosingParen(sql, open);
+                if (close < 0) continue;
+                var body = sql[(open + 1)..close];
+                var key = Regex.Match(body, @"PRIMARY\s+KEY\s*\(([^)]*)\)").Groups[1].Value.Split(',').Select(c => c.Trim(' ', '`'));
+                var bytes = key.Sum(c => Regex.Match(body, $@"(?m)^\s*{Regex.Escape(c)}\s+VARCHAR\((\d+)\)") is { Success: true } m ? int.Parse(m.Groups[1].Value) * 4 + 2 : 0);
+                keyBytes[table.Groups[1].Value] = Math.Max(bytes, keyBytes.GetValueOrDefault(table.Groups[1].Value));
+            }
+
+        var joined = scripts.SelectMany(s => Regex.Matches(s.Sql, @"\bUPDATE\s+(_SchemaSmith_\w+)(?:\s+\w+)?\s+(?:INNER\s+|LEFT\s+)?JOIN\b").Select(m => (s.Name, Table: m.Groups[1].Value))).ToList();
+        var offenders = joined.Where(j => keyBytes.GetValueOrDefault(j.Table) > 1024).Select(j => $"{j.Name}: {j.Table}, {keyBytes[j.Table]} bytes").ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(joined, Has.Count.GreaterThan(20), "the scan is broken");
+            Assert.That(keyBytes.Values.Count(b => b > 1024), Is.GreaterThan(5), "the scan is broken");
+            Assert.That(offenders, Is.Empty, "write these with a subquery:\n  " + string.Join("\n  ", offenders));
+        });
+    }
+
     private static string WithoutComments(string sql) => Regex.Replace(sql, @"(?m)^\s*--[^\r\n]*", string.Empty);
 
     private static IEnumerable<(string Name, string Sql)> Scripts()

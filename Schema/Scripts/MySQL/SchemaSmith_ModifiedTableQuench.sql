@@ -1031,10 +1031,12 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenRef;
     CREATE TEMPORARY TABLE _SchemaSmith_FkGenRef (PRIMARY KEY (TableKey, ColumnKey)) ENGINE=InnoDB ROW_FORMAT=DYNAMIC
         SELECT TableKey, ColumnKey FROM _SchemaSmith_FkGenNew;
+    -- No join in the UPDATE: see SchemaSmith_KeepCutIndexes.
     UPDATE _SchemaSmith_FkGenNew g
-      JOIN _SchemaSmith_FkGenRef r ON r.TableKey = g.TableKey AND r.ColumnKey <> g.ColumnKey
        SET g.NewExpr = NULL
-     WHERE LOCATE(LOWER(r.ColumnKey), LOWER(g.NewExpr)) > 0;
+     WHERE EXISTS (SELECT 1 FROM _SchemaSmith_FkGenRef r
+                    WHERE r.TableKey = g.TableKey AND r.ColumnKey <> g.ColumnKey
+                      AND LOCATE(LOWER(r.ColumnKey), LOWER(g.NewExpr)) > 0);
     -- Each table's stored columns as declared, for the generated expressions to read.
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FkGenSource;
     CREATE TEMPORARY TABLE _SchemaSmith_FkGenSource (

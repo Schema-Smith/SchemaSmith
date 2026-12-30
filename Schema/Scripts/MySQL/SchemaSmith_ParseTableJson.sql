@@ -894,10 +894,10 @@ BEGIN
           );
 
         -- Sync the changes back to GenColDeps2
+        -- Both hold the same rows. No join in the UPDATE: see SchemaSmith_KeepCutIndexes.
         UPDATE _SchemaSmith_GenColDeps2 g2
-        INNER JOIN _SchemaSmith_GenColDeps g1
-            ON g2.TableName = g1.TableName AND g2.ColumnName = g1.ColumnName
-        SET g2.DependencyLevel = g1.DependencyLevel;
+        SET g2.DependencyLevel = (SELECT g1.DependencyLevel FROM _SchemaSmith_GenColDeps g1
+                                   WHERE g1.TableName = g2.TableName AND g1.ColumnName = g2.ColumnName);
     END WHILE;
 
     -- Check for circular dependencies (generated columns still at level 0 after all iterations)

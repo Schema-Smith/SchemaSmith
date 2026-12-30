@@ -23,12 +23,15 @@ BEGIN
        AND CAST(snap.CutColumns AS BINARY) <> CAST(snap.NormColumns AS BINARY)
        AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.CutColumns AS BINARY);
 
+    -- No join: a joined UPDATE keeps the target's row ids in an internal temporary table, and this table's key is longer
+    -- than the 1,024 bytes that allows (error 1071) on 8.0.11 and 8.0.12, and on 8.0.13 with internal_tmp_mem_storage_engine = MEMORY.
     UPDATE _SchemaSmith_IdxDetectSnap snap
-      JOIN _SchemaSmith_Indexes i ON snap.TableKey = i.TableKey AND snap.IndexKey = i.IndexKey
        SET snap.NormColumns = snap.CutColumns
-     WHERE i.IsPrimaryKey = 0
-       AND CAST(snap.CutColumns AS BINARY) <> CAST(snap.NormColumns AS BINARY)
-       AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.CutColumns AS BINARY);
+     WHERE CAST(snap.CutColumns AS BINARY) <> CAST(snap.NormColumns AS BINARY)
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
+                    WHERE i.TableKey = snap.TableKey AND i.IndexKey = snap.IndexKey
+                      AND i.IsPrimaryKey = 0
+                      AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.CutColumns AS BINARY));
 END //
 
 DELIMITER ;
