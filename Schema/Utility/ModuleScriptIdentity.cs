@@ -65,14 +65,7 @@ public sealed class ModuleScriptIdentity
     public static ModuleScriptIdentity Parse(IReadOnlyList<string> batches, Platform platform)
     {
         var basePlatform = platform.GetBasePlatform();
-        var pattern = basePlatform switch
-        {
-            Platform.SqlServer => SqlServerCreate,
-            Platform.PostgreSQL => PostgreSqlCreate,
-            Platform.MySQL => platform == Platform.MariaDb ? MariaDbCreate : MySqlCreate,
-            _ => null
-        };
-        if (pattern == null) return null;
+        if (CreatePattern(platform) is not { } pattern) return null;
 
         var matches = batches
             .Select(b => BlankLiteralsAndComments(b ?? "", basePlatform == Platform.MySQL))
@@ -115,6 +108,50 @@ public sealed class ModuleScriptIdentity
         }
         return "";
     }
+
+    /// <summary>
+    /// The batch without the definitions of the modules it creates: what is left runs when the batch does. A definition whose
+    /// end cannot be told from its text is left in from its first semicolon on.
+    /// </summary>
+    public static string StatementsThatRun(string batch, Platform platform)
+    {
+        if (batch == null || CreatePattern(platform) is not { } pattern || !batch.Contains("CREATE", StringComparison.OrdinalIgnoreCase)
+                && !batch.Contains("ALTER", StringComparison.OrdinalIgnoreCase)) return batch;
+        var basePlatform = platform.GetBasePlatform();
+        var statements = new System.Text.StringBuilder();
+        var from = 0;
+        var text = BlankLiteralsAndComments(batch, basePlatform == Platform.MySQL);
+        while (pattern.Match(text, from) is { Success: true } match)
+        {
+            statements.Append(batch, from, match.Index - from);
+            from = EndOfDefinition(text, match, basePlatform);
+        }
+        return statements.Append(batch, from, batch.Length - from).ToString();
+    }
+
+    private static int EndOfDefinition(string text, Match create, Platform basePlatform)
+    {
+        // SQL Server: a module's text runs to the end of its batch.
+        if (basePlatform == Platform.SqlServer) return text.Length;
+        var from = create.Groups["rest"].Index;
+        if (basePlatform == Platform.PostgreSQL && DollarQuoted.Match(text, from) is { Success: true } body && text.IndexOf(';', from, body.Index - from) < 0)
+            from = body.Index + body.Length;
+        var end = text.IndexOf(';', from);
+        // MySQL: a routine with a BEGIN holds semicolons, and DELIMITER gives it a batch of its own.
+        return end < 0 || (basePlatform == Platform.MySQL && KindOf(create.Groups["kind"].Value) != ModuleKind.View && Begin.IsMatch(text[from..end]))
+            ? text.Length : end;
+    }
+
+    private static readonly Regex DollarQuoted = new(@"\$(?<tag>(?:[A-Za-z_]\w*)?)\$[\s\S]*?\$\k<tag>\$", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex Begin = new(@"\bBEGIN\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    private static Regex CreatePattern(Platform platform) => platform.GetBasePlatform() switch
+    {
+        Platform.SqlServer => SqlServerCreate,
+        Platform.PostgreSQL => PostgreSqlCreate,
+        Platform.MySQL => platform == Platform.MariaDb ? MariaDbCreate : MySqlCreate,
+        _ => null
+    };
 
     // String literals and comments are blanked before the CREATE is looked for: a CREATE inside either is not the module.
     // A header comment showing how to schedule a procedure with CREATE EVENT was taken for the script's module, so the

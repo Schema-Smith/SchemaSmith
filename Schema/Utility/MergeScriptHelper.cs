@@ -3395,21 +3395,41 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     private static string MarkTypedRowSourceMySql(string tableName, string rowSource) =>
         TypedRowSourceOpenMySql + Convert.ToBase64String(Encoding.UTF8.GetBytes(tableName)) + "*/" + rowSource + TypedRowSourceCloseMySql;
 
+    internal static string ServerVersionMySql(IDbCommand cmd)
+    {
+        cmd.Parameters.Clear();
+        cmd.CommandText = "SELECT VERSION()";
+        return cmd.ExecuteScalar()?.ToString();
+    }
+
     /// <summary>Rebuilds each marked typed row source in <paramref name="sql"/> in the read-as-JSON form, when the server
     /// <paramref name="cmd"/> is connected to misreads JSON_TABLE scalars; otherwise returns <paramref name="sql"/>.</summary>
     internal static string RewriteTypedRowSourcesForTargetMySql(IDbCommand cmd, string sql)
     {
         if (!sql.Contains(TypedRowSourceOpenMySql, StringComparison.Ordinal)) return sql;
-        cmd.Parameters.Clear();
-        cmd.CommandText = "SELECT VERSION()";
-        var version = cmd.ExecuteScalar()?.ToString();
+        var version = ServerVersionMySql(cmd);
         if (!JsonTableMisreadsScalarsMySql(version) && !MySqlJsonTableUnusable(version)) return sql;
         cmd.CommandText = "SELECT DATABASE()";
-        var database = cmd.ExecuteScalar()?.ToString() ?? "";
+        var database = DatabaseUsedMySql(sql[..sql.IndexOf(TypedRowSourceOpenMySql, StringComparison.Ordinal)]) ?? cmd.ExecuteScalar()?.ToString() ?? "";
         var rewritten = RewriteTypedRowSourcesMySql(sql, table => GetColumnInfoMySql(cmd, database, table, excludeAutoIncrement: false), MySqlJsonTableUnusable(version));
         cmd.Parameters.Clear();
         return rewritten;
     }
+
+    // A script of the product runs in the server's initial database, and says USE before its statements, in the same batch.
+    private static string DatabaseUsedMySql(string sql)
+    {
+        var statements = CommentOrStringMySql.Replace(sql, m => m.Value[0] is '\'' or '"' ? "''" : m.Value[0] == '`' ? m.Value : " ");
+        if (UseStatementMySql.Matches(statements).LastOrDefault() is not { } use) return null;
+        return use.Groups["quoted"] is { Success: true } quoted ? quoted.Value.Replace("``", "`") : use.Groups["bare"].Value;
+    }
+
+    private static readonly Regex CommentOrStringMySql = new(
+        @"'(?>([^'\\]+|\\.|'')*)'|""(?>([^""\\]+|\\.|"""")*)""|`(?>([^`]+|``)*)`|/\*.*?\*/|--(?=\s|$)[^\n]*|\#[^\n]*",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Singleline, TimeSpan.FromSeconds(10));
+
+    private static readonly Regex UseStatementMySql = new(@"(^|;)\s*USE(\s*`(?<quoted>([^`]|``)+)`|\s+(?<bare>[^\s;`]+))\s*(?=;|$)",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(10));
 
     // The clause keeps exactly the columns it declared (by their quoted names), read from the target's catalog.
     // Where JSON_TABLE cannot be used at all (MySqlJsonTableUnusable) the clause is rebuilt as the recursive-CTE shred.
@@ -3426,6 +3446,10 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                 var at = clause.IndexOf(MyQuote(column.Name) + " ", StringComparison.OrdinalIgnoreCase);
                 if (at >= 0) columns.Add(column with { Name = clause.Substring(at, MyQuote(column.Name).Length)[1..^1].Replace("``", "`") });
             }
+            // A table that is not there: the server says so when the script runs, except where JSON_TABLE stores a wrong value.
+            if (columns.Count == 0)
+                return !jsonTableUnusable ? m.Value : throw new InvalidOperationException(
+                    $"The columns of `{table}` are needed to run this script on this MySQL, and no such table was found. A script of the product names its database in a USE statement.");
             return jsonTableUnusable ? BuildJsonRowSourceMySql(columns, 1005) : BuildJsonRowSourceMySql(columns, 800, jsonTableMisreadsScalars: true);
         });
 

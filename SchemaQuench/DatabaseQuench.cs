@@ -302,7 +302,6 @@ public partial class DatabaseQuench
         FailureContext.ResolveCapacity(FactoryContainer.Resolve<IConfigurationRoot>()));
     private int _postgreSqlServerVersionNum; // 0 until detected; only meaningful when Platform == PostgreSQL
     private int _mySqlServerVersionNum; // 0 until detected (major*100+minor); only meaningful for MySQL/MariaDb
-    private string _mySqlServerVersion; // the server's own version text, for the patch-level checks; MySQL only
     private int _sqlServerCompatibilityLevel; // 0 until detected; SQL-Server-only; gates JSON data delivery below 130 (B1 slice 2)
     private bool _skipUnchangedObjects = true; // Target:SkipUnchangedObjects (default true)
     private readonly HashSet<string> _tablesChangedThisRun = new(StringComparer.OrdinalIgnoreCase);
@@ -928,7 +927,6 @@ public partial class DatabaseQuench
                         // manual scripts below MySQL 8.0); the policy governs the below-floor gate.
                         case Platform.MySQL:
                             _mySqlServerVersionNum = versionInfo.ServerComparable;
-                            _mySqlServerVersion = versionInfo.RawVersion;
                             break;
                         // A run without kindling that checks the helpers still needs the version and encoding: they decide which
                         // helpers it expects, and which payload the table helpers it calls are given.
@@ -3457,19 +3455,10 @@ ORDER BY po.ObjectName"
         ChangeAudit.MarkInstrumented();
     }
 
-    private void RefuseBeforeItRuns(SqlScript script, bool preview)
-    {
-        // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
-        if (_mySqlServerVersionNum == 800 && script.ObjectType == ScriptObjectType.None
-            && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(_mySqlServerVersion, Path.GetFileName(script.LogPath), script.Batches) is { } refusal)
-            throw new InvalidOperationException(refusal);
-        GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches, preview);
-    }
-
     // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
-    private bool RefusedInPreview(SqlScript script)
+    private bool RefusedInPreview(IDbCommand command, SqlScript script)
     {
-        try { RefuseBeforeItRuns(script, preview: true); }
+        try { DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true); }
         catch (DataException ex) { script.Error = ex; }
         catch (InvalidOperationException ex) { script.Error = ex; }
         return script.Error != null;
@@ -3487,14 +3476,12 @@ ORDER BY po.ObjectName"
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
-            RefuseBeforeItRuns(script, preview: false);
+            DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches);
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
-                    var batch = MergeScriptHelper.ReplaceOneStepRowSequenceMySql(script.Batches[batchIndex]);
-                    // A data script generated on a newer MySQL reads its rows through typed JSON_TABLE columns, which 8.0.11-8.0.20 misread.
-                    if (_mySqlServerVersionNum == 800) batch = MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(destCmd, batch);
+                    var batch = DataScript.BatchFor(destCmd, _product.Platform, script.Batches[batchIndex]);
                     script.FailedBatchIndex = batchIndex;
                     needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                     _infoMessageException = null;
@@ -3521,6 +3508,7 @@ ORDER BY po.ObjectName"
             script.HasBeenQuenched = true;
             script.Error = null;
             script.Outcome = ScriptOutcome.Skipped;
+            DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
             SafeProgressLog($"    Skipped (ShouldNotApply): {script.LogPath}");
         }
         catch (Exception ex)
@@ -3532,7 +3520,7 @@ ORDER BY po.ObjectName"
             if (destCmd.Connection is { State: not ConnectionState.Open } connection) newSession = Reopen(connection);
             // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
             else if (ex is ScriptTimeoutException) newSession = true;
-            else GeneratedScriptContent.EndFailedMerge(destCmd, _product.Platform, script.Batches);
+            else DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
         }
         finally
         {
@@ -4813,13 +4801,13 @@ ORDER BY po.ObjectName"
         }
     }
 
-    internal void WhatIfLogSetupScripts(List<SqlScript> scripts)
+    internal void WhatIfLogSetupScripts(IDbCommand destCmd, List<SqlScript> scripts)
     {
         var entries = new List<WhatIfConsoleEntry>();
         var refused = new List<SqlScript>();
         foreach (var script in scripts)
         {
-            if (RefusedInPreview(script)) { refused.Add(script); continue; }
+            if (RefusedInPreview(destCmd, script)) { refused.Add(script); continue; }
             entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));
             WhatIf?.Record(WhatIfCategory.Apply, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
@@ -5399,13 +5387,13 @@ ORDER BY po.ObjectName"
             ChangeAudit?.Record("dataDelivery", label, "delivered", target: AuditTarget);
     }
 
-    internal void WhatIfLogTableDataScripts(List<SqlScript> scripts)
+    internal void WhatIfLogTableDataScripts(IDbCommand destCmd, List<SqlScript> scripts)
     {
         var entries = new List<WhatIfConsoleEntry>();
         var refused = new List<SqlScript>();
         foreach (var script in scripts)
         {
-            if (RefusedInPreview(script)) { refused.Add(script); continue; }
+            if (RefusedInPreview(destCmd, script)) { refused.Add(script); continue; }
             entries.Add(new WhatIfConsoleEntry("deliver", "DELIVER", Path.GetFileNameWithoutExtension(script.LogPath)));
             WhatIf?.Record(WhatIfCategory.Deliver, LogPrefix, GetPackageScriptPath(script.LogPath));
         }
@@ -5457,7 +5445,7 @@ ORDER BY po.ObjectName"
                 entries.Add(new WhatIfConsoleEntry("skip", "SKIP (previously quenched)", script.LogPath));
                 WhatIf?.Record(WhatIfCategory.Skip, LogPrefix, GetPackageScriptPath(script.LogPath));
             }
-            else if (!IsDrift && RefusedInPreview(script)) refused.Add(script);   // a drift check asks only whether it was deployed
+            else if (!IsDrift && RefusedInPreview(destCmd, script)) refused.Add(script);   // a drift check asks only whether it was deployed
             else
             {
                 entries.Add(new WhatIfConsoleEntry("apply", "APPLY", script.LogPath));

@@ -100,4 +100,51 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
             Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt WHERE id = 2 AND b = 20"), Is.EqualTo(1), "row 2 inserted");
         });
     }
+
+    [Test]
+    public void AScriptThatSkipsItselfPartWay_LeavesNoChangeBehind()
+    {
+        WriteFile("Table Data", "Populate dt.sql", $"{MergeScriptHelper.ScriptTransactionMySql}\nUPDATE dt SET n = 8 WHERE id = 1;\n" +
+            "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SCHEMASMITH: SHOULD NOT APPLY';\nCOMMIT;");
+        WriteFile("Table Data", "Then.sql", "START TRANSACTION; COMMIT;");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Scalar($"SELECT n FROM `{MainDb}`.dt WHERE id = 1"), Is.EqualTo(1));
+    }
+
+    // It only creates the view, whatever its text calls.
+    [Test]
+    public void AScriptThatCreatesAView_IsNotRefusedForItsText()
+    {
+        WriteFile("Table Data", "Populate dt.sql", "CREATE OR REPLACE VIEW dt_v AS SELECT jt.b FROM JSON_TABLE('[{\"b\":1}]', '$[*]' COLUMNS (b BIGINT PATH '$.b')) AS jt;");
+        try
+        {
+            Deploy(deliverData: true);
+
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt_v"), Is.EqualTo(1));
+        }
+        finally
+        {
+            Exec($"DROP VIEW IF EXISTS `{MainDb}`.dt_v");
+        }
+    }
+
+    // A script of the product, not of a template, goes the same way: it was sent as written.
+    [TestCase("")]
+    [TestCase("--WhatIf")]
+    public void AProductLevelScript_IsRefusedOrRunsAsATemplatesIs(string switches)
+    {
+        var script = File.ReadAllText(Path.Join(TemplateDir, "Table Data", "Populate dt.sql"));
+        WriteProductScript("Populate dt.sql", $"USE `{MainDb}`;\n{script}");
+
+        var run = RunDrift(switches);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(TruncatesBigints() ? 2 : 0), string.Join("\n", run.Log));
+            Assert.That(Scalar($"SELECT CAST(b AS CHAR) FROM `{MainDb}`.dt WHERE id = 1"), Is.EqualTo(TruncatesBigints() || switches != "" ? "7" : "9007199254740993"));
+            if (TruncatesBigints()) Assert.That(run.Log, Has.Some.Contains("Populate dt.sql calls JSON_TABLE"));
+        });
+    }
 }

@@ -251,6 +251,22 @@ public class ModuleScriptIdentityTests
         });
     }
 
+    // What a check of a script's own statements reads: a definition does not run with the script.
+    [TestCase(Platform.MySQL, "CREATE VIEW v AS SELECT 1; RUN;", "; RUN;")]
+    [TestCase(Platform.MySQL, "DROP PROCEDURE IF EXISTS p; CREATE DEFINER=`a`@`b` PROCEDURE p() BEGIN SELECT 1; SELECT 2; END", "DROP PROCEDURE IF EXISTS p; ")]
+    [TestCase(Platform.MySQL, "CREATE PROCEDURE p() SELECT 1; RUN;", "; RUN;")]
+    [TestCase(Platform.MySQL, "SET @d = 'CREATE VIEW v AS'; RUN;", "SET @d = 'CREATE VIEW v AS'; RUN;")]
+    [TestCase(Platform.MySQL, "CREATE TABLE t (id INT); RUN;", "CREATE TABLE t (id INT); RUN;")]
+    [TestCase(Platform.MariaDb, "CREATE PACKAGE BODY q AS PROCEDURE p AS BEGIN SELECT 1; END; END", "")]
+    [TestCase(Platform.PostgreSQL, "CREATE FUNCTION f() RETURNS int LANGUAGE sql AS $b$ SELECT 1; SELECT 2; $b$; RUN;", "; RUN;")]
+    [TestCase(Platform.PostgreSQL, "CREATE VIEW v AS SELECT 1; DO $$ BEGIN RUN; END $$;", "; DO $$ BEGIN RUN; END $$;")]
+    [TestCase(Platform.PostgreSQL, "CREATE VIEW a AS SELECT 1; ONE; CREATE VIEW b AS SELECT 2; TWO;", "; ONE; ; TWO;")]
+    [TestCase(Platform.SqlServer, "CREATE OR ALTER PROCEDURE p AS SELECT 1; SELECT 2;", "")]
+    [TestCase(Platform.SqlServer, "RUN;", "RUN;")]
+    [TestCase(Platform.SqlServer, null, null)]
+    public void StatementsThatRun_LeavesOutTheDefinitionsOnly(Platform platform, string batch, string expected) =>
+        Assert.That(ModuleScriptIdentity.StatementsThatRun(batch, platform), Is.EqualTo(expected));
+
     [Test]
     public void DropsModule_MariaDbPackage_CountsADropOfEitherHalf()
     {
