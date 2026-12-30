@@ -36,9 +36,10 @@ public interface IOrphanAbsenceProbe
 /// account cannot see, one another session is changing, or one the run could not read: none of those is gone. A table or
 /// view is read by name, and only the engine's "does not exist" answer shows it gone; a permission error, a lock wait or
 /// anything else does not. An object with no such read (a procedure, a type, a trigger) is shown gone only when its
-/// catalog lists every object of its kind to this account, so a missing name there is a real absence.
+/// catalog lists every object of its kind to this account, so a missing name there is a real absence. A schema template's
+/// files name no schema of their own: their objects are looked for in the schema it was extracted from.
 /// </summary>
-public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platform platform, string database) : IOrphanAbsenceProbe, IDisposable
+public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platform platform, string database, string sourceSchema = null) : IOrphanAbsenceProbe, IDisposable
 {
     private static readonly HashSet<string> ReadableFolders = new(StringComparer.OrdinalIgnoreCase)
         { "Tables", "Views", "SchemaBound Views", "Indexed Views", "Materialized Views" };
@@ -153,7 +154,10 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
             catch (Newtonsoft.Json.JsonException) { return names; }
             catch (IOException) { return names; }
             var declared = Unwrap(json.Value<string>("Name"));
-            if (!string.IsNullOrEmpty(declared)) names.Add((Unwrap(json.Value<string>("Schema")), declared));
+            var schema = Unwrap(json.Value<string>("Schema"));
+            if (sourceSchema != null && (string.IsNullOrEmpty(schema) || schema == SchemaDefaultResolver.SchemaNameToken)) schema = sourceSchema;
+            // A name built from a token is not the name to look for.
+            if (!string.IsNullOrEmpty(declared) && !$"{schema}.{declared}".Contains("{{", StringComparison.Ordinal)) names.Add((schema, declared));
             return names;
         }
         var stem = Path.GetFileNameWithoutExtension(filePath);
@@ -163,6 +167,7 @@ public sealed class OrphanAbsenceProbe(Func<IDbConnection> openConnection, Platf
             names.Add((null, FileNameEncoder.Decode(stem)));
             return names;
         }
+        if (sourceSchema != null) names.Add((sourceSchema, FileNameEncoder.Decode(stem)));
         for (var dot = stem.IndexOf('.'); dot >= 0; dot = stem.IndexOf('.', dot + 1))
             names.Add((FileNameEncoder.Decode(stem[..dot]), FileNameEncoder.Decode(stem[(dot + 1)..])));
         if (names.Count == 0) names.Add((null, FileNameEncoder.Decode(stem)));

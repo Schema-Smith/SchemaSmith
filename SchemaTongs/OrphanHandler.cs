@@ -24,7 +24,9 @@ public class OrphanHandler
         HashSet<string> fullyExtractedFolders,
         string logsDirectory,
         Dictionary<string, ScriptObjectType> folderObjectTypes,
-        IOrphanAbsenceProbe absenceProbe = null)
+        IOrphanAbsenceProbe absenceProbe = null,
+        string sourceWithoutObjects = null,
+        string sourceSchema = null)
     {
         var keptUnproven = 0;
         var allOrphans = new Dictionary<string, List<string>>();
@@ -97,10 +99,20 @@ public class OrphanHandler
 
         LogOrphans(allOrphans);
 
+        // A source that holds nothing is far more often the wrong one than a database whose every object was dropped.
+        if (sourceWithoutObjects != null)
+        {
+            var files = allOrphans.Values.Sum(l => l.Count);
+            _log.Warn($"  This extraction found no object in {sourceWithoutObjects}, while the package holds {files} file(s) for objects of these kinds. "
+                      + (mode == OrphanHandlingMode.Detect ? "" : "Every file is kept, and no DROP is written. ")
+                      + "Check that the source is the one meant; if its objects really are gone, remove the files by hand.");
+            if (mode != OrphanHandlingMode.Detect) return keptUnproven + files;
+        }
+
         if (mode == OrphanHandlingMode.Detect) return keptUnproven;
 
         ArchiveExistingCleanupScripts(logsDirectory);
-        GenerateCleanupScripts(allOrphans, folderIndexes, platform, logsDirectory, folderObjectTypes);
+        GenerateCleanupScripts(allOrphans, folderIndexes, platform, logsDirectory, folderObjectTypes, sourceSchema);
 
         if (mode == OrphanHandlingMode.DetectDeleteAndCleanup)
             DeleteOrphanFiles(allOrphans);
@@ -153,7 +165,8 @@ public class OrphanHandler
         Dictionary<string, ExtractionFileIndex> folderIndexes,
         Platform platform,
         string logsDirectory,
-        Dictionary<string, ScriptObjectType> folderObjectTypes)
+        Dictionary<string, ScriptObjectType> folderObjectTypes,
+        string sourceSchema)
     {
         var file = FileWrapper.GetFromFactory();
         var directory = DirectoryWrapper.GetFromFactory();
@@ -163,7 +176,7 @@ public class OrphanHandler
             var objectType = folderObjectTypes.GetValueOrDefault(folderName, ScriptObjectType.None);
             var fileNames = orphans.Select(path => Path.GetFileName(folderIndexes[folderName].NamedAsItsObject(path))).ToList();
 
-            var script = CleanupScriptGenerator.GenerateCleanupScript(fileNames, objectType, platform, folderName);
+            var script = CleanupScriptGenerator.GenerateCleanupScript(fileNames, objectType, platform, folderName, sourceSchema);
             if (script == null) continue;
 
             directory.CreateDirectory(logsDirectory);
@@ -172,7 +185,7 @@ public class OrphanHandler
             file.WriteAllText(scriptPath, script);
 
             var dropCount = fileNames.Count(f =>
-                CleanupScriptGenerator.GenerateDropStatement(f, objectType, platform, folderName) != null);
+                CleanupScriptGenerator.GenerateDropStatement(f, objectType, platform, folderName, sourceSchema) != null);
             _log.Info($"Generated {scriptFileName} with {dropCount} DROP statement(s).");
         }
     }

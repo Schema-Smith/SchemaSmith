@@ -8,6 +8,19 @@ namespace SchemaTongs.UnitTests;
 [TestFixture]
 public class CleanupScriptGeneratorTests
 {
+    // A schema template's files name no schema, so the drop takes it from the source.
+    [TestCase("orders.json", ScriptObjectType.None, Platform.SqlServer, "Tables", "tenant_a", "DROP TABLE IF EXISTS [tenant_a].[orders];")]
+    [TestCase("orders.json", ScriptObjectType.None, Platform.PostgreSQL, "Tables", "tenant_a", "DROP TABLE IF EXISTS \"tenant_a\".\"orders\";")]
+    [TestCase("orders.trg.sql", ScriptObjectType.Triggers, Platform.SqlServer, null, "tenant_a", "DROP TRIGGER IF EXISTS [tenant_a].[trg];")]
+    [TestCase("orders.trg.sql", ScriptObjectType.Triggers, Platform.PostgreSQL, null, "tenant_a", "DROP TRIGGER IF EXISTS \"trg\" ON \"tenant_a\".\"orders\";")]
+    [TestCase("tally(integer).sql", ScriptObjectType.Functions, Platform.PostgreSQL, null, "tenant_a", "DROP FUNCTION IF EXISTS \"tenant_a\".\"tally\"(integer);")]
+    [TestCase("my.view.sql", ScriptObjectType.Views, Platform.SqlServer, null, "a.b]c", "DROP VIEW IF EXISTS [a.b]]c].[my.view];")]
+    [TestCase("ddl_audit.sql", ScriptObjectType.DDLTriggers, Platform.SqlServer, null, "tenant_a", "DROP TRIGGER IF EXISTS [ddl_audit] ON DATABASE;")]
+    public void GenerateDropStatement_OfASchemaTemplate_NamesTheSourceSchema(string fileName, ScriptObjectType type, Platform platform, string folder, string sourceSchema, string expected)
+    {
+        Assert.That(CleanupScriptGenerator.GenerateDropStatement(fileName, type, platform, folder, sourceSchema), Is.EqualTo(expected));
+    }
+
     [Test]
     public void GenerateDropStatement_SqlServer_ViewFile_ReturnsCorrectDrop()
     {

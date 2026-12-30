@@ -12,12 +12,13 @@ namespace SchemaTongs;
 
 public static class CleanupScriptGenerator
 {
-    public static string GenerateDropStatement(string fileName, ScriptObjectType objectType, Platform platform, string folderName = null)
+    public static string GenerateDropStatement(string fileName, ScriptObjectType objectType, Platform platform, string folderName = null,
+        string sourceSchema = null)
     {
         var dropKeyword = GetDropKeyword(objectType, folderName);
         if (dropKeyword == null) return null;
 
-        var quotedName = ObjectReference(fileName, objectType, platform);
+        var quotedName = ObjectReference(fileName, objectType, platform, sourceSchema);
         if (quotedName == null) return null;
 
         // Before MariaDB 11.4, PACKAGE is a keyword only under ORACLE mode.
@@ -45,10 +46,11 @@ public static class CleanupScriptGenerator
         return $"-- {count} orphaned objects detected during extraction on {DateTime.Now:yyyy-MM-dd}";
     }
 
-    public static string GenerateCleanupScript(List<string> fileNames, ScriptObjectType objectType, Platform platform, string folderName = null)
+    public static string GenerateCleanupScript(List<string> fileNames, ScriptObjectType objectType, Platform platform, string folderName = null,
+        string sourceSchema = null)
     {
         var statements = fileNames
-            .Select(f => GenerateDropStatement(f, objectType, platform, folderName))
+            .Select(f => GenerateDropStatement(f, objectType, platform, folderName, sourceSchema))
             .Where(s => s != null)
             .ToList();
 
@@ -122,7 +124,9 @@ public static class CleanupScriptGenerator
     // it) and quoted with its delimiter escaped. A table trigger's or rule's file is schema.table.name, and PostgreSQL drops
     // it on its table; an overloaded routine's file ends with its argument types, which name the one to drop. A
     // name that itself holds a dot cannot be told from the separator, so the first dot is taken as the schema's.
-    private static string ObjectReference(string fileName, ScriptObjectType objectType, Platform platform)
+    // A schema template's files name no schema: without the source schema, the drop would reach the default schema's object
+    // of the same name.
+    private static string ObjectReference(string fileName, ScriptObjectType objectType, Platform platform, string sourceSchema)
     {
         var ext = Path.GetExtension(fileName);
         if (!ext.Equals(".sql", StringComparison.OrdinalIgnoreCase)
@@ -136,9 +140,10 @@ public static class CleanupScriptGenerator
         var basePlatform = platform.GetBasePlatform();
         if (basePlatform is not (Platform.SqlServer or Platform.PostgreSQL or Platform.MySQL))
             throw new ArgumentException($"Unsupported platform: {platform}");
-        string Quote(string encoded)
+        string Quote(string encoded) => QuoteName(FileNameEncoder.Decode(encoded));
+        string QuoteName(string plain)
         {
-            var name = Identifier.EscapeDelimited(FileNameEncoder.Decode(encoded), basePlatform);
+            var name = Identifier.EscapeDelimited(plain, basePlatform);
             return basePlatform switch
             {
                 Platform.SqlServer => $"[{name}]",
@@ -159,6 +164,13 @@ public static class CleanupScriptGenerator
         }
 
         var parts = baseName.Split('.');
+        if (!string.IsNullOrEmpty(sourceSchema))
+        {
+            var schema = QuoteName(sourceSchema);
+            if (objectType is ScriptObjectType.Triggers or ScriptObjectType.Rules && parts.Length == 2)
+                return basePlatform == Platform.PostgreSQL ? $"{Quote(parts[1])} ON {schema}.{Quote(parts[0])}" : $"{schema}.{Quote(parts[1])}";
+            return $"{schema}.{Quote(baseName)}{arguments}";
+        }
         if (objectType is ScriptObjectType.Triggers or ScriptObjectType.Rules && parts.Length == 3)
             return basePlatform == Platform.PostgreSQL
                 ? $"{Quote(parts[2])} ON {Quote(parts[0])}.{Quote(parts[1])}"

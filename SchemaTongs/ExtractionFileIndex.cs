@@ -101,6 +101,9 @@ public class ExtractionFileIndex
         _writtenFiles.Add(filePath);
     }
 
+    /// <summary>Whether the run found an object for this folder: one it wrote, tried to write, or left out by name.</summary>
+    public bool FoundAnObject => _writtenFiles.Count > 0 || _attempted.Count > 0 || _excludedFromOrphans.Count > 0;
+
     public bool WasWritten(string filePath) => _writtenFiles.Contains(filePath);
 
     public void ExcludeFromOrphans(string fileName)

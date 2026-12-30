@@ -1318,7 +1318,7 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
 
         foreach (var (fileName, _, objectType) in _invalidScripts)
         {
-            var drop = CleanupScriptGenerator.GenerateDropStatement(fileName, objectType, _platform);
+            var drop = CleanupScriptGenerator.GenerateDropStatement(fileName, objectType, _platform, sourceSchema: _isSchemaTemplate ? _sourceSchemaName : null);
             if (drop != null)
                 sb.AppendLine(drop);
         }
@@ -1372,9 +1372,13 @@ SELECT STRING_AGG(line, '; ' ORDER BY relname) FROM named";
         var logsDir = Path.Combine(_templatePath, "Logs");
 
         var handler = new OrphanHandler();
-        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb, endRunOnFailure: false), _platform, targetDb);
+        var sourceSchema = _isSchemaTemplate ? _sourceSchemaName : null;
+        using var absenceProbe = new OrphanAbsenceProbe(() => GetConnection(targetDb, endRunOnFailure: false), _platform, targetDb, sourceSchema);
+        var sourceWithoutObjects = _folderIndexes.Values.Any(i => i.FoundAnObject) ? null
+            : sourceSchema == null ? $"database {targetDb}" : $"schema {sourceSchema} of database {targetDb}";
         // A file kept because its object could not be shown gone leaves the package uncertain: counted as skipped (exit 1).
-        _stats.SkippedObjects += handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes, absenceProbe);
+        _stats.SkippedObjects += handler.ProcessOrphans(_folderIndexes, _platform, _orphanHandlingMode, fullyExtracted, logsDir, folderObjectTypes, absenceProbe,
+            sourceWithoutObjects, sourceSchema);
     }
 
     private HashSet<string> GetFullyExtractedFolders()
