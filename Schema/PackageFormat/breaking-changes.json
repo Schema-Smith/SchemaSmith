@@ -3,6 +3,11 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL 18: a rebuild of a table with a temporal foreign key is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: three more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },

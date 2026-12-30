@@ -1085,4 +1085,22 @@ public class SqlServerScriptGuardTests
         Assert.That(sql[start..sql.IndexOf(';', start)], Does.EndWith("OPTION (MAXDOP 1)"),
             $"{script}: without the hint SQL Server runs this read in parallel, up to 0.8 s on every deploy");
     }
+
+    // OBJECT_ID(schema.index name) finds any object of that name: a view named like a plain index made the index's removal a
+    // DROP CONSTRAINT that did nothing, logged as dropped.
+    [Test]
+    public void WhetherAnIndexBacksAConstraint_IsReadFromTheIndex()
+    {
+        var decisions = 0;
+        var offenders = new List<string>();
+        foreach (var (name, sql) in SqlServerScripts())
+            foreach (Match m in Regex.Matches(WithoutLineComments(sql), @"IsConstraint\]?\s*=\s*CAST\((.*?)AS BIT\)", RegexOptions.IgnoreCase | RegexOptions.Singleline))
+            {
+                decisions++;
+                if (!m.Value.Contains("is_unique_constraint", StringComparison.OrdinalIgnoreCase)) offenders.Add($"{name}: {Regex.Replace(m.Value, @"\s+", " ")}");
+            }
+
+        Assert.That(decisions, Is.GreaterThanOrEqualTo(6), "too few decisions found; the scan is broken");
+        Assert.That(offenders, Is.Empty, string.Join(Environment.NewLine, offenders));
+    }
 }

@@ -1877,6 +1877,7 @@ public class ProductQuench
     internal ICheckpointing Checkpointing => _checkpointing;
     private readonly HashSet<string> _unmappedTemplates = new(StringComparer.Ordinal);
     private readonly HashSet<string> _tablesKeptForUnmapped = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _viewsKeptForUnmapped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _eventsKeptForUnmapped = new(StringComparer.Ordinal);
     private bool _quietEnumeration;
 
@@ -1900,14 +1901,17 @@ public class ProductQuench
         _templatesByName.Clear();
         _unmappedTemplates.Clear();
         _tablesKeptForUnmapped.Clear();
+        _viewsKeptForUnmapped.Clear();
         _eventsKeptForUnmapped.Clear();
         var identified = templates.Where(t => !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
         // Only a template with tables drops a table, so tables need two such templates. One that declares nothing still
         // drops the product's events, so for events a single template that declares some is enough.
         var tablesMatter = identified.Count(DeclaresTables) > 1;
+        // As tables: only a template with views drops a view.
+        var viewsMatter = identified.Count(DeclaresViews) > 1;
         var eventsMatter = DropsRemovedEvents && templates.Count > 1;
 
-        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (eventsMatter && t.Events.Count > 0)))
+        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (viewsMatter && DeclaresViews(t)) || (eventsMatter && t.Events.Count > 0)))
         {
             _templatesByName[template.Name] = template;
             MapTemplate(template);
@@ -1917,6 +1921,8 @@ public class ProductQuench
     // A template a table scope left with no table still declares the ones it left out.
     private bool DeclaresTables(Template template) =>
         template.Tables.Count > 0 || TablesLeftOut.GetValueOrDefault(template.Name) is { Count: > 0 };
+
+    private static bool DeclaresViews(Template template) => template.MaterializedViews.Count > 0 || template.IndexedViews.Count > 0;
 
     // An event is a template-scoped object with no setting of its own, so the environment decides alone. Off under PreventDrop,
     // as every drop by absence is.
@@ -1930,20 +1936,15 @@ public class ProductQuench
             MapTemplate(_templatesByName[name]);
     }
 
-    // Said only of a template whose tables or events were kept for it and whose databases could still not be listed at the end.
+    // Said only of a template whose tables, views or events were kept for it and whose databases could still not be listed at the end.
     internal void WarnOfTemplatesNeverMapped()
     {
         foreach (var name in _unmappedTemplates)
         {
-            var kept = (_tablesKeptForUnmapped.Contains(name), _eventsKeptForUnmapped.Contains(name)) switch
-            {
-                (true, true) => "tables and events",
-                (true, false) => "tables",
-                (false, true) => "events",
-                _ => null
-            };
-            if (kept != null)
-                _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its {kept} in every database they deployed to.");
+            var kept = new[] { ("tables", _tablesKeptForUnmapped), ("views", _viewsKeptForUnmapped), ("events", _eventsKeptForUnmapped) }
+                .Where(k => k.Item2.Contains(name)).Select(k => k.Item1).ToList();
+            if (kept.Count > 0)
+                _progressLog.Warn($"Template {name}: its databases could not be listed, so the other templates kept its {string.Join(kept.Count > 2 ? ", " : " and ", kept)} in every database they deployed to.");
         }
     }
 
@@ -2003,6 +2004,22 @@ public class ProductQuench
             declared.Add((TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, unit.SchemaName ?? ""), table.Name));
         return declared.Distinct().ToList();
     }
+
+    internal IReadOnlyList<(string Schema, string Name)> ViewsDeclaredElsewhere(Template template, WorkUnit unit)
+    {
+        // A template with no view runs no view step, so it keeps none for another template either.
+        if (!DeclaresViews(template)) return [];
+        var unmapped = _unmappedTemplates.Where(n => n != template.Name && DeclaresViews(_templatesByName[n])).ToList();
+        _viewsKeptForUnmapped.UnionWith(unmapped);
+        return TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Concat(unmapped.Select(n => (Template: n, Schema: "")))
+            .SelectMany(e => ViewsOf(_templatesByName[e.Template])
+                .Where(v => e.Schema != "" || !v.Schema.Contains(SchemaDefaultResolver.SchemaNameToken))
+                .Select(v => (AsStored(v.Schema.Replace(SchemaDefaultResolver.SchemaNameToken, e.Schema)), AsStored(v.Name))))
+            .Distinct().ToList();
+    }
+
+    private static IEnumerable<(string Schema, string Name)> ViewsOf(Template template) =>
+        template.MaterializedViews.Select(v => (v.Schema ?? "", v.Name)).Concat(template.IndexedViews.Select(v => (v.Schema ?? "", v.Name)));
 
     internal IReadOnlyList<(Template Template, string Schema)> TemplatesSharingTheDatabaseOf(Template template, WorkUnit unit) =>
         TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Distinct().Select(e => (_templatesByName[e.Template], e.Schema)).ToList();
@@ -2653,6 +2670,7 @@ public class ProductQuench
             ReadsChangeAudit = _updateTables,
             CaptureWouldDrop = _protectedMode,
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
+            ViewsDeclaredElsewhere = ViewsDeclaredElsewhere(template, unit),
             EventsDeclaredElsewhere = EventsDeclaredElsewhere(template, unit),
             TemplatesSharingTheDatabase = TemplatesSharingTheDatabaseOf(template, unit),
             DropSettingOf = (t, setting) => !_protectedMode && (setting == SettingsKeys.DropPeriodsRemovedFromProduct

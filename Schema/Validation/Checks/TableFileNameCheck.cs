@@ -75,6 +75,7 @@ public sealed class TableFileNameCheck : ISchemaCheck
         ("Enum Types", Platform.PostgreSQL),
         ("Domain Types", Platform.PostgreSQL),
         ("Sequences", Platform.PostgreSQL),
+        ("Sequences", Platform.SqlServer),
         ("Materialized Views", Platform.PostgreSQL),
         ("Indexed Views", Platform.SqlServer),
         ("Events", Platform.MySQL),

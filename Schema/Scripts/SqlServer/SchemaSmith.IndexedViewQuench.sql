@@ -21,7 +21,9 @@ CREATE PROCEDURE [SchemaSmith].[IndexedViewQuench]
     @SchemaName NVARCHAR(256),
     @DropViewsRemovedFromProduct BIT = 1,
     @DropIndexesRemovedFromProduct BIT = 1,
-    @CaptureWouldDrop BIT = 0
+    @CaptureWouldDrop BIT = 0,
+    -- The views the product's other templates declare in this database, <t s="schema" n="view"/> each.
+    @ViewsDeclaredElsewhere XML = NULL
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -188,6 +190,13 @@ BEGIN
         );
     END;
 
+    -- A view another template of the product declares here is still in the product. That template takes it over when it
+    -- deploys; dropping it here first cost its permissions, and a preview could not say it would come back.
+    DECLARE @DeclaredElsewhere TABLE (SchemaName NVARCHAR(256), ViewName NVARCHAR(256));
+    INSERT INTO @DeclaredElsewhere (SchemaName, ViewName)
+    SELECT SchemaSmith.fn_StripBracketWrapping(d.t.value('@s', 'NVARCHAR(256)')), SchemaSmith.fn_StripBracketWrapping(d.t.value('@n', 'NVARCHAR(256)'))
+      FROM @ViewsDeclaredElsewhere.nodes('/t') d(t);
+
     -- Process removals: views this template declared and no longer does
     -- (Local cursor variables prefixed with @iv* to avoid colliding with the @SchemaName
     -- proc parameter — SQL Server identifiers are case-insensitive.)
@@ -201,7 +210,8 @@ BEGIN
         AND EXISTS (SELECT 1 FROM sys.extended_properties ep
                      WHERE ep.class = 1 AND ep.major_id = e.ObjectId AND ep.minor_id = 0 AND ep.name = 'SchemaSmith_Product'
                        AND CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400)))
-        AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName);
+        AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName)
+        AND NOT EXISTS (SELECT 1 FROM @DeclaredElsewhere d WHERE d.SchemaName = e.SchemaName AND d.ViewName = e.ViewName);
 
     OPEN remove_cursor;
     FETCH NEXT FROM remove_cursor INTO @objectId, @ivSchema, @ivName;
@@ -250,6 +260,7 @@ BEGIN
         AND e.TemplateName = @TemplateName
         AND CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400))
         AND NOT EXISTS (SELECT 1 FROM @Views v WHERE v.ViewSchema = e.SchemaName AND v.ViewName = e.ViewName)
+        AND NOT EXISTS (SELECT 1 FROM @DeclaredElsewhere d WHERE d.SchemaName = e.SchemaName AND d.ViewName = e.ViewName)
         ORDER BY e.SchemaName, e.ViewName;
     DECLARE @recordedProduct NVARCHAR(200);
     OPEN respelled_cursor;

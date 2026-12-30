@@ -763,6 +763,32 @@ END $$;";
         }
     }
 
+    // The call the docs show, with the parameters the previous release had.
+    [TestCase("FALSE, TRUE")]
+    [TestCase("p_TemplateName := '', p_SchemaName := ''")]
+    [TestCase("")]
+    public void TheDocumentedCall_FromAUsersScript_CreatesTheView(string more)
+    {
+        var view = $"mvc_{Guid.NewGuid():N}"[..16];
+        using var conn = DbConnectionFactory.ForPlatform(Platform.PostgreSQL).GetDbConnection(_adminConnectionString);
+        conn.Open();
+        conn.ChangeDatabase(_mvTestDb);
+        using var cmd = conn.CreateCommand();
+        try
+        {
+            var json = BuildViewJson(view, "public", "SELECT id, name, amount FROM public.mvq_test_source", true, "[]").Replace("'", "''");
+            cmd.CommandText = $"CALL \"SchemaSmith\".\"MaterializedViewQuench\"('MvDocumented', '{json}'{(more == "" ? "" : ", " + more)})";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = $"SELECT COUNT(*) FROM pg_matviews WHERE matviewname = '{view}'";
+            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1));
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP MATERIALIZED VIEW IF EXISTS public.\"{view}\"";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     private void RunMaterializedViewQuench(IDbCommand cmd, string viewDefinitionsJson, bool whatIf = false, string productName = null)
     {
         cmd.CommandTimeout = 300;
@@ -775,7 +801,8 @@ END $$;";
   '',
   true,
   true,
-  false
+  false,
+  '[]'
 );";
         var retry = true;
         var tries = 0;

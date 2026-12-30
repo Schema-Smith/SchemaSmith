@@ -210,6 +210,25 @@ public class IndexedViewTemplateScopeTests(string encoding)
         Assert.That(IdOf("v_b"), Is.EqualTo(b));
     }
 
+    // The template it left runs first: it dropped the view, with its permissions, and the later template built it again.
+    [Test]
+    public void AViewMovedToALaterTemplate_IsTakenOver_WithoutARebuild()
+    {
+        var tables = new[] { Table("p_a"), Table("p_b") };
+        Deploy(new Template("Main", tables, [V("v_a", "p_a"), V("v_moved", "p_b")]), new Template("Report", [], [V("v_b", "p_b")]));
+        var moved = IdOf("v_moved");
+        Assert.That(moved, Is.Not.Null, "setup");
+        Grant("v_moved");
+
+        var after = new[] { new Template("Main", tables, [V("v_a", "p_a")]), new Template("Report", [], [V("v_b", "p_b"), V("v_moved", "p_b")]) };
+        Deploy(["Main"], after);
+        AssertUntouched("a run limited to the template it left", ("v_moved", moved, "Main"));
+        Deploy(after);
+        AssertUntouched("the deploy that moves it", ("v_moved", moved, "Report"));
+        Deploy(after);
+        AssertUntouched("the next deploy", ("v_moved", moved, "Report"));
+    }
+
     [Test]
     public void ARebuiltView_CarriesItsTemplateOnce_AndKeepsItsPermissionsAndOtherProperties()
     {

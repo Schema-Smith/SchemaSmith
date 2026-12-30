@@ -276,4 +276,16 @@ public class TableFileNameCheckTests
 
         Assert.That(new TableFileNameCheck().Run(Context(Platform.PostgreSQL)).ToList(), Is.Empty);
     }
+
+    [TestCase("renamed.json", 1)]
+    [TestCase("dbo.order_number.json", 0)]
+    public void SqlServerSequence_WarnsOnlyOfANonCanonicalFile(string file, int expected)
+    {
+        StubTableFiles((Path.Join(TemplateFolder("Sequences"), file), TableJson("[dbo]", "[order_number]")));
+
+        var findings = new TableFileNameCheck().Run(Context()).ToList();
+
+        Assert.That(findings, Has.Count.EqualTo(expected));
+        if (expected > 0) Assert.That(findings[0].Message, Does.Contain("'dbo.order_number.json'"));
+    }
 }

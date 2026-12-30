@@ -163,4 +163,18 @@ public class PostgreSqlScriptGuardTests
             yield return (resource, reader.ReadToEnd());
         }
     }
+
+    // No package can declare a temporal foreign key (PERIOD, 18+), so every pass that takes a key's absence for a removal
+    // leaves it out: the drop, its preview, what a protected run lists, and the keys a rebuild set aside.
+    [Test]
+    public void EveryPassThatTakesAForeignKeysAbsenceForARemoval_LeavesOutATemporalKey()
+    {
+        var script = Scripts().Single(s => s.Name.EndsWith("SchemaSmith.ModifiedTableQuench.sql", StringComparison.Ordinal)).Sql;
+        var sql = Regex.Replace(script, "--[^\n]*", "");
+        var passes = Regex.Matches(sql, @"FROM (?:temp_existing_foreignkeys ek|""SchemaSmith""\.""RebuildSetAsideForeignKeys"" sa)\b[^;]*;")
+            .Select(m => m.Value).Where(p => p.Contains("DropForeignKeysRemovedFromProduct", StringComparison.Ordinal)).ToList();
+
+        Assert.That(passes, Has.Count.EqualTo(4), "the passes were not found; the scan is broken");
+        Assert.That(passes, Has.All.Match(@"AND NOT (?:ek\.""IsPeriod""|COALESCE\(sa\.""IsPeriod"", FALSE\))"));
+    }
 }

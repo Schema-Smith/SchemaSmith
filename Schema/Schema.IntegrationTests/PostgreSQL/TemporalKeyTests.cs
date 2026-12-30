@@ -190,4 +190,66 @@ public class TemporalKeyTests
             Assert.That(Downgrades(), Is.EqualTo(1), "and the manifest says so");
         });
     }
+
+    // Extraction leaves the key out, so the next deploy of what was extracted dropped it.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATemporalForeignKeyNoPackageCanDeclare_IsKept_WhereAnUndeclaredPlainKeyIsDropped(bool whatIf)
+    {
+        if (ServerMajor() < 18) Assert.Ignore("temporal foreign keys are PostgreSQL 18+");
+        Exec("CREATE EXTENSION IF NOT EXISTS btree_gist");
+        Deploy(Package(withoutOverlaps: true));
+        Exec($"CREATE TABLE public.{Table}_child (id integer NOT NULL, parent_id integer NOT NULL, valid daterange NOT NULL, " +
+             $"CONSTRAINT pk_{Table}_child PRIMARY KEY (id, valid), " +
+             $"CONSTRAINT fk_{Table}_child_plain FOREIGN KEY (id, valid) REFERENCES public.{Table}_child (id, valid), " +
+             $"CONSTRAINT fk_{Table}_child_temporal FOREIGN KEY (parent_id, PERIOD valid) REFERENCES public.{Table} (id, PERIOD valid))");
+        var package = Package(withoutOverlaps: true).TrimEnd(']') + ", " + Package(withoutOverlaps: false).TrimStart('[').Replace(Table, Table + "_child")
+            .Replace("\"Columns\": [", "\"Columns\": [ { \"Name\": \"parent_id\", \"DataType\": \"integer\", \"Nullable\": false },");
+        var temporal = Str($"SELECT oid FROM pg_constraint WHERE conname = 'fk_{Table}_child_temporal'");
+
+        var notices = new List<string>();
+        void OnNotice(object sender, NpgsqlNoticeEventArgs e) => notices.Add(e.Notice.MessageText);
+        var npgsql = (NpgsqlConnection)_connection;
+        npgsql.Notice += OnNotice;
+        try { Exec($"CALL \"SchemaSmith\".\"TableQuench\"('{Product}', $ss${package}$ss$, {(whatIf ? "true" : "false")}, false, false)"); }
+        finally { npgsql.Notice -= OnNotice; }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Str($"SELECT oid FROM pg_constraint WHERE conname = 'fk_{Table}_child_temporal'"), Is.EqualTo(temporal), "the temporal key is the same one");
+            Assert.That(notices.Where(n => n.Contains("Keeping foreign key") && n.Contains($"fk_{Table}_child_temporal") && n.Contains("PERIOD")).ToList(), Has.Count.EqualTo(1));
+            Assert.That(ForeignKeyAudits("temporal"), Is.Zero, "nothing is reported dropped, or to be dropped");
+            Assert.That(ForeignKeyAudits("plain"), Is.EqualTo(1), "the control: an undeclared plain key is still removed, or listed by the preview");
+        });
+    }
+
+    // The new table has the declared keys only, so the rebuild lost this one without a word.
+    [TestCase(false, true)]
+    [TestCase(true, true)]
+    [TestCase(false, false)]
+    public void ARebuildOfATableWithATemporalForeignKey_IsRefused_AndNamesTheKey(bool whatIf, bool dropForeignKeys)
+    {
+        if (ServerMajor() < 18) Assert.Ignore("temporal foreign keys are PostgreSQL 18+");
+        Exec("CREATE EXTENSION IF NOT EXISTS btree_gist");
+        Deploy(Package(withoutOverlaps: true));
+        Exec($"CREATE TABLE public.{Table}_child (id integer NOT NULL, parent_id integer NOT NULL, valid daterange NOT NULL, CONSTRAINT pk_{Table}_child PRIMARY KEY (id, valid), " +
+             $"CONSTRAINT fk_{Table}_child_temporal FOREIGN KEY (parent_id, PERIOD valid) REFERENCES public.{Table} (id, PERIOD valid))");
+        var before = Str($"SELECT 'public.{Table}_child'::regclass::oid || ',' || oid FROM pg_constraint WHERE conname = 'fk_{Table}_child_temporal'");
+        // The new column stands before the others, which only a rebuild can bring about.
+        var package = Package(withoutOverlaps: true).TrimEnd(']') + ", " + Package(withoutOverlaps: false).TrimStart('[').Replace(Table, Table + "_child")
+            .Replace("\"Columns\": [", "\"RebuildPolicy\": { \"OnOrderMismatch\": true }, \"DropForeignKeysRemovedFromProduct\": " + (dropForeignKeys ? "true" : "false") +
+                                       ", \"Columns\": [ { \"Name\": \"note\", \"DataType\": \"integer\" }, { \"Name\": \"parent_id\", \"DataType\": \"integer\", \"Nullable\": false },");
+
+        var refused = Assert.Throws<PostgresException>(() =>
+            Exec($"CALL \"SchemaSmith\".\"TableQuench\"('{Product}', $ss${package}$ss$, {(whatIf ? "true" : "false")}, false, false)"));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(refused!.MessageText, Does.Contain($"public.{Table}_child: foreign key fk_{Table}_child_temporal uses PERIOD").And.Contain("After script"));
+            Assert.That(Str($"SELECT 'public.{Table}_child'::regclass::oid || ',' || oid FROM pg_constraint WHERE conname = 'fk_{Table}_child_temporal'"), Is.EqualTo(before));
+        });
+    }
+
+    private int ForeignKeyAudits(string key) =>
+        Count($"SELECT COUNT(*) FROM \"SchemaSmith\".\"ChangeAudit\" WHERE \"SessionId\" = pg_backend_pid() AND \"ObjectType\" = 'foreignKey' AND \"ObjectName\" LIKE '%fk_{Table}_child_{key}'");
 }

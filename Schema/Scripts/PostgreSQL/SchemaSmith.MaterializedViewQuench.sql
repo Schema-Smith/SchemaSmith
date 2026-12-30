@@ -17,7 +17,7 @@ $$;
 -- view-removed-from-product detection, so one template's prune pass never considers another
 -- template's materialized views.
 -- No parameter has a default: a call shaped for an older release must not match this signature (42725, see
--- PostgreSqlSignatureCompatibilityTests).
+-- PostgreSqlSignatureCompatibilityTests). Such a call, and one from a user's script, matches the shorter one at the end.
 CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
   (p_ProductName VARCHAR(50),
    p_ViewDefinitions TEXT,
@@ -27,7 +27,9 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
    p_SchemaName VARCHAR(256),
    p_DropViewsRemovedFromProduct BOOLEAN,
    p_DropIndexesRemovedFromProduct BOOLEAN,
-   p_CaptureWouldDrop BOOLEAN)
+   p_CaptureWouldDrop BOOLEAN,
+   -- The views the product's other templates declare in this database, a JSON array of { "s": schema, "n": view }.
+   p_ViewsDeclaredElsewhere TEXT)
   LANGUAGE plpgsql
   -- JIT off: see the measurement in SchemaSmith.TableQuench.sql. Every procedure carries this, not just
   -- the ones that look like entry points -- the product CALLs ModifiedTableQuench and its siblings
@@ -132,6 +134,12 @@ BEGIN
     RAISE EXCEPTION 'Tablespace not found: %. Create it, or remove Tablespace from the declaration.', missing_tablespaces;
   END IF;
 
+  -- A view another template of the product declares here is still in the product: neither dropped nor listed as kept.
+  DROP TABLE IF EXISTS temp_mv_declared_elsewhere;
+  CREATE TEMPORARY TABLE temp_mv_declared_elsewhere AS
+    SELECT e ->> 's' AS "Schema", e ->> 'n' AS "Name"
+      FROM json_array_elements(COALESCE(NULLIF(p_ViewsDeclaredElsewhere, ''), '[]')::JSON) e;
+
   RAISE NOTICE 'Materialized View Diff - Drop Changed/Removed';
 
   -- Drop indexes on views that will be dropped (changed definition or removed from product)
@@ -157,6 +165,8 @@ BEGIN
                  AND (p_SchemaName = '' OR po."Schema" = p_SchemaName))
       AND NOT EXISTS (SELECT 1 FROM temp_materialized_views t
                        WHERE t."Schema" = mv.schemaname AND t."Name" = mv.matviewname)
+      AND NOT EXISTS (SELECT 1 FROM temp_mv_declared_elsewhere e
+                       WHERE e."Schema" = mv.schemaname AND e."Name" = mv.matviewname)
     ) OR (
       -- View definition changed; case and blanks count only inside a string or a quoted name
       EXISTS (SELECT 1 FROM temp_materialized_views t
@@ -180,7 +190,8 @@ BEGIN
                     WHERE po."Schema" = n.nspname AND po."TableName" = c.relname
                       AND po."IndexName" IS NULL AND po."ProductName" = p_ProductName
                       AND po.template_name = p_TemplateName)
-       AND NOT EXISTS (SELECT 1 FROM temp_materialized_views t WHERE t."Schema" = n.nspname AND t."Name" = c.relname);
+       AND NOT EXISTS (SELECT 1 FROM temp_materialized_views t WHERE t."Schema" = n.nspname AND t."Name" = c.relname)
+       AND NOT EXISTS (SELECT 1 FROM temp_mv_declared_elsewhere e WHERE e."Schema" = n.nspname AND e."Name" = c.relname);
   END IF;
 
   -- What the drop takes with it and the package does not carry: the ACL, owner and comments of each view, put back
@@ -333,4 +344,19 @@ BEGIN
 
   -- Fixup ownership
   CALL "SchemaSmith"."FixupMaterializedViewOwnership"(p_ProductName, p_WhatIf, p_TemplateName, p_SchemaName);
+END $$;
+
+-- The signature a script of the user's own calls, as documented: by-absence drops on.
+CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
+  (p_ProductName VARCHAR(50),
+   p_ViewDefinitions TEXT,
+   p_WhatIf BOOLEAN = FALSE,
+   p_UpdateFillFactor BOOLEAN = TRUE,
+   p_TemplateName VARCHAR(256) = '',
+   p_SchemaName VARCHAR(256) = '')
+  LANGUAGE plpgsql
+  SET jit = 'off'
+AS $$
+BEGIN
+  CALL "SchemaSmith"."MaterializedViewQuench"(p_ProductName, p_ViewDefinitions, p_WhatIf, p_UpdateFillFactor, p_TemplateName, p_SchemaName, TRUE, TRUE, FALSE, NULL);
 END $$;

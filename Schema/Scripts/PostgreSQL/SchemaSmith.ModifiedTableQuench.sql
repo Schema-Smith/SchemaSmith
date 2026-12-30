@@ -627,6 +627,17 @@ BEGIN
         RAISE EXCEPTION 'Table rebuild refused for %.%: the package does not declare %, which the deploy keeps, and a rebuild would lose. Declare them, turn on DropUnknownIndexes (DropIndexesRemovedFromProduct for one the product no longer declares), or change this table with Before/After migration scripts.',
           rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
       END IF;
+      -- A temporal foreign key (PERIOD, 18+) is kept whatever the settings, and no package can declare it.
+      SELECT STRING_AGG(quote_ident(con.conname), ', ' ORDER BY con.conname) INTO kept_undeclared
+        FROM pg_catalog.pg_constraint con
+       WHERE con.conrelid = to_regclass(quote_ident(rebuild_target."Schema") || '.' || quote_ident(rebuild_target."Name")) AND con.contype = 'f'
+         AND "SchemaSmith"."ConstraintWithoutOverlaps"(con.oid)
+         AND NOT EXISTS (SELECT 1 FROM temp_fks f
+                          WHERE f."TableSchema" = rebuild_target."Schema" AND f."TableName" = rebuild_target."Name" AND f."Name" = con.conname::TEXT);
+      IF kept_undeclared IS NOT NULL THEN
+        RAISE EXCEPTION 'Table rebuild refused for %.%: foreign key % uses PERIOD, which a package cannot declare, and a rebuild would lose it. Drop it in a Before script and create it again in an After script, or turn the rebuild off for this table.',
+          rebuild_target."Schema", rebuild_target."Name", kept_undeclared;
+      END IF;
       -- A check, foreign key, exclude constraint or statistics object the package does not declare and its drop setting
       -- keeps, for the same reason.
       SELECT STRING_AGG(k.kind || ' ' || quote_ident(k.name), ', ' ORDER BY k.kind, k.name) INTO kept_undeclared
@@ -742,7 +753,9 @@ BEGIN
              CASE con.confupdtype WHEN 'a' THEN '' WHEN 'c' THEN 'CASCADE' WHEN 'n' THEN 'SET NULL' WHEN 'r' THEN 'RESTRICT' WHEN 'd' THEN 'SET DEFAULT' END AS "UpdateAction",
              con.condeferrable AS "Deferrable",
              con.condeferred AS "InitiallyDeferred",
-             CASE con.confmatchtype WHEN 'f' THEN 'FULL' WHEN 'p' THEN 'PARTIAL' ELSE 'SIMPLE' END AS "MatchType"
+             CASE con.confmatchtype WHEN 'f' THEN 'FULL' WHEN 'p' THEN 'PARTIAL' ELSE 'SIMPLE' END AS "MatchType",
+             -- A temporal key (PERIOD, 18+). No package can declare one, so its absence is not a removal.
+             "SchemaSmith"."ConstraintWithoutOverlaps"(con.oid) AS "IsPeriod"
         FROM temp_tables t
         JOIN pg_catalog.pg_constraint con ON con.conrelid = to_regclass("SchemaSmith"."QuoteName"(t."Schema") ||  '.' || "SchemaSmith"."QuoteName"(t."Name"))
         JOIN pg_catalog.pg_class frel ON frel.oid = con.confrelid
@@ -874,6 +887,7 @@ BEGIN
                               WHERE ek."TableSchema" = fk2."TableSchema"
                                 AND ek."TableName" = fk2."TableName"
                                 AND ek."KeyName" = fk2."Name")
+            AND NOT ek."IsPeriod"
             AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE);
     END IF;
     -- A changed key is replaced by ForeignKeyQuench in its own transaction, so rows the declared key refuses leave the old
@@ -920,6 +934,16 @@ BEGIN
       RAISE EXCEPTION 'Stored rows break a changed foreign key on a column changing type; nothing in this step was changed. See the deploy log for the keys and counts.';
     END IF;
 
+    SELECT STRING_AGG('RAISE NOTICE ''  Keeping foreign key %.%.%, which is not in the package: it uses PERIOD, and a package cannot declare such a key'', ''' || REPLACE((ek."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."KeyName")::TEXT, '''', '''''') || ''';', CHR(10))
+      INTO sql_script
+      FROM temp_existing_foreignkeys ek
+      WHERE ek."IsPeriod"
+        AND NOT EXISTS (SELECT 1 FROM temp_fks fk2
+                         WHERE fk2."TableSchema" = ek."TableSchema" AND fk2."TableName" = ek."TableName" AND fk2."Name" = ek."KeyName")
+        AND NOT EXISTS (SELECT 1 FROM temp_type_changing_fks tc
+                         WHERE tc."TableSchema" = ek."TableSchema" AND tc."TableName" = ek."TableName" AND tc."KeyName" = ek."KeyName");
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+
     RAISE NOTICE 'Drop Modified or Removed Foreign Keys';
     SELECT STRING_AGG('RAISE NOTICE ''  Foreign Key %.%.% no longer in product'', ''' || REPLACE((ek."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((ek."KeyName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       'ALTER TABLE ' || "SchemaSmith"."QuoteName"(ek."TableSchema") || '.' || "SchemaSmith"."QuoteName"(ek."TableName") || ' DROP CONSTRAINT IF EXISTS ' || "SchemaSmith"."QuoteName"(ek."KeyName") || ' CASCADE;' || CHR(10) ||
@@ -951,6 +975,7 @@ BEGIN
                                WHERE ek."TableSchema" = fk2."TableSchema"
                                  AND ek."TableName" = fk2."TableName"
                                  AND ek."KeyName" = fk2."Name")
+                 AND NOT ek."IsPeriod"
                  AND p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
         -- WhatIf drops nothing, so a key the inbound pass would drop is still here; preview it once.
         AND (NOT p_WhatIf OR NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
@@ -965,6 +990,7 @@ BEGIN
        USING temp_tables tt
        WHERE tt."Schema" = sa."ChildSchema" AND tt."Name" = sa."ChildTable"
          AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)
+         AND NOT COALESCE(sa."IsPeriod", FALSE)
          AND NOT EXISTS (SELECT 1 FROM temp_fks fk2
                           WHERE fk2."TableSchema" = tt."Schema" AND fk2."TableName" = tt."Name" AND fk2."Name" = sa."KeyName");
     END IF;
@@ -996,6 +1022,7 @@ BEGIN
                                    WHERE ek."TableSchema" = fk2."TableSchema"
                                      AND ek."TableName" = fk2."TableName"
                                      AND ek."KeyName" = fk2."Name")
+                     AND NOT ek."IsPeriod"
                      AND p_DropForeignKeysRemovedFromProduct AND COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)))
         -- WhatIf drops nothing, so a key the inbound pass would drop is still here; preview it once.
         AND (NOT p_WhatIf OR NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a

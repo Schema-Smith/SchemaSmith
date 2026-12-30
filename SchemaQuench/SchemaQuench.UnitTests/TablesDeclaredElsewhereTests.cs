@@ -34,6 +34,16 @@ public class TablesDeclaredElsewhereTests
         return template;
     }
 
+    private static SqlServerTemplate WithViews(SqlServerTemplate template, string platform, params (string Schema, string Name)[] views)
+    {
+        foreach (var (schema, name) in views)
+        {
+            if (platform == "PostgreSQL") template.MaterializedViews.Add(new Schema.Domain.PostgreSQL.PostgreSqlMaterializedView { Schema = schema, Name = name });
+            else template.IndexedViews.Add(new SqlServerIndexedView { Schema = schema, Name = name });
+        }
+        return template;
+    }
+
     private static void WithProbe(System.Action<Probe> body, bool dropEvents = false, bool preventDrop = false, string platform = "SqlServer")
     {
         var package = Path.Join(Path.GetTempPath(), "TablesDeclaredElsewhere");
@@ -314,6 +324,66 @@ public class TablesDeclaredElsewhereTests
             _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
                 $"Template Broken: its databases could not be listed, so the other templates kept {kept} in every database they deployed to."));
         }, dropEvents: true);
+    }
+
+    // A view that moved to a later template was dropped by the one it left and built again.
+    [TestCase("SqlServer")]
+    [TestCase("PostgreSQL")]
+    public void ATemplatesViews_AreListedForTheOthersThatDeclareViewsInItsDatabase(string platform)
+    {
+        WithProbe(probe =>
+        {
+            var main = WithViews(Template("Main"), platform, ("s", "v_a"));
+            var tenant = WithViews(Template("Tenant"), platform, ("s", "v_b"), ("{{SchemaName}}", "v_t"));
+            var scripts = Template("Scripts");
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D", "acme"), Unit("Tenant", "D", "beta")];
+            probe.MapTemplateDatabases([main, tenant, scripts]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(probe.ViewsDeclaredElsewhere(main, Unit("Main", "D")),
+                    Is.EquivalentTo(new[] { ("s", "v_b"), ("acme", "v_t"), ("beta", "v_t") }));
+                Assert.That(probe.ViewsDeclaredElsewhere(tenant, Unit("Tenant", "D", "acme")), Is.EqualTo(new[] { ("s", "v_a") }));
+                Assert.That(probe.ViewsDeclaredElsewhere(main, Unit("Main", "E")), Is.Empty, "a view is kept only where it is declared");
+                Assert.That(probe.ViewsDeclaredElsewhere(scripts, Unit("Scripts", "D")), Is.Empty, "a template with no view runs no view step");
+            });
+        }, platform: platform);
+    }
+
+    [Test]
+    public void ALongViewName_IsListedAsPostgreSqlStoresIt()
+    {
+        WithProbe(probe =>
+        {
+            var main = WithViews(Template("Main"), "PostgreSQL", ("s", "v_a"));
+            var tenant = WithViews(Template("Tenant"), "PostgreSQL", ("s", new string('x', 70)));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D")];
+            probe.MapTemplateDatabases([main, tenant]);
+
+            Assert.That(probe.ViewsDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("s", new string('x', 63)) }));
+        }, platform: "PostgreSQL");
+    }
+
+    [TestCase(false, "its views")]
+    [TestCase(true, "its tables and views")]
+    public void ATemplateNeverListed_WhoseViewsWereKept_IsWarnedOfOnce(bool withTable, string kept)
+    {
+        WithProbe(probe =>
+        {
+            var main = WithViews(Template("Main", ("[dbo]", "[p_a]")), "SqlServer", ("dbo", "v_a"));
+            var broken = WithViews(withTable ? Template("Broken", ("[dbo]", "[p_b]")) : Template("Broken"), "SqlServer", ("dbo", "v_b"), ("{{SchemaName}}", "v_t"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Failing.Add("Broken");
+            probe.MapTemplateDatabases([main, broken]);
+            probe.TablesDeclaredElsewhere(main, Unit("Main", "D"));
+            Assert.That(probe.ViewsDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("dbo", "v_b") }), "a per-schema view has no schema to name");
+            probe.WarnOfTemplatesNeverMapped();
+
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                $"Template Broken: its databases could not be listed, so the other templates kept {kept} in every database they deployed to."));
+        });
     }
 
     private sealed class Probe : ProductQuench

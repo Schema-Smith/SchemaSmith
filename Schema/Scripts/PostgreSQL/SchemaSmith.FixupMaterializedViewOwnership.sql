@@ -17,7 +17,19 @@ AS $$
 BEGIN
   -- WhatIf is read-only: ownership bookkeeping is a real mutation, so skip it entirely (#303).
   IF p_WhatIf THEN RETURN; END IF;
+  -- A view this template declares that the product recorded under another template has moved here: its row follows it, so
+  -- the template it left no longer drops it. As FixupTableOwnership.
+  UPDATE "SchemaSmith"."ProductOwnership" po
+     SET template_name = p_TemplateName
+    FROM temp_materialized_views t
+   WHERE po."Schema" = t."Schema"
+     AND po."TableName" = t."Name"
+     AND po."IndexName" IS NULL
+     AND po."ProductName" = p_ProductName
+     AND po.template_name <> p_TemplateName;
+
   RAISE NOTICE 'Add missing Product ownership to materialized views';
+  -- The unique key has no template, so any row for the view suppresses the insert.
   INSERT INTO "SchemaSmith"."ProductOwnership"
     ("Schema", "TableName", "IndexName", "ProductName", template_name)
     SELECT t."Schema", t."Name", NULL, p_ProductName, p_TemplateName
@@ -25,8 +37,7 @@ BEGIN
       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
                           WHERE po."Schema" = t."Schema"
                             AND po."TableName" = t."Name"
-                            AND po."IndexName" IS NULL
-                            AND po.template_name = p_TemplateName);
+                            AND po."IndexName" IS NULL);
 
   -- Per-iteration scope (see FixupTableOwnership for rationale).
   -- The product's table rows sit beside its view rows, and a run may not have read the table declarations or may have

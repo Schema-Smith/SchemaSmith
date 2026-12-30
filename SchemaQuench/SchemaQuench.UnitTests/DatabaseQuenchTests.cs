@@ -1820,6 +1820,43 @@ public class DatabaseQuenchTests
         Assert.That(mockCmd.CommandText, Does.Contain("O''Brien''s DB"));
     }
 
+    [TestCase(false, "'[]');")]
+    [TestCase(true, """'[{"s":"public","n":"o''brien"}]');""")]
+    public void QuenchMaterializedViews_NamesTheViewsOtherTemplatesDeclare(bool declared, string lastArgument)
+    {
+        RegisterMockFileWrapper();
+        var product = new Product { Name = "P", Platform = Platform.PostgreSQL };
+        var template = new Template { Name = "T", MaterializedViewSchema = "[]" };
+        var quench = new DatabaseQuench(product, template, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null)
+            { ViewsDeclaredElsewhere = declared ? [("public", "o'brien")] : [] };
+
+        var mockCmd = CreateMockCommand();
+        quench.QuenchMaterializedViews(mockCmd);
+
+        Assert.That(mockCmd.CommandText, Does.EndWith(lastArgument));
+    }
+
+    [Test]
+    public void QuenchIndexedViews_NamesTheViewsOtherTemplatesDeclare_AndAddsNothingWhenThereAreNone()
+    {
+        RegisterMockFileWrapper();
+        var product = new Product { Name = "P", Platform = Platform.SqlServer };
+        string CallWith(params (string, string)[] views)
+        {
+            var quench = new DatabaseQuench(product, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false }, null)
+                { ViewsDeclaredElsewhere = views };
+            var mockCmd = CreateMockCommand();
+            quench.QuenchIndexedViews(mockCmd);
+            return mockCmd.CommandText;
+        }
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(CallWith(("[dbo]", "[a & 'b']")), Does.Contain(", @ViewsDeclaredElsewhere = N'<t s=\"[dbo]\" n=\"[a &amp; &apos;b&apos;]\"/>'"));
+            Assert.That(CallWith(), Does.Not.Contain("ViewsDeclaredElsewhere"));
+        });
+    }
+
     #endregion
 
     #region ProductName escaping — SQL Server / PostgreSQL dispatch (#274)

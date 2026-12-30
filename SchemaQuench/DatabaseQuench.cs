@@ -126,6 +126,9 @@ public partial class DatabaseQuench
     // #753: tables the product's other templates declare in this database. Drop-by-absence leaves them alone.
     public IReadOnlyList<(string Schema, string Name)> TablesDeclaredElsewhere { get; init; } = [];
 
+    /// <summary>The materialized or indexed views the product's other templates declare in this database, which drop-by-absence leaves alone.</summary>
+    public IReadOnlyList<(string Schema, string Name)> ViewsDeclaredElsewhere { get; init; } = [];
+
     /// <summary>
     /// The upper-tier <see cref="RebuildPolicy"/> for this work unit — environment, product and template
     /// already collapsed to ONE whole policy by <c>PolicyCascade.ResolveCascadedPolicy</c>. Forwarded to
@@ -2295,13 +2298,18 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
         if (TablesDeclaredElsewhere.Count == 0) return "";
         return _product.Platform.GetBasePlatform() switch
         {
-            Platform.SqlServer => ", @TablesDeclaredElsewhere = N'" + EscapeSqlLiteral(string.Concat(TablesDeclaredElsewhere.Select(t =>
-                $"<t s=\"{System.Security.SecurityElement.Escape(t.Schema)}\" n=\"{System.Security.SecurityElement.Escape(t.Name)}\"/>"))) + "'",
-            Platform.PostgreSQL => ", p_TablesDeclaredElsewhere := '" + EscapeSqlLiteral(Newtonsoft.Json.JsonConvert.SerializeObject(
-                TablesDeclaredElsewhere.Select(t => new { s = t.Schema, n = t.Name }))) + "'",
+            Platform.SqlServer => $", @TablesDeclaredElsewhere = N'{NamesAsXml(TablesDeclaredElsewhere)}'",
+            Platform.PostgreSQL => $", p_TablesDeclaredElsewhere := '{NamesAsJson(TablesDeclaredElsewhere)}'",
             _ => ""
         };
     }
+
+    // Both escaped for the single-quoted literal they go into.
+    private static string NamesAsXml(IEnumerable<(string Schema, string Name)> names) => EscapeSqlLiteral(string.Concat(names.Select(t =>
+        $"<t s=\"{System.Security.SecurityElement.Escape(t.Schema)}\" n=\"{System.Security.SecurityElement.Escape(t.Name)}\"/>")));
+
+    private static string NamesAsJson(IEnumerable<(string Schema, string Name)> names) =>
+        EscapeSqlLiteral(Newtonsoft.Json.JsonConvert.SerializeObject(names.Select(t => new { s = t.Schema, n = t.Name })));
 
     // The MySQL family cannot default a procedure parameter, so the list arrives in a session temp table, refilled before
     // every pass so a pooled connection never carries another template's list.
@@ -2461,7 +2469,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         SafeProgressLog("  Quenching materialized views");
 
         var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
-        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}', {SqlFlag(_dropRemovedViews)}, {SqlFlag(_dropRemovedIndexes)}, {SqlFlag(CaptureWouldDrop)});";
+        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}', {SqlFlag(_dropRemovedViews)}, {SqlFlag(_dropRemovedIndexes)}, {SqlFlag(CaptureWouldDrop)}, '{NamesAsJson(ViewsDeclaredElsewhere)}');";
 
         lock (MaterializedViewPhaseLock())
         {
@@ -2652,7 +2660,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         // B5 fix: thread @TemplateName + @SchemaName so the existing-views lookup in the proc
         // is scoped to the iteration's schema. Regular templates pass @SchemaName = '' and the
         // proc falls through to today's all-schemas behavior.
-        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}', @DropViewsRemovedFromProduct = {SqlFlag(_dropRemovedViews)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)};";
+        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}', @DropViewsRemovedFromProduct = {SqlFlag(_dropRemovedViews)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}{(ViewsDeclaredElsewhere.Count == 0 ? "" : $", @ViewsDeclaredElsewhere = N'{NamesAsXml(ViewsDeclaredElsewhere)}'")};";
 
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Indexed Views"), tableCommand.CommandText);
         ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);

@@ -914,7 +914,14 @@ BEGIN TRY
 
   RAISERROR('Identify indexes removed from the product', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#IndexesRemovedFromProduct') IS NOT NULL DROP TABLE #IndexesRemovedFromProduct
-  SELECT xp.[Schema], xp.TableName, xp.IndexName, IsConstraint = CAST(CASE WHEN OBJECT_ID(xp.[Schema] + '.' + xp.IndexName) IS NOT NULL THEN 1 ELSE 0 END AS BIT)
+  -- A constraint by what the index is, not by whether any object in the schema has its name: a view named like a plain
+  -- index made its removal a DROP CONSTRAINT that found nothing, and the log said dropped.
+  SELECT xp.[Schema], xp.TableName, xp.IndexName,
+         IsConstraint = CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.indexes si
+                                                WHERE si.[object_id] = OBJECT_ID(xp.[Schema] + '.' + xp.TableName)
+                                                  AND si.[name] = xp.IndexName COLLATE DATABASE_DEFAULT
+                                                  AND (si.is_primary_key = 1 OR si.is_unique_constraint = 1))
+                                  THEN 1 ELSE 0 END AS BIT)
     INTO #IndexesRemovedFromProduct
     FROM #IndexProperties xp
     WHERE xp.[value] = @ProductName
@@ -1010,7 +1017,12 @@ BEGIN TRY
   RAISERROR('Identify indexes removed from the product', 10, 100) WITH NOWAIT
   DELETE FROM #IndexesRemovedFromProduct
   INSERT INTO #IndexesRemovedFromProduct
-  SELECT xp.[Schema], xp.TableName, xp.IndexName, IsConstraint = CAST(CASE WHEN OBJECT_ID(xp.[Schema] + '.' + xp.IndexName) IS NOT NULL THEN 1 ELSE 0 END AS BIT)
+  SELECT xp.[Schema], xp.TableName, xp.IndexName,
+         IsConstraint = CAST(CASE WHEN EXISTS (SELECT 1 FROM sys.indexes si
+                                                WHERE si.[object_id] = OBJECT_ID(xp.[Schema] + '.' + xp.TableName)
+                                                  AND si.[name] = xp.IndexName COLLATE DATABASE_DEFAULT
+                                                  AND (si.is_primary_key = 1 OR si.is_unique_constraint = 1))
+                                  THEN 1 ELSE 0 END AS BIT)
     FROM #IndexProperties xp
     WHERE xp.[value] = @ProductName
       AND NOT EXISTS (SELECT *

@@ -1066,7 +1066,9 @@ object (SQL Server, PostgreSQL) that the package does not declare and the deploy
 [`DropForeignKeysRemovedFromProduct`](#dropforeignkeysremovedfromproduct),
 [`DropExcludeConstraintsRemovedFromProduct`](#dropexcludeconstraintsremovedfromproduct) or
 [`DropStatisticsRemovedFromProduct`](#dropstatisticsremovedfromproduct)) is off for the run or the table. MariaDB
-before 10.2.22 cannot say what a check is, so there an undeclared check stops the rebuild whatever the setting.
+before 10.2.22 cannot say what a check is, so there an undeclared check stops the rebuild whatever the setting. A temporal foreign key on the table (`PERIOD`,
+PostgreSQL 18) stops it too, because a package cannot declare one: drop the key in a Before script and create it again
+in an After script.
 
 The refusal fires under `WhatIfONLY` too, so a preview shows the impossibility rather than leaving it to the
 real run.
@@ -1509,6 +1511,8 @@ Same explicit-false-sticky semantics as the other drop-control flags: a `false` 
 **Only by-absence removal is gated.** A *modified* foreign key — one whose name still appears in the product but whose definition changed (columns, referenced table/columns, or `ON DELETE` / `ON UPDATE` action) — is always dropped and recreated so the new definition takes effect, regardless of this flag. The flag governs only the case where a foreign key has been removed from the product entirely.
 
 **Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB: a foreign key on a table the package declares is dropped when the package does not declare it, whether a deploy or a person created it, and a table the package does not declare keeps its keys. On MySQL and MariaDB this flag also closes a gap: foreign-key cleanup previously required enabling `DropUnknownIndexes`, but is now governed solely by `DropForeignKeysRemovedFromProduct`, matching the other engines.
+
+**PostgreSQL 18: a temporal foreign key stays.** A package cannot declare a key that uses `PERIOD`, so its absence is not a removal. The deploy keeps the key whatever this flag says, and logs a line that names it.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 

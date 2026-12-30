@@ -75,6 +75,87 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
         Assert.That(WarningsNaming("declares no table"), Is.Empty);
     }
 
+    private readonly System.Collections.Generic.Dictionary<string, string[]> _views = [];
+    private (string, string)[] _settings = [];
+    protected override (string Name, string Value)[] Settings => _settings;
+
+    [SetUp]
+    public void NoViews()
+    {
+        _views.Clear();
+        _settings = [];
+    }
+
+    protected override void WriteMore(string template, string templateFolder)
+    {
+        if (!_views.TryGetValue(template, out var views)) return;
+        var folder = System.IO.Path.Join(templateFolder, "Materialized Views");
+        System.IO.Directory.CreateDirectory(folder);
+        foreach (var view in views)
+            System.IO.File.WriteAllText(System.IO.Path.Join(folder, $"public.{view}.json"),
+                $$"""{ "Schema": "public", "Name": "{{view}}", "Definition": "SELECT id, code FROM public.p_a", "Indexes": [ { "Name": "ix_{{view}}", "Unique": true, "IndexColumns": "id" } ] }""");
+    }
+
+    // Oids, so a view or index dropped and built again under the same name counts as another one.
+    private string ViewsAndIndexes() => Scalar(Db, """
+        SELECT string_agg(relname || ':' || oid, ',' ORDER BY relname) FROM pg_class
+         WHERE relname IN ('mv_a', 'mv_b', 'ix_mv_a', 'ix_mv_b')
+        """)?.ToString() ?? "";
+
+    private string ViewOwners() => Scalar(Db, """
+        SELECT string_agg("TableName" || '=' || template_name, ',' ORDER BY "TableName") FROM "SchemaSmith"."ProductOwnership"
+         WHERE "TableName" LIKE 'mv%' AND "IndexName" IS NULL
+        """)?.ToString() ?? "";
+
+    // The ownership row was looked for by view and template, and its unique key has no template: every deploy after the move
+    // failed on the key. The template that runs first dropped the view when it still declared another.
+    [TestCase("Main", "Tenant", null)]
+    [TestCase("Tenant", "Main", null)]
+    [TestCase("Main", "Tenant", "DropViewsRemovedFromProduct")]
+    public void AMaterializedViewMovedToAnotherTemplate_StaysInPlace_AndItsOwnershipFollows(string from, string to, string dropsOff)
+    {
+        _settings = dropsOff == null ? [] : [(dropsOff, "false")];
+        _views[from] = ["mv_a", "mv_b"];
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        var before = ViewsAndIndexes();
+        Assert.That(before, Does.Contain("ix_mv_a").And.Contain("ix_mv_b"), "setup");
+
+        _views[from] = ["mv_a"];
+        _views[to] = ["mv_b"];
+        _settings = [.. _settings, ("WhatIfONLY", "true")];
+        Deploy("v2", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        Assert.That(ProgressNaming("Dropping materialized view"), Is.Empty, "the preview");
+        _settings = _settings[..^1];
+
+        foreach (var deploy in new[] { "the move", "the next deploy" })
+        {
+            Deploy("v2", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+            Assert.Multiple(() =>
+            {
+                Assert.That(ViewsAndIndexes(), Is.EqualTo(before), $"{deploy}: neither view nor index was built again");
+                Assert.That(ViewOwners(), Is.EqualTo($"mv_a={from},mv_b={to}"), deploy);
+            });
+        }
+    }
+
+    [Test]
+    public void AMaterializedViewOfARenamedTemplate_StaysInPlace_AndItsOwnershipFollows()
+    {
+        _views["Main"] = ["mv_a"];
+        Deploy("v1", ("Main", ["p_a"]));
+        var before = ViewsAndIndexes();
+
+        _views.Clear();
+        _views["Renamed"] = ["mv_a"];
+        Deploy("v2", ("Renamed", ["p_a"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ViewsAndIndexes(), Is.EqualTo(before));
+            Assert.That(ViewOwners(), Is.EqualTo("mv_a=Renamed"));
+        });
+    }
+
     protected override string CreateDatabaseSql(string db) => $"CREATE DATABASE {db}";
     // WITH (FORCE) is PostgreSQL 13+; the floor is 12.
     protected override string DropDatabaseSql(string db) =>

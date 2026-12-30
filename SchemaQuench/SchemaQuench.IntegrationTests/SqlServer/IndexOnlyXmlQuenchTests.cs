@@ -141,5 +141,48 @@ namespace SchemaQuench.IntegrationTests.SqlServer
             p.DbType = DbType.String;
             cmd.Parameters.Add(p);
         }
+
+        // Any object of the index's name was taken for its constraint, and DROP CONSTRAINT IF EXISTS then did nothing.
+        [TestCase("SchemaSmith.IndexOnlyQuench")]
+        [TestCase("SchemaSmith.IndexOnlyQuenchXmlTest")]
+        public void ARemovedIndexNamedLikeAView_IsDropped_AndSoIsARemovedConstraint(string procedure)
+        {
+            const string t = "IdxOnlyViewName";
+            const string view = "IX_" + t + "_Label";
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+
+            void CleanUp()
+            {
+                Exec(conn, $"DROP VIEW IF EXISTS dbo.{view}");
+                Cleanup(conn, t, t);
+            }
+
+            void Deploy(string more)
+            {
+                var json = @"[{""Schema"":""dbo"",""Name"":""" + t + @""",""Indexes"":[{""Name"":""PK_" + t + @""",""PrimaryKey"":true,""Unique"":true,""Clustered"":true,""IndexColumns"":""Id""}" + more + "]}]";
+                Exec(conn, $"EXEC {procedure} @ProductName = 'IxView', @TableDefinitions = @p",
+                    ("@p", procedure.EndsWith("XmlTest") ? ModelXmlSerializer.ToIngestXml(json, "Tables", "Table") : json));
+            }
+
+            CleanUp();
+            try
+            {
+                Exec(conn, $"CREATE TABLE dbo.{t} (Id INT NOT NULL, Label NVARCHAR(100) NULL);");
+                foreach (var b in SqlServerBatchSplitter.Split(XmlTierIndexOnlyQuench())) Exec(conn, b);
+                Deploy(@",{""Name"":""" + view + @""",""IndexColumns"":""Label""},{""Name"":""UQ_" + t + @""",""Unique"":true,""UniqueConstraint"":true,""IndexColumns"":""Label,Id""}");
+                Assert.That(Indexes(conn, t), Has.Count.EqualTo(3), "setup");
+                Exec(conn, $"CREATE VIEW dbo.{view} AS SELECT 1 AS One");
+
+                Deploy("");
+
+                Assert.That(Indexes(conn, t), Has.Count.EqualTo(1).And.All.StartsWith("1|"), "only the primary key is left");
+            }
+            finally
+            {
+                CleanUp();
+            }
+        }
     }
 }

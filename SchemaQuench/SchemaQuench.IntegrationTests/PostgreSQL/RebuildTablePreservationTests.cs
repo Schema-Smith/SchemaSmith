@@ -62,7 +62,7 @@ public class RebuildTablePreservationTests : BaseTableQuenchTests
         // On the parent now, validated?
         public string Key(string name) => Scalar(
             $"SELECT CASE WHEN con.confrelid = '\"{Schema}\".\"Parent\"'::regclass THEN '1' ELSE '0' END || '|' || CASE WHEN con.convalidated THEN '1' ELSE '0' END " +
-            $"FROM pg_constraint con WHERE con.contype = 'f' AND con.conname = '{name}'");
+            $"FROM pg_constraint con WHERE con.contype = 'f' AND con.conname = '{name}' AND con.connamespace IN (SELECT oid FROM pg_namespace WHERE nspname IN ('{Schema}', '{Other}'))");
 
         public void Dispose()
         {
@@ -852,7 +852,7 @@ END $t$;");
         SELECT COUNT(*) FROM ""SchemaSmith"".""RebuildSetAsideForeignKeys"" WHERE ""ChildSchema"" = '{r.Other}' AND ""ChildTable"" = '{table}'");
 
     // A waiting session checks for a deadlock once, when its deadlock_timeout runs out, and the session whose check finds it
-    // is the one stopped. Each test names its victim: the victim's timer runs out a few seconds into its wait, well after
+    // is the one stopped. Each test names its victim: the victim's timer runs out ten seconds into its wait, well after
     // the other session has closed the cycle, and the other session's not for a minute. Which one is stopped then does not
     // depend on the server's default or on how busy it is.
     private static void DeadlockTimeout(Run r, string value) => r.Exec($"SET deadlock_timeout = '{value}'");
@@ -870,7 +870,7 @@ END $t$;");
                   VALUES ('{r.Other}', 'Z', 'fk_z', '{r.Schema}', 'Parent', '[""ParentId""]', '[""Id""]', 'NO ACTION', 'NO ACTION', 'SIMPLE', FALSE, FALSE, TRUE, FALSE);");
         using var restorer = new Run(_connectionString, _mainDb);
         var restorerPid = restorer.Scalar("SELECT pg_backend_pid()");
-        DeadlockTimeout(restorer, "3s"); // the restore is the one stopped
+        DeadlockTimeout(restorer, "10s"); // the restore is the one stopped
         DeadlockTimeout(r, "60s");
         // The rebuilding deploy's table pass has already changed table Z, and holds it.
         r.Exec("BEGIN");
@@ -911,7 +911,7 @@ END $t$;");
         var before = Oid(r);
         var rebuildPid = r.Scalar("SELECT pg_backend_pid()");
         using var restorer = new Run(_connectionString, _mainDb);
-        DeadlockTimeout(r, "3s"); // the rebuild is the one stopped
+        DeadlockTimeout(r, "10s"); // the rebuild is the one stopped
         DeadlockTimeout(restorer, "60s");
         // The restore holds the lock exclusively; the rebuilding deploy's table pass holds table Z and waits for the lock.
         restorer.Exec("SELECT pg_try_advisory_lock(hashtext('SchemaSmith:RebuildSetAside'), 0)");
