@@ -422,7 +422,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MariaDB: two trigger scripts whose trigger names differ only in case are refused where `lower_case_table_names` is 1 or 2",
+      "entry": "MySQL and MariaDB: two trigger scripts whose trigger names differ only in case are refused where the server loses one",
       "packageFormat": false
     },
     {

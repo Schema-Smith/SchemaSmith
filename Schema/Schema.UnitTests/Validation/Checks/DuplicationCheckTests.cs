@@ -599,14 +599,15 @@ public class DuplicationCheckTests
         Assert.That(findings[0], Does.StartWith("SS-DUP-004 Warning").And.Contain("(P/one.sql)").And.Contain("(P/two.sql)").And.Contain("differ only in case").And.Contain("replaces"));
     }
 
-    [Test]
-    public void OnMariaDb_TriggersThatDifferOnlyInCase_AreAWarningThatOneIsLost()
+    [TestCase(Platform.MariaDb, "lower_case_table_names 0 holds both")]
+    [TestCase(Platform.MySQL, "MySQL 5.7 holds both")]
+    public void TriggersThatDifferOnlyInCase_AreAWarningThatOneIsLost(Platform platform, string where)
     {
-        var findings = ScriptFindings(Platform.MariaDb, ("T", "a.sql", "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", null),
+        var findings = ScriptFindings(platform, ("T", "a.sql", "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", null),
             ("T", "b.sql", "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1", null));
 
         Assert.That(findings, Has.Length.EqualTo(1));
-        Assert.That(findings[0], Does.StartWith("SS-DUP-004 Warning").And.Contain("'Tr' (T/a.sql)").And.Contain("'tr' (T/b.sql)").And.Contain("loses one"));
+        Assert.That(findings[0], Does.StartWith("SS-DUP-004 Warning").And.Contain("'Tr' (T/a.sql)").And.Contain("'tr' (T/b.sql)").And.Contain(where).And.Contain("drops one of them"));
     }
 
     // ---- SS-DUP-003: PostgreSQL's shared type and relation names ----

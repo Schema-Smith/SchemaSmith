@@ -143,17 +143,21 @@ public class DuplicateDeclarationsTests
         return script;
     }
 
-    [TestCase(0, "tr", false)]
-    [TestCase(1, "tr", true)]
-    [TestCase(2, "tr", true)]
-    [TestCase(1, "Tr", false)]
-    [TestCase(1, "other", false)]
-    public void TriggersThatDifferOnlyInCase_AreNamedWhereTheServerLosesOne(int setting, string second, bool refused)
+    [TestCase(Platform.MariaDb, 1104, 0, "tr", false)]
+    [TestCase(Platform.MariaDb, 1104, 1, "tr", true)]
+    [TestCase(Platform.MariaDb, 1104, 2, "tr", true)]
+    [TestCase(Platform.MariaDb, 1104, 1, "Tr", false)]
+    [TestCase(Platform.MariaDb, 1104, 1, "other", false)]
+    [TestCase(Platform.MySQL, 507, 1, "tr", false)]
+    [TestCase(Platform.MySQL, 800, 0, "tr", true)]
+    [TestCase(Platform.MySQL, 804, 0, "tr", true)]
+    [TestCase(Platform.MySQL, 804, 0, "other", false)]
+    public void TriggersThatDifferOnlyInCase_AreNamedWhereTheServerLosesOne(Platform platform, int version, int setting, string second, bool refused)
     {
         var (command, _) = Server(_ => setting);
         var scripts = new[] { Trigger("a.sql", "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1"), Trigger("b.sql", $"CREATE TRIGGER {second} BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1") };
 
-        Assert.That(DuplicateDeclarations.TriggersOneWillLose(command, scripts, s => s.Name),
+        Assert.That(DuplicateDeclarations.TriggersOneWillLose(command, platform, version, scripts, s => s.Name),
             Is.EqualTo(refused ? new[] { "trigger names 'Tr' (a.sql) and 'tr' (b.sql) differ only in case" } : Array.Empty<string>()));
     }
 
@@ -164,7 +168,7 @@ public class DuplicateDeclarationsTests
         var scripts = new[] { Trigger("a.sql", "CREATE TRIGGER Tr BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1"), Trigger("b.sql", "CREATE TRIGGER tr BEFORE UPDATE ON t FOR EACH ROW SET NEW.a = 1") };
         scripts[1].Batches.Insert(0, "CALL skip_unless('eu', 'SCHEMASMITH: SHOULD NOT APPLY')");
 
-        Assert.That(DuplicateDeclarations.TriggersOneWillLose(command, scripts, s => s.Name), Is.Empty);
+        Assert.That(DuplicateDeclarations.TriggersOneWillLose(command, Platform.MariaDb, 1104, scripts, s => s.Name), Is.Empty);
         Assert.That(asked, Is.Empty);
     }
 }

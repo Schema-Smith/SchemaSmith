@@ -168,8 +168,8 @@ public sealed class DuplicationCheck : ISchemaCheck
             .Select(s => (s.File, Module: ModuleScriptIdentity.Parse(s.Script.Batches, platform)))
             .Where(s => s.Module != null)
             .ToList();
-        // These names ignore case on every MySQL and MariaDB server. A MariaDB trigger's does not, and a view's is the server's to say.
-        bool IgnoresCase(ModuleKind kind) => platform.GetBasePlatform() == Platform.MySQL && kind != ModuleKind.View && !(kind == ModuleKind.Trigger && platform == Platform.MariaDb);
+        // These names ignore case on every MySQL and MariaDB server. A trigger's and a view's are the server's to say.
+        bool IgnoresCase(ModuleKind kind) => platform.GetBasePlatform() == Platform.MySQL && kind is not (ModuleKind.View or ModuleKind.Trigger);
         string Key(ModuleScriptIdentity m)
         {
             var of = platform == Platform.PostgreSQL ? m.Kind == ModuleKind.Trigger ? m.TableName : m.Arguments?.ToLowerInvariant() : null;
@@ -193,12 +193,13 @@ public sealed class DuplicationCheck : ISchemaCheck
                     $"The {alike.Key.Kind.ToString().ToLowerInvariant()} names {string.Join(" and ", alike.Select(m => $"'{Qualified(m.Module.Schema, m.Module.Name)}' ({m.File})"))} at {location} differ only in case: " +
                     "a database with a case-sensitive collation holds both; in one with a case-insensitive collation they are one object, and the script that runs last replaces the other's definition.");
 
-        if (platform != Platform.MariaDb) yield break;
+        if (platform is not (Platform.MySQL or Platform.MariaDb)) yield break;
         foreach (var pair in modules.Where(m => m.Module.Kind == ModuleKind.Trigger).GroupBy(m => m.Module.Name, StringComparer.OrdinalIgnoreCase)
                      .Where(g => g.Select(m => m.Module.Name).Distinct(StringComparer.Ordinal).Count() > 1))
             yield return new Finding(Severity.Warning, CaseCode, Category, location,
-                $"The trigger names {string.Join(" and ", pair.Select(m => $"'{m.Module.Name}' ({m.File})"))} at {location} differ only in case: a server with lower_case_table_names 0 holds both; " +
-                "one with 1 or 2 loses one of them when the scripts run again, so a deploy to it is refused.");
+                $"The trigger names {string.Join(" and ", pair.Select(m => $"'{m.Module.Name}' ({m.File})"))} at {location} differ only in case: " +
+                (platform == Platform.MySQL ? "MySQL 5.7 holds both; a later one" : "a server with lower_case_table_names 0 holds both; one with 1 or 2") +
+                " drops one of them for the other's script, so a deploy to it is refused.");
     }
 
     // PostgreSQL holds two names per schema that different kinds share. A type name: each enum and domain type, and the row
