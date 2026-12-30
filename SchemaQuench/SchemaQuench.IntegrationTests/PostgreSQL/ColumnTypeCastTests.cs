@@ -231,9 +231,9 @@ public class ColumnTypeCastTests : ObjectScriptDeployFixture
     }
 
     [Test]
-    public void ATextColumn_BecomesAnIdentity()
+    public void AColumnOfAnotherType_BecomesAnIdentity([Values("text", "numeric")] string from)
     {
-        Exec("CREATE TABLE ctc.t (id integer NOT NULL, a text NOT NULL)");
+        Exec($"CREATE TABLE ctc.t (id integer NOT NULL, a {from} NOT NULL)");
         Exec("INSERT INTO ctc.t VALUES (1, '42')");
         WritePackage("");
         WriteFile("Tables", "ctc.t.json", """

@@ -2245,14 +2245,21 @@ BEGIN
                       CASE WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%'
                                 AND REGEXP_REPLACE(c."Generated", '\s*\(.*$', '') != ec."Generated"
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' SET GENERATED ' || CASE WHEN UPPER(c."Generated" COLLATE "C") LIKE 'GENERATED ALWAYS%' THEN 'ALWAYS' ELSE 'BY DEFAULT' END || ','
+                           -- PostgreSQL 12 checks an identity column's type before it runs the statement that changes it, so
+                           -- there the identity comes in a statement of its own, below.
                            WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER'
+                                AND NOT ("SchemaSmith"."ServerVersionNum"() < 13 AND "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType"))
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ','
                            ELSE '' END ||
                       -- The declared sequence options, in place (only those declared, and only where they differ).
                       CASE WHEN (COALESCE(c."Generated", '') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", '') LIKE 'GENERATED%IDENTITY%'
                       AND "SchemaSmith"."IdentityOptionChanges"(c."Generated", c."TableSchema", c."TableName", c."Name") <> '')
                            THEN ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || "SchemaSmith"."IdentityOptionChanges"(c."Generated", c."TableSchema", c."TableName", c."Name") || ','
-                           ELSE '' END)), ''), ',' || CHR(10)) || ';' AS "code"
+                           ELSE '' END)), ''), ',' || CHR(10)) || ';' ||
+           COALESCE(CHR(10) || STRING_AGG(CASE WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER'
+                                                    AND "SchemaSmith"."ServerVersionNum"() < 13 AND "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
+                                               THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") ||
+                                                    ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ';' END, CHR(10)), '') AS "code"
       FROM temp_columns c
       JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema"
                                    AND ec."TableName" = c."TableName"

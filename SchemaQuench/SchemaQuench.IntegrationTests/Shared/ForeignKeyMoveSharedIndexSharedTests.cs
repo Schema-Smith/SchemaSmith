@@ -19,6 +19,8 @@ public abstract class ForeignKeyMoveSharedIndexSharedTests : ObjectScriptDeployF
     private const string MovedToB = """{"Name":"`fkm_b`","Columns":"`b`","RelatedTable":"`fkm_parent`","RelatedColumns":"`id`"}""";
     private const string StaysOnA = """{"Name":"`fkm_a`","Columns":"`a`","RelatedTable":"`fkm_parent`","RelatedColumns":"`id`"}""";
 
+    private string Other => MainDb + "_fkm";
+
     [SetUp]
     public void Package()
     {
@@ -30,6 +32,7 @@ public abstract class ForeignKeyMoveSharedIndexSharedTests : ObjectScriptDeployF
     [TearDown]
     public void DropThem()
     {
+        Exec($"DROP DATABASE IF EXISTS `{Other}`");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Child}`");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Table}`");
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.`{Parent}`");
@@ -171,14 +174,36 @@ public abstract class ForeignKeyMoveSharedIndexSharedTests : ObjectScriptDeployF
         Deploy();
 
         Declare(MovedToB);
+        var preview = Deploy(whatIf: true, dropUnknownIndexes: dropUnknownIndexes);
         Deploy(dropUnknownIndexes: dropUnknownIndexes);
 
         Assert.Multiple(() =>
         {
+            Assert.That(preview.Audit, Has.Some.Matches<ChangeAuditRow>(r => r.Action == "wouldRename" && r.ObjectName == $"{Table}.fkm_b_kept"), preview.DescribeAudit());
             Assert.That(Keys(), Is.EqualTo("fkm_b(b) fkm_child_key(x)"));
             Assert.That(Indexes(), Is.EqualTo("fkm_b(b) fkm_b_kept(a)"));
         });
         AssertSecondDeployChangesNothing(dropUnknownIndexes: dropUnknownIndexes);
+    }
+
+    [Test]
+    public void AKeyMovesOffTheIndexAKeyInAnotherDatabaseReferences()
+    {
+        if (Platform == Schema.Domain.Platform.MySQL) SkipWhereAKeyNeedsAUniqueReference();
+        Declare(OnA);
+        Deploy();
+        Exec($"CREATE DATABASE `{Other}`");
+        Exec($"CREATE TABLE `{Other}`.t (id INT PRIMARY KEY, x INT, CONSTRAINT fkm_far FOREIGN KEY (x) REFERENCES `{MainDb}`.`{Table}` (a)) ENGINE=InnoDB");
+
+        Declare(MovedToB);
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Keys(), Is.EqualTo("fkm_b(b)"));
+            Assert.That(Indexes(), Is.EqualTo("fkm_b(b) fkm_b_kept(a)"));
+        });
+        AssertSecondDeployChangesNothing();
     }
 
     [Test]
