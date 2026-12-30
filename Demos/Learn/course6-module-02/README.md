@@ -83,10 +83,10 @@ MySQL output (floor `9.9`, detected version `8.0.46`):
   localhost: detected version 8.0.46 is below the product's declared MinimumVersion 9.9
 ```
 
-MariaDB output (floor `99.9`, detected version `11.4.13-MariaDB-ubu2404`):
+MariaDB output (floor `99.9`, detected version `11.4.14-MariaDB-ubu2404`):
 
 ```
-  localhost: detected version 11.4.13-MariaDB-ubu2404 is below the product's declared MinimumVersion 99.9
+  localhost: detected version 11.4.14-MariaDB-ubu2404 is below the product's declared MinimumVersion 99.9
 ```
 
 The MySQL and MariaDB numbers are the sandbox image's current version; yours will show whatever your server runs.
@@ -208,7 +208,7 @@ The exit codes — 0 and 2 — are the contract. Whether the gate is GitHub Acti
 |---|---|---|---|---|
 | Connection | `localhost,11433` (sa) | `localhost:15432` (postgres) | `localhost:13306` (root) | `localhost:13307` (root) |
 | `DatabaseIdentificationScript` | `SELECT [Name] FROM master.sys.databases WHERE [Name] LIKE 'shop_tenant_%'` | `SELECT datname FROM pg_database WHERE datname LIKE 'shop_tenant_%'` | `SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME LIKE 'shop_tenant_%'` | `SELECT SCHEMA_NAME FROM information_schema.schemata WHERE SCHEMA_NAME LIKE 'shop_tenant_%'` |
-| Detected version display | `16.0.4305.5` | `16` | `8.0.46` | `11.4.13-MariaDB-ubu2404` |
+| Detected version display | `16.0.4305.5` | `16` | `8.0.46` | `11.4.14-MariaDB-ubu2404` |
 | Floor **this lab declares** | `2019` | `15` | `8.0` | `10.6` |
 
 Each engine reports its version in its own native form, so that row is what the sandbox's current images happen to return — yours will differ. The shapes vary because the precision does: SQL Server's full build number distinguishes 2016 **SP1** from 2016 RTM (`CREATE OR ALTER` is an SP1 feature), the MySQL family gates mid-major (CHECK at MySQL **8.0.16**, `RENAME COLUMN` at MariaDB **10.5.2**), and PostgreSQL gates on the major alone. SchemaSmith prints what the server publishes rather than trimming all four to a common shape, because the trimmed digits are the ones that explain a degrade.
