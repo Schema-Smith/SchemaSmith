@@ -375,7 +375,7 @@ scripts.
 
 ### `preventDrop`
 
-`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it. [The one exception](configuration.md#what-preventdrop-does-not-cover), a row-level security policy, is still dropped and is not listed here.
+`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it.
 
 ```jsonc
 "preventDrop": {
@@ -390,7 +390,7 @@ scripts.
 | Key | Meaning |
 | --- | --- |
 | `enabled` | Always `true` when the block is present. |
-| `wouldDrop[]` | One entry per object that would have been dropped by absence and was kept: `objectType` names the kind (tables, columns, foreign keys, check and exclude constraints, statistics, indexes, full-text indexes), `objectName` the object. Only by-absence removals are listed; a drop-and-recreate for a declared change never is. |
+| `wouldDrop[]` | One entry per object that would have been dropped by absence and was kept: `objectType` names the kind (tables, columns, foreign keys, check and exclude constraints, statistics, indexes, full-text indexes, policies and others), `objectName` the object. Only by-absence removals are listed; a drop-and-recreate for a declared change never is. |
 
 In `Summary.md` the same block renders under a **PreventDrop (no-drop protection)** heading, as `Protection active — no drops were suppressed this run.` or `Protection active — N drop(s) suppressed …` with one bullet per object. These suppressed drops are not `objectChanges.details[]` rows: they belong here, because nothing changed.
 

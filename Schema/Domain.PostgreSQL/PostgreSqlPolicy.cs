@@ -1,7 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using Newtonsoft.Json;
-using System.ComponentModel;
 
 namespace Schema.Domain.PostgreSQL
 {
@@ -13,8 +12,7 @@ namespace Schema.Domain.PostgreSQL
     /// live server: enable RLS, grant SELECT, read as the grantee, get zero. So the half that shipped could
     /// lock a table with no supported way to unlock it.</para>
     /// <para>Policies are table components, so they follow the same drop-by-absence rule as check and
-    /// exclude constraints: removing one from the package removes it from the database. That is the correct
-    /// posture here precisely because a stale policy is a live access-control rule.</para>
+    /// exclude constraints: removing one from the package removes it from the database, unless PreventDrop is on.</para>
     /// </summary>
     public class PostgreSqlPolicy : DynamicBase
     {
@@ -33,8 +31,7 @@ namespace Schema.Domain.PostgreSQL
 
         [SchemaProperty(Pattern = "ALL|SELECT|INSERT|UPDATE|DELETE", PatternIgnoreCase = true)]
         [JsonProperty(Order = 3)]
-        [DefaultValue("ALL")]
-        public string Command { get; set; } = "ALL";
+        public string Command { get; set; }
 
         /// <summary>
         /// Comma-separated role list. Defaults to <c>PUBLIC</c>, matching PostgreSQL's own default when

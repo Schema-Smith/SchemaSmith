@@ -7,9 +7,14 @@
       "packageFormat": true,
       "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
       "where": "Table JSON (the table, its columns, Policies and Indexes) and event JSON",
-      "properties": ["DataMaskFunction", "IsTemporal", "RowLevelSecurity", "ForceRowLevelSecurity", "Permissive", "Roles", "Encrypted", "Status", "PrimaryKey"],
+      "properties": ["DataMaskFunction", "IsTemporal", "RowLevelSecurity", "ForceRowLevelSecurity", "Permissive", "Command", "Roles", "Encrypted", "Status", "PrimaryKey"],
       "fingerprint": "One of these settings missing from the file while the target has the protection on. Until 2027.1.0 the deploy took it off; from 2027.1.0 it is kept with a warning.",
-      "rewrite": "State the value that is meant. To keep the protection, declare it. To take it off: \"DataMaskFunction\": \"\", \"IsTemporal\": false, \"RowLevelSecurity\": false, \"ForceRowLevelSecurity\": false, \"Permissive\": \"PERMISSIVE\", \"Roles\": \"PUBLIC\", \"Encrypted\": false, \"Status\": \"ENABLE\"; drop a primary key in a script."
+      "rewrite": "State the value that is meant. To keep the protection, declare it. To take it off: \"DataMaskFunction\": \"\", \"IsTemporal\": false, \"RowLevelSecurity\": false, \"ForceRowLevelSecurity\": false, \"Permissive\": \"PERMISSIVE\", \"Command\": \"ALL\", \"Roles\": \"PUBLIC\", \"Encrypted\": false, \"Status\": \"ENABLE\"; drop a primary key in a script."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: `PreventDrop` keeps a row-level security policy the package does not declare",
+      "packageFormat": false
     },
     {
       "release": "Unreleased",
@@ -417,7 +422,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MariaDB: two trigger scripts whose trigger names differ only in case are refused where `lower_case_table_names` is 1 or 2",
+      "entry": "MySQL and MariaDB: two trigger scripts whose trigger names differ only in case are refused where the server loses one",
       "packageFormat": false
     },
     {

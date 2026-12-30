@@ -1411,11 +1411,11 @@ public partial class DatabaseQuench
 
     private void RefuseTriggersThisServerLoses(IDbCommand command)
     {
-        if (_product.Platform != Platform.MariaDb) return;
-        var pairs = DuplicateDeclarations.TriggersOneWillLose(command, _iteration.AllScripts, s => GetPackageScriptPath(s.LogPath));
+        if (_product.Platform.GetBasePlatform() != Platform.MySQL) return;
+        var pairs = DuplicateDeclarations.TriggersOneWillLose(command, _product.Platform, DetectedServerVersion, _iteration.AllScripts, s => GetPackageScriptPath(s.LogPath));
         if (pairs.Count == 0) return;
-        throw new RunFailedException($"Template '{_template.Name}': {string.Join("; ", pairs)}. This MariaDB server (lower_case_table_names 1 or 2) creates both, "
-                                     + "and loses one of the two the next time the scripts run, without an error. Rename one. Nothing in this database was changed.");
+        throw new RunFailedException($"Template '{_template.Name}': {string.Join("; ", pairs)}. This {(_product.Platform == Platform.MySQL ? "MySQL server" : "MariaDB server (lower_case_table_names 1 or 2)")} "
+                                     + "drops one of the two for the other's script. Rename one. Nothing in this database was changed.");
     }
 
     private List<List<DeclaredObject>> _duplicateCandidates;
@@ -1435,10 +1435,12 @@ public partial class DatabaseQuench
     private List<List<DeclaredObject>> TablesOthersDeclareDifferently => _tablesOthersDeclareDifferently ??=
         _updateTables ? TablesDeclaredDifferently.Candidates(_template, _schemaName, TemplatesSharingTheDatabase, _product.Platform, DropSettingOf) : [];
 
+    private int DetectedServerVersion => int.Parse(_versionScriptTokens.First(t => t.Key == "ServerMajorVersion").Value, CultureInfo.InvariantCulture);
+
     private void RefuseDuplicateDeclarations(IDbCommand command, string whatChanged)
     {
         if (DuplicateCandidates.Count == 0 && TablesOthersDeclareDifferently.Count == 0) return;
-        var version = int.Parse(_versionScriptTokens.First(t => t.Key == "ServerMajorVersion").Value, CultureInfo.InvariantCulture);
+        var version = DetectedServerVersion;
         var tables = DuplicateDeclarations.Messages(command, _product.Platform, version, TablesOthersDeclareDifferently, ResolveFolderGateExpression);
         if (tables.Count > 0)
             throw new RunFailedException($"Template '{_template.Name}' and another template of the product declare the same table differently in this database: "
@@ -1859,6 +1861,9 @@ DECLARE @TableDefinitions XML = '{EscapeSqlLiteral(IterationTableXml)}',
                 // block it had to be escaped into the statement text, which made a large product send
                 // tens of megabytes of JSON for PostgreSQL to parse as SQL on every work unit. The temp
                 // tables it builds are session-scoped either way, so every later step still reads them.
+                // Set here and not with the session, so a script's RESET ALL cannot take it away: KeepUndeclaredProtections reads it.
+                tableCommand.CommandText = $"SET schemasmith.prevent_drop = '{(CaptureWouldDrop ? "on" : "off")}'";
+                tableCommand.ExecuteNonQuery();
                 PrepareParameterizedTableJson(tableCommand,
                     $@"CALL ""SchemaSmith"".""ParseTableJson""(@tableJson, {_template.UpdateFillFactor.ToString().ToLowerInvariant()});",
                     IterationTableSchema, "Parse Table Json");

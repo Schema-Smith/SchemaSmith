@@ -126,23 +126,27 @@ internal static class DuplicateDeclarations
     }
 
     /// <summary>
-    /// Trigger scripts whose names differ only in case. A MariaDB server with lower_case_table_names 1 or 2 creates both,
-    /// and on the next deploy drops one trigger for the other's script.
+    /// Trigger scripts whose names differ only in case, on a server that drops one trigger for the other's script: MariaDB with
+    /// lower_case_table_names 1 or 2, and MySQL 8.0 and later at any setting. MySQL 5.7 keeps both.
     /// </summary>
-    public static List<string> TriggersOneWillLose(IDbCommand command, IEnumerable<SqlScript> scripts, Func<SqlScript, string> file)
+    public static List<string> TriggersOneWillLose(IDbCommand command, Platform platform, int serverVersion, IEnumerable<SqlScript> scripts, Func<SqlScript, string> file)
     {
         var pairs = scripts.Where(s => !s.CanCallItselfOff)
-            .Select(s => (File: file(s), Module: ModuleScriptIdentity.Parse(s.Batches, Platform.MariaDb)))
+            .Select(s => (File: file(s), Module: ModuleScriptIdentity.Parse(s.Batches, platform)))
             .Where(s => s.Module is { Kind: ModuleKind.Trigger })
             .Select(s => (s.File, s.Module.Name))
             .GroupBy(s => s.Name, StringComparer.OrdinalIgnoreCase)
             .Where(g => g.Select(s => s.Name).Distinct(StringComparer.Ordinal).Count() > 1)
             .ToList();
-        if (pairs.Count == 0) return [];
+        if (pairs.Count == 0 || (platform == Platform.MySQL ? serverVersion < 800 : KeepsTableNamesApart(command))) return [];
+        return pairs.Select(p => $"trigger names {string.Join(" and ", p.Select(s => $"'{s.Name}' ({s.File})"))} differ only in case").ToList();
+    }
+
+    private static bool KeepsTableNamesApart(IDbCommand command)
+    {
         command.Parameters?.Clear();
         command.CommandText = "SELECT @@lower_case_table_names";
-        var setting = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture);
-        return setting == 0 ? [] : pairs.Select(p => $"trigger names {string.Join(" and ", p.Select(s => $"'{s.Name}' ({s.File})"))} differ only in case").ToList();
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0;
     }
 
     private static string Quoted(string text) => (text ?? "").Replace("'", "''");

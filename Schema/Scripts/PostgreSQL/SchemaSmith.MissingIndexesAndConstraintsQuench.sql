@@ -700,9 +700,8 @@ END $ss_validate$;$f$, pb."ChildOid", pb."Name", 'ALTER TABLE ' || pb."Child" ||
            OR (NULLIF(TRIM(tp."WithCheckExpression"), '') IS NULL) <> (pol.with_check IS NULL);
   END IF;
 
-  -- A policy that is no longer declared is DROPPED, and deliberately without an opt-out flag: a stale
-  -- policy is a live access-control rule, so leaving one behind is a security posture nobody declared.
-  -- That is a stronger reason to drop than exists for an index or a statistic.
+  -- A policy that is no longer declared is dropped: a stale policy is a live access-control rule. No drop setting of its own
+  -- keeps one; PreventDrop does, by adding it to temp_policies (KeepUndeclaredProtections).
   RAISE NOTICE 'Drop Removed Row Level Security Policies';
   SELECT STRING_AGG('DROP POLICY ' || QUOTE_IDENT(pol.policyname) ||
                     ' ON ' || QUOTE_IDENT(pol.schemaname) || '.' || QUOTE_IDENT(pol.tablename) || ';' || CHR(10) ||

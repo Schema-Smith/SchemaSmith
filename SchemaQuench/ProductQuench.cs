@@ -2700,9 +2700,9 @@ public class ProductQuench
             ViewsDeclaredElsewhere = ViewsDeclaredElsewhere(template, unit),
             EventsDeclaredElsewhere = EventsDeclaredElsewhere(template, unit),
             TemplatesSharingTheDatabase = TemplatesSharingTheDatabaseOf(template, unit),
-            DropSettingOf = (t, setting) => !_protectedMode && (setting == SettingsKeys.DropPeriodsRemovedFromProduct
+            DropSettingOf = (t, setting) => !_protectedMode && (setting == SettingsKeys.PreventDrop || (setting == SettingsKeys.DropPeriodsRemovedFromProduct
                 ? ConfigBool(_config, setting) ?? false
-                : PackageSettings.Resolve(_config, setting, _product, t)),
+                : PackageSettings.Resolve(_config, setting, _product, t))),
             CascadedRebuildPolicy = rebuildPolicy,
             DropPeriodsRemovedFromProduct = dropRemovedPeriods,
             DropSchemaBoundDependents = PackageSettings.Resolve(_config, SettingsKeys.DropSchemaBoundDependents, _product, template),

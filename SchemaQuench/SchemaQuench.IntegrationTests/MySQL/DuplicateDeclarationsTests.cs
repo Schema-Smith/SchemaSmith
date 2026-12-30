@@ -12,7 +12,7 @@ namespace SchemaQuench.IntegrationTests.MySQL;
 [Category("MySQL")]
 [Category("Integration")]
 [TestFixture]
-public class DuplicateDeclarationsTests : DuplicateDeclarationsSharedTests
+public class DuplicateDeclarationsTests : DuplicateDeclarationsMySqlFamilySharedTests
 {
     protected override Platform Platform => Platform.MySQL;
     protected override string MainDb => FixtureSetup.MainDb;
@@ -36,6 +36,8 @@ public class DuplicateDeclarationsTests : DuplicateDeclarationsSharedTests
         InTable("full-text index", "FullTextIndexes", h => h.Json(("Columns", h.Content == 0 ? "x" : "y")), () => [Column("x", "TEXT"), Column("y", "TEXT")]),
         InFiles("event", "Events", h => h.Json(("ScheduleType", "EVERY"), ("Interval", $"{h.Content + 1} DAY"), ("Status", "DISABLE"), ("Definition", "SELECT 1")))
     ];
+
+    protected override bool KeepsTriggersThatDifferInCase => Convert.ToString(Scalar("SELECT VERSION()")).StartsWith("5.", StringComparison.Ordinal);
 
     protected override long ObjectCount() => Count($"""
         SELECT (SELECT COUNT(*) FROM INFORMATION_SCHEMA.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE '{Prefix}%')

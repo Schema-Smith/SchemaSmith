@@ -21,7 +21,8 @@ internal static class TablesDeclaredDifferently
     private static readonly string[] NotTheTable = ["$schema", "Name", "Schema", "OldName", "ShouldApplyExpression", "DataDelivery", "PreventDrop", "RebuildPolicy", "OnlineApply"];
     private static readonly string[] Labels = ["Description", "VariantName"];
 
-    // The setting that keeps a part its file leaves out. A part that is not here has none: it is dropped.
+    // The setting that keeps a part its file leaves out. A part that is not here has none: it is dropped,
+    // but for a policy, which only the environment's PreventDrop keeps.
     private static readonly Dictionary<string, string> KeptBy = new()
     {
         ["Columns"] = SettingsKeys.DropColumnsRemovedFromProduct,
@@ -81,6 +82,7 @@ internal static class TablesDeclaredDifferently
     private static bool Drops((Template Template, Table Table, string Schema) declaring, string part, Func<Template, string, bool> dropSetting)
     {
         if (part == "Statistics" && declaring.Template.IndexOnlyTableQuenches) return false;
+        if (part == "Policies") return dropSetting(declaring.Template, SettingsKeys.PreventDrop);
         if (!KeptBy.TryGetValue(part, out var setting)) return true;
         var tables = (bool?)JObject.FromObject(declaring.Table)[setting];
         return part == "Periods" ? tables ?? dropSetting(declaring.Template, setting) : tables != false && dropSetting(declaring.Template, setting);

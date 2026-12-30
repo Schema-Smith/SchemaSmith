@@ -33,8 +33,8 @@ public class DestructiveLogTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(advice, namesTheSettings ? Does.Contain("DropColumnsRemovedFromProduct or PreventDrop") : Does.Not.Contain("PreventDrop"));
-            Assert.That(advice, kinds.Contains("policy drop") ? Does.Contain("keeps a policy") : Does.Not.Contain("policy"));
+            Assert.That(advice, namesTheSettings ? Does.Contain("DropColumnsRemovedFromProduct or PreventDrop") : Does.Contain("keep it with PreventDrop").And.Not.Contain("DropColumns"));
+            Assert.That(advice, kinds.Contains("policy drop") && namesTheSettings ? Does.Contain("only PreventDrop keeps a policy") : Does.Not.Contain("policy"));
         });
     }
 }

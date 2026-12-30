@@ -22,6 +22,7 @@ public class ProtectionLoadSaveTests
         new(typeof(PostgreSqlTable), "ForceRowLevelSecurity", new JValue(false)),
         new(typeof(PostgreSqlTable), "ForceRowLevelSecurity", new JValue(true)),
         new(typeof(PostgreSqlPolicy), "Permissive", new JValue("PERMISSIVE")),
+        new(typeof(PostgreSqlPolicy), "Command", new JValue("ALL")),
         new(typeof(PostgreSqlPolicy), "Roles", new JValue("PUBLIC")),
         new(typeof(SqlServerTable), "IsTemporal", new JValue(false)),
         new(typeof(SqlServerTable), "IsTemporal", new JValue(true)),
