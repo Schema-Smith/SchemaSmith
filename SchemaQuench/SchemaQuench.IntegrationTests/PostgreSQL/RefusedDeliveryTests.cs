@@ -66,6 +66,83 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE t = 5"), Is.EqualTo(1), "the second row with the value is refused");
     }
 
+    protected override void CreateTriggerThatRefusesDeletes(string table) => Exec($"""
+        CREATE OR REPLACE FUNCTION public.rfd_nothing() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RAISE EXCEPTION ''kept''; END';
+        CREATE TRIGGER rfd_kept AFTER DELETE ON {Table(table)} FOR EACH ROW EXECUTE FUNCTION public.rfd_nothing();
+        """);
+
+    // Before 17 the delete is a statement of its own.
+    [Test]
+    public void MergeDisableTriggers_CoversTheRowsTheDeliveryDeletes()
+    {
+        DeployWithOneRow();
+        CreateTriggerThatRefusesDeletes("row");
+        WriteTables("Insert/Update/Delete", "[ { \"id\": 2, \"n\": 2 } ]", ", \"MergeDisableTriggers\": true");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 1"), Is.Zero);
+        Assert.Catch<DbException>(() => Exec($"DELETE FROM {Table("row")}"), "the trigger is back on");
+    }
+
+    // 15 and 16 refuse MERGE on a table that has a rule, also when the rule is off.
+    [TestCase("Insert/Update/Delete", 1)]
+    [TestCase("Insert/Update", 2)]
+    public void MergeDisableRules_CoversEveryRowOfTheDelivery_AndPutsEachRuleBackAsItWas(string mergeType, int rows)
+    {
+        DeployWithOneRow();
+        Exec($"""
+            CREATE RULE rfd_no_delete AS ON DELETE TO {Table("row")} DO INSTEAD NOTHING;
+            CREATE RULE rfd_no_insert AS ON INSERT TO {Table("row")} DO INSTEAD NOTHING;
+            CREATE RULE rfd_off AS ON UPDATE TO {Table("row")} DO INSTEAD NOTHING;
+            ALTER TABLE {Table("row")} ENABLE ALWAYS RULE rfd_no_insert;
+            ALTER TABLE {Table("row")} DISABLE RULE rfd_off;
+            """);
+        WriteTables(mergeType, "[ { \"id\": 2, \"n\": 2 } ]", ", \"MergeDisableRules\": true");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2"), Is.EqualTo(1));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(rows));
+        Assert.That(Count($"SELECT COUNT(*) FROM pg_rewrite WHERE ev_class = '{Table("row")}'::regclass AND (rulename, ev_enabled) IN (('rfd_no_delete', 'O'), ('rfd_no_insert', 'A'), ('rfd_off', 'D'))"), Is.EqualTo(3));
+    }
+
+    // PostgreSQL lets nobody alter a table while a deferred check of its rows waits.
+    [TestCase("MergeDisableTriggers", "row")]
+    [TestCase("MergeDisableTriggers", "parent")]
+    [TestCase("MergeDisableRules", "row")]
+    [TestCase("MergeDisableRules", "parent")]
+    public void ADeliveryWithTriggersOrRulesOff_IsStored_WhereItsForeignKeyIsDeferred(string setting, string delivered)
+    {
+        DeployWithOneRow();
+        Exec($"INSERT INTO {Table("parent")} (id) VALUES (1), (9)");
+        var key = Convert.ToString(Scalar($"SELECT conname FROM pg_constraint WHERE conrelid = '{Table("row")}'::regclass AND contype = 'f'"));
+        Exec($"ALTER TABLE {Table("row")} ALTER CONSTRAINT {key} DEFERRABLE INITIALLY DEFERRED");
+        CreateTrigger("rfd_on");
+        Exec($"""
+            CREATE TRIGGER rfd_p AFTER DELETE ON {Table("parent")} FOR EACH ROW EXECUTE FUNCTION public.rfd_nothing();
+            CREATE RULE rfd_r AS ON DELETE TO {Table("row")} DO INSTEAD NOTHING;
+            CREATE RULE rfd_r AS ON DELETE TO {Table("parent")} DO INSTEAD NOTHING;
+            """);
+        using var cmd = Connection.CreateCommand();
+        var script = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, cmd, "public", $"rfd_{delivered}", delivered == "row" ? "[{\"id\":2,\"n\":2,\"pid\":1}]" : "[{\"id\":1}]", "id",
+            mergeUpdate: true, mergeDelete: true, disableTriggers: setting == "MergeDisableTriggers", tokenizeScripts: false, mergeFilter: null, disableRules: setting == "MergeDisableRules",
+            pgServerVersionNum: (int)Count("SELECT current_setting('server_version_num')::int / 10000"));
+
+        // The rows that are in the way of the other setting's half.
+        if (setting == "MergeDisableTriggers") Exec($"DROP RULE rfd_r ON {Table("row")}; DROP RULE rfd_r ON {Table("parent")}");
+        Exec(script);
+
+        Assert.That(Count(delivered == "row" ? $"SELECT COUNT(*) FROM {Table("row")} WHERE pid = 1" : $"SELECT COUNT(*) FROM {Table("parent")}"), Is.EqualTo(1));
+        Exec("BEGIN");
+        try
+        {
+            Exec($"INSERT INTO {Table("row")} (id, n, pid) VALUES (7, 7, 77)");
+            Assert.That(Assert.Catch<DbException>(() => Exec("COMMIT")).Message, Does.Contain("foreign key"), "the key is deferred as before");
+        }
+        finally { Exec("ROLLBACK"); }
+    }
+
     // Before PostgreSQL 13 a partition's copy of its table's trigger is marked internal, like the ones that enforce keys.
     [Test]
     public void MergeDisableTriggers_TurnsOffAPartitionsCopyOfATrigger()

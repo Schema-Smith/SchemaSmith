@@ -80,7 +80,7 @@ A feature a target version lacks is either taken by an equivalent longer path (s
 |---|---|---|
 | **`NULLS NOT DISTINCT`** (unique index / constraint) | PostgreSQL 15 | emits the object *without* the clause + records a downgrade |
 | **Unlogged sequence** (`"PersistenceType": "Unlogged"`) | PostgreSQL 15 | creates the sequence logged and leaves an existing one's persistence alone + records a downgrade |
-| **`MERGE` data delivery** (`Insert/Update`) | PostgreSQL 15 | uses a manual, NULL-safe INSERT + UPDATE upsert with identical semantics |
+| **`MERGE` data delivery** (`Insert/Update`) | PostgreSQL 15 | uses a manual, NULL-safe INSERT + UPDATE upsert with identical semantics. On 15 and 16 it does so with `MergeDisableRules`, because they refuse `MERGE` on a table that has a rule, even one that is off |
 | **In-place generated-column expression change** (`SET EXPRESSION`) | PostgreSQL 17 | drops and re-adds the generated column (data type, collation, nullability, storage, compression preserved) |
 | **Per-column compression** (`SET COMPRESSION`) | PostgreSQL 14 | omits the compression + records a downgrade |
 | **Statistics target** (`StatisticsTarget` on an extended-statistics object) | PostgreSQL 13 | creates the object without a target + records a downgrade |

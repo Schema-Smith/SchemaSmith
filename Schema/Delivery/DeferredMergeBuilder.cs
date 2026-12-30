@@ -52,10 +52,12 @@ internal static class DeferredMergeBuilder
     /// <summary>The statements that take back the rows a first pass added, in one transaction: every reference first, so
     /// that rows that reference each other can go.</summary>
     public static string BuildTakeBack(IMergeScriptHelper helper, IDbCommand cmd, string platform,
-        IReadOnlyList<(string SchemaOrDb, string Table, string KeyColumns, List<string> Deferred, bool Descendants, string AddedRows)> units)
+        IReadOnlyList<(string SchemaOrDb, string Table, string KeyColumns, List<string> Deferred, bool Descendants, string AddedRows, bool DisableTriggers, bool DisableRules)> units)
     {
         var clears = new List<string>();
         var deletes = new List<string>();
+        // The rows went in with the delivery's triggers and rules off, so they go out the same way.
+        var (declares, off, on) = (new List<string>(), new List<string>(), new List<string>());
         foreach (var unit in units)
         {
             var isMySql = platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase);
@@ -77,27 +79,43 @@ internal static class DeferredMergeBuilder
             if (isSqlServer)
             {
                 var target = $"{SqlQuote(schema)}.{SqlQuote(table)}";
-                var hint = (MergeScriptHelper.SqlServerTargetFlags(cmd, schema, table) & 2) != 0 ? " WITH (SNAPSHOT)" : "";
+                var memoryOptimized = (MergeScriptHelper.SqlServerTargetFlags(cmd, schema, table) & 2) != 0;
+                var hint = memoryOptimized ? " WITH (SNAPSHOT)" : "";
+                // A memory-optimized table's triggers cannot be changed inside a transaction.
+                if (unit.DisableTriggers && !memoryOptimized)
+                {
+                    var suffix = $"_{off.Count}";
+                    off.Add(MergeScriptHelper.TriggersOffSqlServer(target, inTransaction: false, suffix));
+                    on.Add($"EXEC (@v_ss_TriggersOn{suffix});");
+                }
                 var added = $" WHERE EXISTS (SELECT 1 FROM {SqlAdded(unit.AddedRows)} AS Source WHERE {match});";
                 clears.Add($"UPDATE Target SET {string.Join(", ", deferred.Select(c => $"{SqlQuote(c)} = NULL"))} FROM {target} AS Target{hint}{added}");
                 deletes.Insert(0, $"DELETE Target FROM {target} AS Target{hint}{added}");
             }
             else
             {
-                var target = $"{(unit.Descendants ? "" : "ONLY ")}{MergeScriptHelper.PgQuote(schema)}.{MergeScriptHelper.PgQuote(table)} AS \"Target\"";
+                var name = $"{MergeScriptHelper.PgQuote(schema)}.{MergeScriptHelper.PgQuote(table)}";
+                var backOn = $"back_on_{off.Count}";
+                if (MergeScriptHelper.SwitchesOffPostgreSql(name, unit.Descendants, unit.DisableTriggers, unit.DisableRules, backOn) is { Length: > 0 } switchesOff)
+                {
+                    declares.Add($"  {backOn} TEXT;");
+                    off.Add(switchesOff);
+                    on.Add(MergeScriptHelper.SwitchesOnPostgreSql(backOn));
+                }
+                var target = $"{(unit.Descendants ? "" : "ONLY ")}{name} AS \"Target\"";
                 var added = $" WHERE EXISTS (SELECT 1 FROM {PgAdded(unit.AddedRows)} AS \"Source\" WHERE {match});";
                 clears.Add($"UPDATE {target} SET {string.Join(", ", deferred.Select(c => $"{MergeScriptHelper.PgQuote(c)} = NULL"))}{added}");
                 deletes.Insert(0, $"DELETE FROM {target}{added}");
             }
         }
-        var statements = string.Join("\n", clears.Concat(deletes));
+        var statements = string.Join("\n", off.Concat(clears).Concat(deletes).Concat(on));
         // Without XACT_ABORT a refused statement would leave the rest of the batch to run and commit.
         if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
             return $"SET XACT_ABORT ON;\nBEGIN TRANSACTION;\n{statements}\nCOMMIT TRANSACTION;\nSET XACT_ABORT OFF;";
         if (!platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase)) return statements;
         // A block, not BEGIN and COMMIT: a refused statement would leave the session in a failed transaction.
         var tag = MergeScriptHelper.PostgreSqlDataBlockTag(statements);
-        return $"DO {tag}\nBEGIN\n{statements}\nEND {tag};";
+        return $"DO {tag}\n{(declares.Count > 0 ? $"DECLARE\n{string.Join("\n", declares)}\n" : "")}BEGIN\n{statements}\nEND {tag};";
     }
 
     /// <summary>Creates the table the first pass notes its keys in, typed as the target's. Run on the session itself: one
@@ -278,27 +296,20 @@ internal static class DeferredMergeBuilder
         var xmlColumnList = isXml ? BuildDeferredXmlColumnsPostgreSql(columns, asNull) : null;
         var xmlColumnExprs = isXml ? BuildDeferredXmlColumnExpressionsPostgreSql(columns, asNull) : null;
 
-        var (disableRuleStmts, enableRuleStmts) = disableRules
-            ? helper.GetRuleStatements(cmd, schemaOrDb, tableName, updateDescendents)
-            : ((string)null, (string)null);
-
-        // PostgreSQL MERGE is a v15 feature; below 15 the (insert-only) deferred pass is emitted as
-        // INSERT ... ON CONFLICT DO NOTHING instead.
-        var legacyUpsert = pgServerVersionNum != 0 && pgServerVersionNum < 15;
+        var legacyUpsert = MergeScriptHelper.UpsertsWithoutMergePostgreSql(pgServerVersionNum, disableRules);
+        var switchesOff = MergeScriptHelper.SwitchesOffPostgreSql(target, updateDescendents, disableTriggers, disableRules);
         var only = updateDescendents ? "" : "ONLY ";
         var sb = new StringBuilder();
 
-        if (!string.IsNullOrEmpty(disableRuleStmts)) sb.AppendLine(disableRuleStmts);
         var tag = MergeScriptHelper.PostgreSqlDataBlockTag(tableData);
         sb.AppendLine(CultureInfo.InvariantCulture, $"DO {tag}");
         sb.AppendLine("DECLARE");
         // Only the JSON path needs a PL/pgSQL variable — xmltable() takes the payload as a literal argument.
         if (!isXml) sb.AppendLine(CultureInfo.InvariantCulture, $"  v_json JSON = '{tableData?.Replace("'", "''")}';");
         sb.AppendLine("  nextval BIGINT;");
-        if (disableTriggers) sb.AppendLine("  triggers_on TEXT;");
+        if (switchesOff.Length > 0) sb.AppendLine("  back_on TEXT;");
         sb.AppendLine("BEGIN");
-        // ONLY belongs BEFORE the table name on ALTER TABLE (matching DELETE FROM ONLY elsewhere).
-        if (disableTriggers) sb.AppendLine(MergeScriptHelper.TriggersOffPostgreSql(target, updateDescendents));
+        if (switchesOff.Length > 0) sb.AppendLine(switchesOff);
 
         var xmlRowSource = isXml
             ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{tableData?.Replace("'", "''")}')
@@ -386,7 +397,7 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(" ;");
         }
 
-        if (disableTriggers) sb.AppendLine(MergeScriptHelper.TriggersOnPostgreSql);
+        if (switchesOff.Length > 0) sb.AppendLine(MergeScriptHelper.SwitchesOnPostgreSql());
 
         if (!string.IsNullOrEmpty(identAndSeq))
         {
@@ -397,7 +408,6 @@ internal static class DeferredMergeBuilder
 
         sb.AppendLine();
         sb.AppendLine(CultureInfo.InvariantCulture, $"END {tag} LANGUAGE plpgsql;");
-        if (!string.IsNullOrEmpty(enableRuleStmts)) sb.AppendLine(enableRuleStmts);
 
         return sb.ToString();
     }

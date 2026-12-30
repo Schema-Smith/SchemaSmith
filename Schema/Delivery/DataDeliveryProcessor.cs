@@ -731,7 +731,8 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 var schemaOrDb = GetSchemaOrDb(u.Table, context.DatabaseName, context.Platform, context.SchemaName);
                 var keys = string.IsNullOrWhiteSpace(u.Delivery.MatchColumns) ? context.ScriptHelper.GetKeyColumns(context.Command, schemaOrDb, u.Table.Name) : u.Delivery.MatchColumns;
-                return (schemaOrDb, u.Table.Name, keys, u.DeferredColumns, u.Delivery.MergeUpdateDescendents, AddedRowsTable(DataDeliveryHelper.GetTableKey(u.Table, context.Platform), u.Index));
+                return (schemaOrDb, u.Table.Name, keys, u.DeferredColumns, u.Delivery.MergeUpdateDescendents, AddedRowsTable(DataDeliveryHelper.GetTableKey(u.Table, context.Platform), u.Index),
+                    u.Delivery.MergeDisableTriggers, u.Delivery.MergeDisableRules);
             }).ToList());
             ExecuteDelivery(context, insertOnly[0].Delivery, GetSchemaOrDb(insertOnly[0].Table, context.DatabaseName, context.Platform, context.SchemaName), insertOnly[0].Table.Name, script);
             logError($"    None of the rows this deploy added to {names} were stored.");

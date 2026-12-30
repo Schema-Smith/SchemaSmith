@@ -40,9 +40,6 @@ public interface IMergeScriptHelper
     /// <summary>Gets SQL comment lines for columns with unsupported data types.</summary>
     string GetUnsupportedColumnComments(IDbCommand cmd, string schemaOrDb, string tableName);
 
-    /// <summary>Gets DISABLE/ENABLE rule statements (PostgreSQL). Returns (disable, enable) or (null, null).</summary>
-    (string Disable, string Enable) GetRuleStatements(IDbCommand cmd, string schemaOrDb, string tableName, bool updateDescendents = false);
-
     /// <summary>
     /// Builds a complete standard merge script. The underlying MergeScriptHelper provides
     /// the baseline implementation. Used for standard (non-deferred) delivery.

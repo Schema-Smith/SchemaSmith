@@ -2,7 +2,9 @@
 
 using System;
 using System.Collections.Generic;
+using System.Data.Common;
 using System.Diagnostics;
+using System.IO;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -223,7 +225,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
 
     // The merge script DataTongs writes for the table, deployed with its data changed by hand after it was written.
     private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit,
-        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null, string existingRows = null, int writtenOnPostgreSqlUpTo = 99)
+        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null, string existingRows = null)
     {
         const string token = Prefix + "row.tabledata";
         var basePlatform = Platform.GetBasePlatform();
@@ -240,7 +242,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             basePlatform switch { Platform.SqlServer => "dbo", Platform.PostgreSQL => "public", _ => MainDb }, Prefix + "row", data,
             basePlatform switch { Platform.SqlServer => "[id]", Platform.PostgreSQL => "\"id\"", _ => "`id`" },
             mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: tokenized, mergeFilter: null,
-            pgServerVersionNum: basePlatform == Platform.PostgreSQL ? Math.Min(writtenOnPostgreSqlUpTo, (int)Count("SELECT current_setting('server_version_num')::int / 10000")) : 0,
+            pgServerVersionNum: basePlatform == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0,
             mySqlServerVersionNum: writtenOnMySqlVersion > 0 ? writtenOnMySqlVersion : basePlatform == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
             contentEncoding: isXml ? "Xml" : "Json", contentFileToken: token);
         if (editScript != null) script = editScript(script);
@@ -379,16 +381,16 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     // updated before the server refused the copy, or all deleted.
     protected void AScriptOfAnEarlierReleaseWhoseSecondCopyIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow(string second)
     {
-        const string row = "[{\"id\":1,\"u\":5,\"n\":9}]";
-        static string Spoil(string script, string copy)
+        const string row = "[{\"id\":1,\"n\":9,\"u\":5}]";
+        static string Spoil(string copy)
         {
-            script = Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "");
+            var script = File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderRelease", "2026.12.0", "PostgreSQL-DataScript.sql"));
             Assert.That(Regex.Count(script, Regex.Escape(row)), Is.EqualTo(2), "setup: the script holds the data twice");
             var at = script.LastIndexOf(row, StringComparison.Ordinal);
             return script[..at] + copy + script[(at + row.Length)..];
         }
 
-        var refused = DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: false, script => Spoil(script, second), writtenOnPostgreSqlUpTo: 16);
+        var refused = DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: false, _ => Spoil(second));
         var afterDeploy = RowsStored();
         var preview = Deploy(whatIf: true, expectSuccess: false);
 
@@ -401,7 +403,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         });
 
         Exec($"DELETE FROM {Table("row")}");
-        DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: true, script => Spoil(script, row), writtenOnPostgreSqlUpTo: 16);
+        DeployGeneratedScript(tokenized: false, isXml: false, (row, null), expectSuccess: true, _ => Spoil(row));
         Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=5 n=9"), "the unspoiled script is deployed");
     }
 
@@ -565,7 +567,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE (id = 1 AND boss = 3) OR (id = 2 AND boss = 1) OR (id = 3 AND boss = 2)"), Is.EqualTo(3));
     }
 
-    private void WriteCycle(string rowRows, string parentRows)
+    private void WriteCycle(string rowRows, string parentRows, string settings = "")
     {
         foreach (var (name, other, rows) in new[] { ("row", "parent", rowRows), ("parent", "row", parentRows) })
         {
@@ -573,7 +575,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
                 { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "ref", "DataType": "INT", "Nullable": true }, { "Name": "n", "DataType": "INT", "Nullable": true } ],
                   "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
                   "ForeignKeys": [ { "Name": "fk_rfd_{{name}}_ref", "Columns": "ref", {{Related(other)}}, "RelatedColumns": "id" } ],
-                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert" } }
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert"{{settings}} } }
                 """);
             WriteFile("", $"{name}.tabledata", rows);
         }
@@ -644,6 +646,31 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         WriteCycle("[ { \"id\": 2, \"ref\": 2 } ]", "[ { \"id\": 2, \"ref\": 2 }, { \"id\": 3, \"ref\": 1 } ]");
         Deploy(deliverData: true);
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("parent")} WHERE (id = 2 AND ref = 2) OR (id = 3 AND ref = 1)"), Is.EqualTo(2), "corrected, it arrives");
+    }
+
+    /// <summary>A trigger on the table that refuses to have a row deleted.</summary>
+    protected virtual void CreateTriggerThatRefusesDeletes(string table) { }
+
+    [Test]
+    public void AnInsertOnlyCycle_WithItsTriggersOff_IsTakenBackWithThemOff()
+    {
+        if (!HasMergeDisableTriggers) Assert.Ignore("MySQL and MariaDB cannot disable a trigger.");
+        WritePackage("");
+        WriteCycle("[]", "[]");
+        Deploy(deliverData: true);
+        foreach (var name in new[] { "row", "parent" }) CreateTriggerThatRefusesDeletes(name);
+        WriteCycle("[ { \"id\": 2, \"ref\": 2 } ]", "[ { \"id\": 2, \"ref\": 77 } ]", ", \"MergeDisableTriggers\": true");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        var log = string.Join(" | ", run.Log);
+        Assert.That(log, Does.Contain("None of the rows this deploy added to"));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}") + Count($"SELECT COUNT(*) FROM {Table("parent")}"), Is.Zero, log);
+        foreach (var name in new[] { "row", "parent" })
+        {
+            Exec($"INSERT INTO {Table(name)} (id) VALUES (5)");
+            Assert.Catch<DbException>(() => Exec($"DELETE FROM {Table(name)} WHERE id = 5"), $"{name}: the trigger is back on");
+        }
     }
 
     // A row of another table holds one of them, so none can go; the log says what they were left with.

@@ -117,7 +117,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 | `Source:CommandTimeoutSeconds` | int | `0` | How long one extraction command may run; `0` is no limit, and at most `2000000` (about 23 days). A large table's data is read in one command, so a limit shorter than that read fails the table. A command timeout set in `Source:ConnectionProperties` or a `--ConnectionString` takes precedence. |
 | `Source:LockTimeoutSeconds` | int | `30` | The longest DataTongs waits for a table another session holds, 1--86400; on MySQL and MariaDB a read gives up after about half of it. Then the table fails, its error naming the setting (`Another session holds the table, and DataTongs stopped waiting for it within <n> seconds (Source:LockTimeoutSeconds). …`), nothing is written for it, the other tables go on, and the run exits `2`. |
 | `Source:CompatEncoding` | string | `auto` | SQL Server only. Forces the form of the catalog queries DataTongs builds its delivery script from — `legacy` uses the pre-`STRING_AGG` form a SQL Server 2008–2016 source needs, `modern` the current one. `auto` detects it. It changes how the script is built, not what it contains: the generated script and the content files come out the same either way. To produce a delivery a SQL Server 2008–2016 consumer can run, set `DeliveryEncoding` above to `Xml`. See [Forcing the encoding](engine-compatibility.md#forcing-the-encoding). |
-| `ShouldCast:DisableRules` | bool | `false` | **PostgreSQL only.** Wraps the delivery in `ALTER TABLE ... DISABLE RULE` / `ENABLE RULE`. |
+| `ShouldCast:DisableRules` | bool | `false` | **PostgreSQL only.** The generated script turns the table's rewrite rules off and puts each back as it was. See [DisableRules](#disablerules). |
 | `ShouldCast:UpdateDescendents` | bool | `true` | **PostgreSQL only.** When `false`, the generated `MERGE` uses `MERGE INTO ... ONLY`, which writes the table's own rows and not an inheritance child's. Leave it `true` for a partitioned table: it holds no rows of its own, so `ONLY` writes nothing there. Extraction reads a partitioned table's rows either way. |
 
 For environment variable mapping, see [Configuration Reference -- Environment Variables](configuration.md#environment-variables). The `Tables` array can't be configured via environment variables -- use the JSON configuration file for table definitions.
@@ -189,7 +189,7 @@ PostgreSQL scripts are a `DO` block. The rows sit in a `JSON` variable and are r
 
 - **From a 15 or later source:** a `MERGE`, shown below. A script extracted from 15 or later needs a 15 or later target.
 - **From a 12-14 source:** an `UPDATE ... FROM` of the changed rows, then an `INSERT ... SELECT ... WHERE NOT EXISTS` for the new ones. It matches rows on the same NULL-safe key the `MERGE` uses and needs no unique constraint on the key columns.
-- **Delete sync:** the `WHEN NOT MATCHED BY SOURCE THEN DELETE` clause is PostgreSQL 17 syntax, so it appears only in a script from a 17 or later source. From an older source the delete is a separate `DELETE ... WHERE NOT EXISTS` after the block.
+- **Delete sync:** the `WHEN NOT MATCHED BY SOURCE THEN DELETE` clause is PostgreSQL 17 syntax, so it appears only in a script from a 17 or later source. From an older source the delete is a separate `DELETE ... WHERE NOT EXISTS` at the end of the block.
 
 ```sql
 DO $SchemaSmithData$
@@ -200,8 +200,8 @@ DECLARE
 ]';
   nextval BIGINT;
 BEGIN
-<note the triggers that are on and their modes>        -- if DisableTriggers
-<turn those off, by name>                              -- if DisableTriggers
+<note the triggers that are on and their modes>        -- if DisableTriggers; the rules too if DisableRules
+<turn those off, by name>                              -- if DisableTriggers or DisableRules
 MERGE INTO "public"."shippers" AS "Target"
 USING (
     WITH my_tables(arr) AS (VALUES(v_json::JSON))
@@ -224,7 +224,8 @@ WHEN MATCHED AND (<change detection>) THEN          -- if MergeUpdate
  WHEN NOT MATCHED BY SOURCE THEN                    -- if MergeDelete, from a 17 or later source
    DELETE
 ;
-<turn the same triggers back on, each in its mode>     -- if DisableTriggers
+<check the table's deferred constraints>               -- if DisableTriggers or DisableRules
+<turn the same ones back on, each in its mode>         -- if DisableTriggers or DisableRules
 END $SchemaSmithData$ LANGUAGE plpgsql;
 ```
 
@@ -353,6 +354,12 @@ When enabled on SQL Server or PostgreSQL, each generated script turns off the ta
 
 The generated scripts are plain SQL files -- you can edit them to disable specific triggers rather than all of them when fine-grained control is needed.
 
+### DisableRules
+
+When enabled on PostgreSQL, each generated script turns off the table's rewrite rules that are on, and turns the same ones back on afterwards in the mode they had. A rule you keep disabled stays disabled. PostgreSQL 15 and 16 refuse `MERGE` on a table that has a rule, even one that is off, so a script generated from one of those servers uses an `UPDATE` and an `INSERT` in its place.
+
+A script generated before this release from PostgreSQL 12 to 16 deletes rows after the triggers and rules are back on. With `DisableTriggers` or `DisableRules`, and `MergeDelete`, generate it again.
+
 ### MergeUpdate
 
 When enabled, the script updates existing rows whose data has changed. When disabled, the script only inserts new rows and (if `MergeDelete` is on) deletes missing rows -- existing rows are left untouched regardless of whether their data differs.
@@ -366,7 +373,7 @@ When enabled, the script deletes rows from the target that don't exist in the so
 **Per-platform implementation:**
 
 - **SQL Server:** The delete is a `WHEN NOT MATCHED BY SOURCE THEN DELETE` clause inside the same `MERGE` statement.
-- **PostgreSQL:** The same clause, in a script from a 17 or later source. From an older source the delete is a separate `DELETE ... WHERE NOT EXISTS` after the `DO` block, matching rows on the same key and honoring the same filter.
+- **PostgreSQL:** The same clause, in a script from a 17 or later source. From an older source the delete is a separate `DELETE ... WHERE NOT EXISTS` inside the `DO` block, matching rows on the same key and honoring the same filter.
 - **MySQL and MariaDB:** Because they have no `MERGE`, the delete is a statement of its own after the update and the insert, matching rows on the same key and honoring the same filter. (The retired `REPLACE INTO` idiom isn't used: it deletes and re-inserts every matched row, which breaks `ON DELETE RESTRICT` foreign keys.)
 
 ### Delivery scenarios

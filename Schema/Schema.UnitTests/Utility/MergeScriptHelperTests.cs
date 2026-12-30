@@ -941,7 +941,7 @@ public class MergeScriptHelperTests
         // By name, only those that were on, and none that enforces a key or a constraint.
         Assert.That(result, Does.Contain("DISABLE TRIGGER %I").And.Contain("c.contype <> 't'"));
         Assert.That(result, Does.Not.Contain("DISABLE TRIGGER ALL"));
-        Assert.That(result, Does.Contain("tgenabled <> 'D'").And.Contain("EXECUTE triggers_on"));
+        Assert.That(result, Does.Contain("tgenabled <> 'D'").And.Contain("EXECUTE back_on"));
         Assert.That(result, Does.Not.Contain("ENABLE TRIGGER ALL"));
     }
 
@@ -972,15 +972,15 @@ public class MergeScriptHelperTests
         Assert.That(result, Does.Contain("{{public.test_table.tabledata}}"));
     }
 
-    // SchemaQuench compares the keys of the data that follows a comment, so a copy without one would be read unchecked: the
-    // DELETE before PostgreSQL 17, and each chunk where MariaDB has no JSON_TABLE.
+    // SchemaQuench compares the keys of the data that follows a comment, so a copy without one would be read unchecked: each
+    // chunk where MariaDB has no JSON_TABLE.
     [TestCase(Platform.SqlServer, 0, "Json", 1)]
     [TestCase(Platform.SqlServer, 0, "Xml", 1)]
     [TestCase(Platform.PostgreSQL, 17, "Json", 1)]
-    [TestCase(Platform.PostgreSQL, 16, "Json", 2)]
-    [TestCase(Platform.PostgreSQL, 16, "Xml", 2)]
-    [TestCase(Platform.PostgreSQL, 13, "Json", 2)]
-    [TestCase(Platform.PostgreSQL, 13, "Xml", 2)]
+    [TestCase(Platform.PostgreSQL, 16, "Json", 1)]
+    [TestCase(Platform.PostgreSQL, 16, "Xml", 1)]
+    [TestCase(Platform.PostgreSQL, 13, "Json", 1)]
+    [TestCase(Platform.PostgreSQL, 13, "Xml", 1)]
     [TestCase(Platform.MySQL, 800, "Json", 1)]
     [TestCase(Platform.MariaDb, 1005, "Json", 3)]
     public void BuildMergeScript_ForDataTongs_MarksEveryCopyOfTheData(Platform platform, int version, string encoding, int copies)
@@ -1764,7 +1764,7 @@ public class MergeScriptHelperTests
     [Test]
     public void BuildMergeScript_PostgreSQL_WithDisableRules()
     {
-        var cmd = CreatePostgreSqlShapeCommand([new("id", "int4", "integer")], rules: ["rule_insert_p1", "rule_insert_p2"]);
+        var cmd = CreatePostgreSqlShapeCommand([new("id", "int4", "integer")]);
 
         var result = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, cmd,
             "public", "test_table", "[]", "\"id\"",
@@ -1772,15 +1772,27 @@ public class MergeScriptHelperTests
             tokenizeScripts: false, mergeFilter: null,
             disableRules: true);
 
-        // Rules are disabled/enabled individually by name (DISABLE RULE ALL is not valid PostgreSQL syntax)
-        Assert.That(result, Does.Contain("DISABLE RULE \"rule_insert_p1\""));
-        Assert.That(result, Does.Contain("DISABLE RULE \"rule_insert_p2\""));
-        Assert.That(result, Does.Contain("ENABLE RULE \"rule_insert_p1\""));
-        Assert.That(result, Does.Contain("ENABLE RULE \"rule_insert_p2\""));
-        // Disable statements should be outside the DO $$ block (before it)
-        Assert.That(result.IndexOf("DISABLE RULE"), Is.LessThan(result.IndexOf("DO $SchemaSmithData$")));
-        // Enable statements should be outside the DO $$ block (after it)
-        Assert.That(result.IndexOf("ENABLE RULE"), Is.GreaterThan(result.IndexOf("END $SchemaSmithData$ LANGUAGE plpgsql")));
+        // By name, only those that were on, and never the one that makes a view.
+        Assert.That(result, Does.Contain("DISABLE RULE %I").And.Contain("ev_enabled <> 'D'").And.Contain("ev_type <> '1'"));
+        Assert.That(result, Does.Not.Contain("DISABLE TRIGGER"));
+        // A refused row takes the switch back only inside the block.
+        Assert.That(result, Does.StartWith("\nDO $SchemaSmithData$").Or.StartWith("\r\nDO $SchemaSmithData$"));
+        Assert.That(result.TrimEnd(), Does.EndWith("END $SchemaSmithData$ LANGUAGE plpgsql;"));
+    }
+
+    [Test]
+    public void BuildMergeScript_PostgreSQL_DeletesBeforeItSwitchesBackOn([Values(12, 14, 15, 16)] int version, [Values] bool rules)
+    {
+        var cmd = CreatePostgreSqlShapeCommand([new("id", "int4", "integer"), new("n", "int4", "integer")]);
+
+        var result = MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, cmd, "public", "t", "[{\"id\":1,\"n\":1}]", "\"id\"",
+            mergeUpdate: true, mergeDelete: true, disableTriggers: !rules, tokenizeScripts: false, mergeFilter: null, disableRules: rules, pgServerVersionNum: version);
+
+        var delete = result.IndexOf("DELETE FROM", StringComparison.Ordinal);
+        Assert.That(delete, Is.GreaterThan(result.IndexOf("INSERT", StringComparison.Ordinal)), result);
+        Assert.That(delete, Is.LessThan(result.IndexOf("THEN EXECUTE back_on", StringComparison.Ordinal)), result);
+        // 15 and 16 refuse MERGE on a table that has a rule, also when it is off.
+        Assert.That(result.Contains("MERGE INTO"), Is.EqualTo(version >= 15 && !rules), result);
     }
 
     [Test]
@@ -2331,20 +2343,18 @@ public class MergeScriptHelperTests
 
     #region PostgreSQL table shape
 
-    // Every clause of the PostgreSQL merge comes from one read of the table; only DisableRules adds the rule lookup. It took
-    // five to eight round trips.
-    [TestCase(false, 1)]
-    [TestCase(true, 2)]
-    public void BuildMergeScript_PostgreSQL_ReadsTheCatalogOnce(bool disableRules, int expected)
+    // Every clause of the PostgreSQL merge comes from one read of the table. It took five to eight round trips.
+    [Test]
+    public void BuildMergeScript_PostgreSQL_ReadsTheCatalogOnce([Values] bool disableRules)
     {
         var cmd = CreatePostgreSqlShapeCommand([new("id", "int4", "integer", Identity: true, Sequence: "public.t_id_seq"),
                                                 new("doc", "jsonb", "jsonb", CompareCast: "::jsonb")],
-            unsupported: [("price", "money")], rules: ["r"]);
+            unsupported: [("price", "money")]);
 
         MergeScriptHelper.BuildMergeScript(Platform.PostgreSQL, cmd, "public", "t", "[{\"id\":1,\"doc\":null}]", "\"id\"",
             mergeUpdate: true, mergeDelete: true, disableTriggers: true, tokenizeScripts: false, mergeFilter: null, disableRules: disableRules);
 
-        Assert.That(cmd.ReceivedCalls().Count(c => c.GetMethodInfo().Name is "ExecuteReader" or "ExecuteScalar" or "ExecuteNonQuery"), Is.EqualTo(expected));
+        Assert.That(cmd.ReceivedCalls().Count(c => c.GetMethodInfo().Name is "ExecuteReader" or "ExecuteScalar" or "ExecuteNonQuery"), Is.EqualTo(1));
     }
 
     // IS DISTINCT FROM reads each column through a type the script can always compare: text for xml, the geometric types
@@ -2495,23 +2505,12 @@ public class MergeScriptHelperTests
     private sealed record PgCol(string Name, string UdtName, string Type, bool Identity = false, bool Serial = false, string Sequence = null,
         string CompareCast = null);
 
-    // PostgreSQL reads a table's whole shape in one query; a rule lookup (DisableRules) is the only other read.
-    private static IDbCommand CreatePostgreSqlShapeCommand(PgCol[] columns, (string Name, string UdtName)[] unsupported = null, string[] rules = null)
+    // PostgreSQL reads a table's whole shape in one query.
+    private static IDbCommand CreatePostgreSqlShapeCommand(PgCol[] columns, (string Name, string UdtName)[] unsupported = null)
     {
         var cmd = Substitute.For<IDbCommand>();
-        cmd.ExecuteReader().Returns(_ => cmd.CommandText != null && cmd.CommandText.Contains("pg_rules")
-            ? StringRowsReader(rules ?? [])
-            : PostgreSqlShapeReader(columns, unsupported ?? []));
+        cmd.ExecuteReader().Returns(_ => PostgreSqlShapeReader(columns, unsupported ?? []));
         return cmd;
-    }
-
-    private static IDataReader StringRowsReader(string[] rows)
-    {
-        var reader = Substitute.For<IDataReader>();
-        var i = -1;
-        reader.Read().Returns(_ => ++i < rows.Length);
-        reader.GetString(0).Returns(_ => rows[i]);
-        return reader;
     }
 
     private static IDataReader PostgreSqlShapeReader(PgCol[] columns, (string Name, string UdtName)[] unsupported)

@@ -50,9 +50,6 @@ public class MergeScriptHelperAdapter : IMergeScriptHelper
     public string GetUnsupportedColumnComments(IDbCommand cmd, string schemaOrDb, string tableName)
         => MergeScriptHelper.GetUnsupportedColumnComments(_platform, cmd, schemaOrDb, tableName);
 
-    public (string Disable, string Enable) GetRuleStatements(IDbCommand cmd, string schemaOrDb, string tableName, bool updateDescendents = false)
-        => MergeScriptHelper.GetRuleStatements(_platform, cmd, schemaOrDb, tableName, updateDescendents);
-
     public string BuildMergeScript(IDbCommand cmd, string schemaOrDb, string tableName,
         string tableData, string keyColumns,
         bool mergeUpdate, bool mergeDelete, bool disableTriggers,

@@ -27,6 +27,8 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
 
     protected override void CreateTrigger(string name) =>
         Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[{name}] ON [dbo].[rfd_row] AFTER INSERT AS RETURN'");
+    protected override void CreateTriggerThatRefusesDeletes(string table) =>
+        Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[rfd_kept_{table}] ON [dbo].[rfd_{table}] AFTER DELETE AS THROW 50000, ''kept'', 1'");
     protected override void DisableTrigger(string name) => Exec($"ALTER TABLE {Table("row")} DISABLE TRIGGER [{name}]");
     protected override string SinglePrecisionType => "REAL";
     protected override string DoublePrecisionType => "FLOAT";

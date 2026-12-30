@@ -576,12 +576,6 @@ public static class MergeScriptHelper
         _ => null
     };
 
-    public static (string Disable, string Enable) GetRuleStatements(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName, bool updateDescendents = false) => platform.GetBasePlatform() switch
-    {
-        Platform.PostgreSQL => GetRuleDisableEnableStatements(cmd, schemaOrDb, tableName, updateDescendents),
-        _ => (null, null)
-    };
-
     /// <summary>
     /// Returns structured column metadata for a caller that assembles the merge itself.
     /// Excludes computed columns and unsupported types. Includes JSON parse type
@@ -1256,15 +1250,15 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
     // MergeDisableTriggers turns off the triggers that are on, by name, and turns those same ones back on: DISABLE and
     // ENABLE TRIGGER ALL left every trigger off when an error aborted the batch between them, and turned on one the user
     // keeps off. In one transaction with the merge, a batch that is aborted, cancelled or cut off takes the change back too.
-    internal static string TriggersOffSqlServer(string target, bool inTransaction)
+    internal static string TriggersOffSqlServer(string target, bool inTransaction, string suffix = "")
     {
         var literal = target.Replace("'", "''");
         return (inTransaction ? "BEGIN TRANSACTION;\r\n" : "") +
-               "DECLARE @v_ss_TriggersOff NVARCHAR(MAX) = N'', @v_ss_TriggersOn NVARCHAR(MAX) = N'';\r\n" +
-               $"SELECT @v_ss_TriggersOff = @v_ss_TriggersOff + N'ALTER TABLE {literal} DISABLE TRIGGER ' + QUOTENAME([name]) + N';',\r\n" +
-               $"       @v_ss_TriggersOn = @v_ss_TriggersOn + N'ALTER TABLE {literal} ENABLE TRIGGER ' + QUOTENAME([name]) + N';'\r\n" +
+               $"DECLARE @v_ss_TriggersOff{suffix} NVARCHAR(MAX) = N'', @v_ss_TriggersOn{suffix} NVARCHAR(MAX) = N'';\r\n" +
+               $"SELECT @v_ss_TriggersOff{suffix} = @v_ss_TriggersOff{suffix} + N'ALTER TABLE {literal} DISABLE TRIGGER ' + QUOTENAME([name]) + N';',\r\n" +
+               $"       @v_ss_TriggersOn{suffix} = @v_ss_TriggersOn{suffix} + N'ALTER TABLE {literal} ENABLE TRIGGER ' + QUOTENAME([name]) + N';'\r\n" +
                $"  FROM sys.triggers WHERE parent_id = OBJECT_ID(N'{literal}') AND is_disabled = 0;\r\n" +
-               "EXEC (@v_ss_TriggersOff);\r\n";
+               $"EXEC (@v_ss_TriggersOff{suffix});\r\n";
     }
 
     internal const string TriggersOnInTransactionSqlServer = "EXEC (@v_ss_TriggersOn);\r\nCOMMIT TRANSACTION;\r\n";
@@ -1712,14 +1706,6 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
         var xmlColumnList = isXml ? BuildXmlColumnsPostgreSql(shape.Columns) : null;
         var xmlColumnExprs = isXml ? BuildXmlColumnExpressionsPostgreSql(shape.Columns) : null;
 
-        // PostgreSQL does not support DISABLE/ENABLE RULE ALL — each rule must be named individually.
-        // Rules cannot be disabled inside PL/pgSQL blocks, so these statements go outside the DO $$ block.
-        // Rule names are looked up in source catalog (pg_rules with tableSchema); the emitted ALTER
-        // TABLE statements use destSchema so the rules disable/enable on the destination at quench.
-        var (disableRuleStatements, enableRuleStatements) = disableRules
-            ? GetRuleDisableEnableStatements(cmd, tableSchema, tableName, updateDescendents, destSchema)
-            : ("", "");
-
         // Content-file token: see SQL Server method — DataTongs passes the exact key it wrote, so
         // the fallback derivation below (the same shared derivation) only serves non-tokenizing callers.
         var contentToken = contentFileToken
@@ -1733,35 +1719,36 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
         if (!isXml && dataLiteral.StartsWith("REPLACE(", StringComparison.Ordinal)) dataLiteral += "::JSON";
 
         var modernDelete = pgServerVersionNum == 0 || pgServerVersionNum >= 17;
-        // PostgreSQL MERGE is a v15 feature; below 15 the upsert is emitted as an UPDATE then an INSERT ... WHERE
-        // NOT EXISTS (see the legacy method). The delete-on-absence below is a standalone MERGE-free DELETE that already
-        // covers every pre-17 server, so it serves the pre-15 path unchanged.
-        var legacyUpsert = pgServerVersionNum != 0 && pgServerVersionNum < 15;
-
-        string mergeSQL;
-        if (legacyUpsert)
-        {
-            mergeSQL = BuildPostgreSqlLegacyUpsert(shape, tableName, destSchema, updateDescendents,
-                mergeUpdate, disableTriggers, dataLiteral, tag, jsonColumns, keyColumns, identAndSeq,
-                unsupportedComments, disableRuleStatements, enableRuleStatements, isXml, xmlColumnList, xmlColumnExprs);
-        }
-        else
-        {
-        var dataDeclareLine = isXml ? $"  v_xml XML = XMLPARSE(DOCUMENT {dataLiteral});\n" : $"  v_json JSON = {dataLiteral};\n";
+        var legacyUpsert = UpsertsWithoutMergePostgreSql(pgServerVersionNum, disableRules);
+        var target = PgObjectName(destSchema, tableName);
+        var switchesOff = SwitchesOffPostgreSql(target, updateDescendents, disableTriggers, disableRules);
         var rowSource = isXml
             ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING v_xml
              COLUMNS {xmlColumnList}) AS ""x"""
             : $@"WITH my_tables(arr) AS (VALUES(v_json::JSON))
     SELECT {jsonColumns}
       FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem";
+        // MERGE has no WHEN NOT MATCHED BY SOURCE before 17, so the delete is a statement of its own. It stands before the
+        // triggers and rules are switched back on.
+        var deleteSql = mergeDelete && !modernDelete ? DeleteOnAbsencePostgreSql(target, updateDescendents, rowSource, keyColumns, mergeFilter) : "";
 
+        string mergeSQL;
+        if (legacyUpsert)
+        {
+            mergeSQL = BuildPostgreSqlLegacyUpsert(shape, tableName, destSchema, updateDescendents,
+                mergeUpdate, switchesOff, dataLiteral, tag, rowSource, keyColumns, identAndSeq,
+                unsupportedComments, isXml, deleteSql);
+        }
+        else
+        {
+        var dataDeclareLine = isXml ? $"  v_xml XML = XMLPARSE(DOCUMENT {dataLiteral});\n" : $"  v_json JSON = {dataLiteral};\n";
         mergeSQL = (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\n")
-            + (string.IsNullOrEmpty(disableRuleStatements) ? "" : disableRuleStatements + "\n") + $@"
+            + $@"
 DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
-{(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
-{(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}
+{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
+{switchesOff}
 {RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, $"(\n    {rowSource}\n) AS \"Source\"", keyColumns, isXml)}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
@@ -1804,81 +1791,88 @@ WHEN MATCHED AND ({UpdateComparePostgreSql(shape, updateColumns)}) THEN
         }
 
         mergeSQL += $@";
-{(disableTriggers ? TriggersOnPostgreSql : "")}
+{deleteSql}{(switchesOff.Length > 0 ? SwitchesOnPostgreSql() : "")}
 {PostgreSqlSetValStatement(identAndSeq, destSchema, tableName)}
 
 END {tag} LANGUAGE plpgsql;
-" + (string.IsNullOrEmpty(enableRuleStatements) ? "" : "\n" + enableRuleStatements);
-        }
-
-        if (mergeDelete && !modernDelete)
-        {
-            // PG < 17 has no MERGE WHEN NOT MATCHED BY SOURCE. Emit a standalone DELETE outside the
-            // DO $$ block targeting rows with no matching source row, keyed on the same columns the
-            // MERGE matched on, honoring the same mergeFilter. Source is the payload reprojected
-            // identically to the MERGE USING clause (JSON or XML) so key correspondence is exact.
-            // Per-key correspondence mirrors BuildPostgreSqlMatchColumns' *-prefix NULL-safe
-            // handling (source of truth — keep in sync). A leading '*' is a user-config NULL-safe
-            // marker: strip it and emit the (l = r OR (l IS NULL AND r IS NULL)) form.
-            var deleteKeyPredicate = string.Join(" AND ",
-                Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k =>
-                {
-                    var raw = k.Trim();
-                    var nullSafe = raw.StartsWith("*", StringComparison.Ordinal);
-                    var col = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));  // normalized quoted ident, * stripped
-                    var l = $"\"DeleteSource\".{col}";
-                    var r = $"\"Target\".{col}";
-                    return nullSafe
-                        ? $"({l} = {r} OR ({l} IS NULL AND {r} IS NULL))"
-                        : $"{l} = {r}";
-                }));
-
-            // No PL/pgSQL variable scope out here (this DELETE stands outside the DO $$ block), so the
-            // payload is embedded as a literal in both encodings — mirrors the JSON reprojection's
-            // '{jsonValue}'::JSON literal immediately below.
-            var deleteSource = isXml
-                ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {dataLiteral})
-             COLUMNS {xmlColumnList}) AS ""x"") AS ""DeleteSource"""
-                : $@"(WITH my_tables(arr) AS (VALUES({dataLiteral}::JSON))
-           SELECT {jsonColumns}
-             FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS ""DeleteSource""";
-
-            mergeSQL += $@"
-DELETE FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
- WHERE {(string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"({mergeFilter}) AND ")}NOT EXISTS (
-   SELECT 1
-     FROM {deleteSource}
-    WHERE {deleteKeyPredicate}
- );";
+";
         }
 
         return mergeSQL;
     }
 
-    // MergeDisableTriggers turns off the triggers that are on and turns those same ones back on, each in the mode it had:
-    // ENABLE TRIGGER ALL turned on one the user keeps off, and made a replica or always trigger an ordinary one. Runs in the
-    // delivery's DO block, so a refused row, a cancelled run or a lost connection takes the change back with it.
+    // MERGE is a v15 feature. 15 and 16 refuse it on a table that has a rule, also when the rule is off.
+    internal static bool UpsertsWithoutMergePostgreSql(int serverVersionNum, bool disableRules) =>
+        serverVersionNum != 0 && (serverVersionNum < 15 || (disableRules && serverVersionNum < 17));
+
+    // A leading '*' on a key marks it NULL-safe, as in BuildPostgreSqlMatchColumns.
+    private static string DeleteOnAbsencePostgreSql(string target, bool updateDescendents, string rowSource, string keyColumns, string mergeFilter)
+    {
+        var matches = string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k =>
+        {
+            var raw = k.Trim();
+            var column = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));
+            var (l, r) = ($"\"DeleteSource\".{column}", $"\"Target\".{column}");
+            return raw.StartsWith("*", StringComparison.Ordinal) ? $"({l} = {r} OR ({l} IS NULL AND {r} IS NULL))" : $"{l} = {r}";
+        }));
+        return $"""
+DELETE FROM {(updateDescendents ? "" : "ONLY ")}{target} AS "Target"
+ WHERE {(string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"({mergeFilter}) AND ")}NOT EXISTS (
+   SELECT 1
+     FROM ({rowSource}) AS "DeleteSource"
+    WHERE {matches}
+ );
+
+""";
+    }
+
+    // MergeDisableTriggers and MergeDisableRules turn off the triggers and rules that are on and turn those same ones back on,
+    // each in the mode it had: ENABLE TRIGGER ALL turned on one the user keeps off, and made a replica or always trigger an
+    // ordinary one. Runs in the delivery's DO block, so a refused row, a cancelled run or a lost connection takes the change
+    // back with it.
     // PostgreSQL enforces foreign keys and deferrable unique and exclusion constraints with triggers of its own. Those stay
     // on: off, a row the table's keys refuse was stored. A trigger's copy on a partition is marked internal before
     // PostgreSQL 15 and belongs to no constraint.
-    internal static string TriggersOffPostgreSql(string target, bool withDescendants)
+    // ALTER TABLE refuses a table that has a deferred check waiting, so the deferrable constraints are checked first. One
+    // whose name a constraint that cannot be deferred shares in its schema stays immediate: SET CONSTRAINTS takes both.
+    internal static string SwitchesOffPostgreSql(string target, bool withDescendants, bool triggers, bool rules, string backOn = "back_on")
     {
+        if (!triggers && !rules) return "";
         var literal = target.Replace("'", "''");
         var tables = withDescendants
             ? $"(WITH RECURSIVE r AS (SELECT '{literal}'::regclass::oid AS oid UNION SELECT i.inhrelid FROM pg_inherits i JOIN r ON i.inhparent = r.oid) SELECT oid FROM r)"
             : $"('{literal}'::regclass)";
-        var own = $"FROM pg_trigger WHERE tgenabled <> 'D' AND tgrelid IN {tables}\n" +
-                  "                    AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.oid = tgconstraint AND c.contype <> 't')";
-        return "triggers_on := (SELECT string_agg(format('ALTER TABLE ONLY %s ENABLE %sTRIGGER %I;', tgrelid::regclass, " +
-               "CASE tgenabled WHEN 'R' THEN 'REPLICA ' WHEN 'A' THEN 'ALWAYS ' ELSE '' END, tgname), ' ')\n" +
-               $"                  {own});\n" +
-               "IF triggers_on IS NOT NULL THEN\n" +
-               "  EXECUTE (SELECT string_agg(format('ALTER TABLE ONLY %s DISABLE TRIGGER %I;', tgrelid::regclass, tgname), ' ')\n" +
-               $"                  {own});\n" +
-               "END IF;";
+        const string mode = "WHEN 'R' THEN 'REPLICA ' WHEN 'A' THEN 'ALWAYS ' ELSE '' END";
+        var ownTriggers = $"FROM pg_trigger WHERE tgenabled <> 'D' AND tgrelid IN {tables}\n" +
+                          "      AND NOT EXISTS (SELECT 1 FROM pg_constraint c WHERE c.oid = tgconstraint AND c.contype <> 't')";
+        var ownRules = $"FROM pg_rewrite WHERE ev_enabled <> 'D' AND ev_type <> '1' AND ev_class = '{literal}'::regclass";
+        var on = new List<string>();
+        var off = new List<string>();
+        if (triggers)
+        {
+            on.Add($"(SELECT string_agg(format('ALTER TABLE ONLY %s ENABLE %sTRIGGER %I;', tgrelid::regclass, CASE tgenabled {mode}, tgname), ' ')\n      {ownTriggers})");
+            off.Add($"(SELECT string_agg(format('ALTER TABLE ONLY %s DISABLE TRIGGER %I;', tgrelid::regclass, tgname), ' ')\n      {ownTriggers})");
+        }
+        if (rules)
+        {
+            on.Add($"(SELECT string_agg(format('ALTER TABLE ONLY %s ENABLE %sRULE %I;', ev_class::regclass, CASE ev_enabled {mode}, rulename), ' ')\n      {ownRules})");
+            off.Add($"(SELECT string_agg(format('ALTER TABLE ONLY %s DISABLE RULE %I;', ev_class::regclass, rulename), ' ')\n      {ownRules})");
+        }
+        string Constraints(string timing, string which) =>
+            $"(SELECT 'SET CONSTRAINTS ' || string_agg(DISTINCT format('%I.%I', nspname, conname), ', ') || ' {timing};' FROM pg_constraint k JOIN pg_namespace n ON n.oid = connamespace\n" +
+            $"      WHERE {which} AND (conrelid IN {tables} OR confrelid IN {tables}))";
+        return $"""
+{backOn} := concat_ws(' ', {string.Join(",\n    ", on)});
+IF {backOn} <> '' THEN
+  EXECUTE concat_ws(' ', {string.Join(",\n    ", off)});
+  {backOn} := concat_ws(' ', {Constraints("IMMEDIATE", "condeferrable")},
+    {backOn},
+    {Constraints("DEFERRED", "condeferred AND NOT EXISTS (SELECT 1 FROM pg_constraint o WHERE o.connamespace = k.connamespace AND o.conname = k.conname AND NOT o.condeferrable)")});
+END IF;
+""";
     }
 
-    internal const string TriggersOnPostgreSql = "IF triggers_on IS NOT NULL THEN EXECUTE triggers_on; END IF;";
+    internal static string SwitchesOnPostgreSql(string backOn = "back_on") => $"IF {backOn} <> '' THEN EXECUTE {backOn}; END IF;";
 
     // The data sits inside a dollar-quoted block, so a row value carrying the block's tag ($$ in a text column) would
     // end the block mid-literal. The tag is one no PostgreSQL value is likely to hold, and one the inlined data does not.
@@ -1926,31 +1920,23 @@ END IF;
         ["int2", "int4", "int8", "numeric", "float4", "float8", "bool", "uuid", "text", "varchar", "bpchar", "citext", "date", "time", "timetz", "timestamp", "timestamptz"];
 
     /// <summary>
-    /// PostgreSQL &lt; 15 upsert: MERGE does not exist, so the insert/update half is emitted as a manual
+    /// The upsert where MERGE cannot be used (<see cref="UpsertsWithoutMergePostgreSql"/>): the insert/update half is emitted as a manual
     /// UPDATE (matched rows, changed-only) followed by an INSERT ... WHERE NOT EXISTS (unmatched rows) —
     /// the faithful MERGE equivalent. Unlike INSERT ... ON CONFLICT this uses the same NULL-safe key
     /// predicate the MERGE ON clause uses (so '*'-prefixed nullable keys work correctly) and requires no
     /// unique/exclusion constraint on the match columns. The delete-on-absence half is the caller's
-    /// standalone DELETE. Mirrors the MERGE path's trigger-disable, identity OVERRIDING, sequence
-    /// re-seed, changed-only compare (IS DISTINCT FROM, with xml/json text/jsonb casts), and rule
-    /// disable/enable wrapping.
+    /// DELETE. Mirrors the MERGE path's trigger and rule switches, identity OVERRIDING, sequence
+    /// re-seed and changed-only compare (IS DISTINCT FROM, with xml/json text/jsonb casts).
     /// </summary>
     private static string BuildPostgreSqlLegacyUpsert(PostgreSqlTableShape shape, string tableName,
-        string destSchema, bool updateDescendents, bool mergeUpdate, bool disableTriggers, string dataLiteral, string tag,
-        string jsonColumns, string keyColumns, string identAndSeq,
-        string unsupportedComments, string disableRuleStatements, string enableRuleStatements,
-        bool isXml = false, string xmlColumnList = null, string xmlColumnExprs = null)
+        string destSchema, bool updateDescendents, bool mergeUpdate, string switchesOff, string dataLiteral, string tag,
+        string rowSource, string keyColumns, string identAndSeq, string unsupportedComments, bool isXml, string deleteSql)
     {
         var only = updateDescendents ? "" : "ONLY ";
         // NULL-safe key predicate (same as the MERGE ON clause) — handles '*'-prefixed nullable keys and
         // needs no unique/exclusion constraint. "Target" is the table, "Source" the reprojected payload.
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
-        var source = isXml
-            ? $@"(SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING v_xml
-             COLUMNS {xmlColumnList}) AS ""x"") AS ""Source"""
-            : $@"(WITH my_tables(arr) AS (VALUES(v_json::JSON))
-          SELECT {jsonColumns}
-            FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS ""Source""";
+        var source = $"({rowSource}) AS \"Source\"";
 
         var updateSql = "";
         var updateColumns = mergeUpdate ? UpdatableColumnsPostgreSql(shape) : new List<MergeColumnInfo>();
@@ -1976,56 +1962,27 @@ UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
 
         var dataDeclareLine = isXml ? $"  v_xml XML = XMLPARSE(DOCUMENT {dataLiteral});\n" : $"  v_json JSON = {dataLiteral};\n";
         return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\n")
-            + (string.IsNullOrEmpty(disableRuleStatements) ? "" : disableRuleStatements + "\n") + $@"
+            + $@"
 DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
-{(disableTriggers ? "  triggers_on TEXT;\n" : "")}BEGIN
-{(disableTriggers ? TriggersOffPostgreSql(PgObjectName(destSchema, tableName), updateDescendents) : "")}{updateSql}
+{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
+{switchesOff}{updateSql}
 INSERT INTO {PgObjectName(destSchema, tableName)} (
 {insertColumns}
 )
   {overriding}SELECT {selectExprs}
     FROM {source}
    WHERE NOT EXISTS (SELECT 1 FROM {only}{PgObjectName(destSchema, tableName)} AS ""Target"" WHERE {matchColumns});
-{(disableTriggers ? TriggersOnPostgreSql : "")}
+{deleteSql}{(switchesOff.Length > 0 ? SwitchesOnPostgreSql() : "")}
 {PostgreSqlSetValStatement(identAndSeq, destSchema, tableName)}
 END {tag} LANGUAGE plpgsql;
-" + (string.IsNullOrEmpty(enableRuleStatements) ? "" : "\n" + enableRuleStatements);
-    }
-
-    private static (string DisableStatements, string EnableStatements) GetRuleDisableEnableStatements(
-        IDbCommand cmd, string tableSchema, string tableName, bool updateDescendents, string destSchema = null)
-    {
-        BindIdentifierParameters(cmd, ("@schema", tableSchema), ("@table", tableName));
-        cmd.CommandText = $@"
-SELECT rulename FROM pg_rules
-WHERE schemaname = @schema
-  AND tablename = @table
-  AND rulename <> '_RETURN'
-ORDER BY rulename;";
-        var ruleNames = new List<string>();
-        using (var reader = cmd.ExecuteReader())
-            while (reader.Read())
-                ruleNames.Add(reader.GetString(0));
-
-        if (ruleNames.Count == 0)
-            return ("", "");
-
-        // Catalog probe uses tableSchema (the source); emitted ALTER TABLE statements use the
-        // destination schema so the rule manipulation lands on the destination table at quench.
-        var emittedSchema = string.IsNullOrEmpty(destSchema) ? tableSchema : destSchema;
-        var only = updateDescendents ? "" : "ONLY ";
-        var disable = string.Join("\n", ruleNames.Select(r =>
-            $"ALTER TABLE {only}{PgObjectName(emittedSchema, tableName)} DISABLE RULE {PgQuote(r)};"));
-        var enable = string.Join("\n", ruleNames.Select(r =>
-            $"ALTER TABLE {only}{PgObjectName(emittedSchema, tableName)} ENABLE RULE {PgQuote(r)};"));
-        return (disable, enable);
+";
     }
 
     private static string BuildPostgreSqlMatchColumns(string keyColumns)
     {
-        // Mirrors the PG<17 fallback's deleteKeyPredicate (source of truth — keep in sync).
+        // Mirrors DeleteOnAbsencePostgreSql's predicate (source of truth — keep in sync).
         // A leading '*' is a user-config NULL-safe marker: strip it from the emitted column and
         // emit the (l = r OR (l IS NULL AND r IS NULL)) form with both aliases properly quoted.
         return string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL)
