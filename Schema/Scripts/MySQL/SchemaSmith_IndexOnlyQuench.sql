@@ -233,7 +233,9 @@ BEGIN
     UPDATE _SchemaSmith_IdxDetectSnap
        SET TableKey = SchemaSmith_IdentifierKey(TableName),
            IndexKey = SchemaSmith_NameKeyCI(IndexName);
-    CALL SchemaSmith_KeepCutIndexes();
+    IF SchemaSmith_SupportsFunctionalIndex() = 1 THEN
+        CALL SchemaSmith_KeepCutIndexes();
+    END IF;
     -- Whether a unique key is WITHOUT OVERLAPS is in the catalog from MariaDB 11.4 (KEY_PERIOD_USAGE); below it the
     -- flag stays 0 and the compare does not read it, so a declared temporal key is compared by its columns alone.
     IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 THEN
