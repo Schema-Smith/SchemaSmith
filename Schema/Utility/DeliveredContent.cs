@@ -1,11 +1,13 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
+using Newtonsoft.Json.Linq;
 
 namespace Schema.Utility;
 
@@ -26,6 +28,27 @@ internal static class DeliveredContent
         var found = text.Length == 0 ? "is empty" : isXml ? XmlProblem(text) : JsonProblem(text);
         return found == null ? null : $"{found}; {(isXml ? XmlRule : JsonRule)}";
     }
+
+    /// <summary>The first value for a column a delivery cannot write, as <see cref="ShapeProblem"/> says it; null when there is none.</summary>
+    /// <param name="content">Content that is a list of rows.</param>
+    /// <param name="types">The type of each such column by its name.</param>
+    internal static string UnwritableProblem(string content, bool isXml, IReadOnlyDictionary<string, string> types)
+    {
+        if (types.Count == 0) return null;
+        var row = 0;
+        foreach (var columns in ColumnsWithAValue(content.TrimStart('\uFEFF').Trim(), isXml))
+        {
+            row++;
+            if (columns.FirstOrDefault(types.ContainsKey) is { } column)
+                return $"has a value for column '{column}', whose type {types[column]} a delivery cannot write, in row {row}. " +
+                       "Remove the value from the file and set the column in a script.";
+        }
+        return null;
+    }
+
+    private static IEnumerable<IEnumerable<string>> ColumnsWithAValue(string text, bool isXml) => isXml
+        ? XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => (string)c.Attribute("n")))
+        : JsonText.ParseArray(text).Select(r => ((JObject)r).Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => p.Name));
 
     private static string JsonProblem(string text)
     {

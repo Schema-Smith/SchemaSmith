@@ -8,6 +8,20 @@ namespace Schema.UnitTests.Utility;
 [TestFixture]
 public class DeliveredContentTests
 {
+    [TestCase("[{\"id\":1},{\"id\":2,\"V\":5}]", false, "in row 2.")]
+    [TestCase("[{\"id\":1,\"v\":\"\"}]", false, "in row 1.")]
+    [TestCase("\uFEFF[{\"id\":1,\"v\":null},{\"id\":2}]", false, null)]
+    [TestCase("[{\"id\":1,\"w\":{\"v\":1}}]", false, null)]
+    [TestCase("[{\"\\ud800\":1}]", false, null)]
+    [TestCase("<rows><row><c n=\"id\">1</c><c n=\"v\">5</c></row></rows>", true, "in row 1.")]
+    [TestCase("<rows><row><c n=\"id\">v</c></row></rows>", true, null)]
+    public void AValueForAColumnADeliveryCannotWrite_IsNamedWithItsTypeAndRow(string content, bool isXml, string where)
+    {
+        var problem = DeliveredContent.UnwritableProblem(content, isXml, new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase) { ["v"] = "sql_variant" });
+
+        Assert.That(problem, where == null ? Is.Null : Does.StartWith("has a value for column '").And.Contain("whose type sql_variant a delivery cannot write, " + where));
+    }
+
     // A deleting delivery took each of these for a file without rows, or for one row of NULLs, and emptied the table.
     [TestCase("{\"Id\":1}", "holds one Json object")]
     [TestCase("null", "holds null")]

@@ -186,6 +186,8 @@ public class DataDeliveryProcessor : IDataDelivery
         foreach (var table in tablesToDeliver.ToList())
         {
             var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
+            var unwritable = UnwritableColumns.OnServer(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name);
+            if (context.WhatIf) unwritable = UnwritableColumns.ForPreview(gateTokenPlatform, table.DeliverableColumns, unwritable);
 
             foreach (var (index, delivery) in appliedByTable[table])
             {
@@ -223,6 +225,11 @@ public class DataDeliveryProcessor : IDataDelivery
                     if (isPostgreSql && table.DeliverableColumns.Any(c => PostgreSqlStoredNames.MayBeCut(c.Name)))
                         content = ContentKeys.AsPostgreSqlStores(content, IsXml(delivery), tableKey,
                             table.DeliverableColumns.Where(c => PostGisType.IsMatch(c.DataType ?? "")).Select(c => Identifier.Unwrap(c.Name, Platform.PostgreSQL)));
+                    if (DeliveredContent.UnwritableProblem(content, IsXml(delivery), unwritable) is { } lost)
+                    {
+                        contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {lost}");
+                        continue;
+                    }
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})",

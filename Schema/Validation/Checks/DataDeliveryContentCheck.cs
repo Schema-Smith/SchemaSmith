@@ -22,6 +22,7 @@ namespace Schema.Validation.Checks;
 /// <item><c>SS-DATA-003</c> (Warning): MySQL and MariaDB, a <c>TIME</c> value whose fraction has a sign of its own, as
 /// DataTongs 2.8.0 wrote a negative one.</item>
 /// <item><c>SS-DATA-004</c> (Error): the content is in its declared encoding, and is not a list of rows.</item>
+/// <item><c>SS-DATA-005</c> (Error): a row has a value for a column whose type a delivery cannot write.</item>
 /// </list>
 /// </summary>
 public sealed class DataDeliveryContentCheck : ISchemaCheck
@@ -30,6 +31,7 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
     public const string MissingFileCode = "SS-DATA-002";
     public const string SignedFractionCode = "SS-DATA-003";
     public const string ShapeCode = "SS-DATA-004";
+    public const string ValueCode = "SS-DATA-005";
     private const string Category = "DataDelivery";
 
     // A whole value, in a JSON string or an XML cell.
@@ -72,6 +74,8 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                     {
                         if (DeliveredContent.ShapeProblem(content, declared == "Xml") is { } problem)
                             yield return new Finding(Severity.Error, ShapeCode, Category, location, $"'{delivery.ContentFile}' {problem} The deploy stops before it delivers any table.");
+                        else if (DeliveredContent.UnwritableProblem(content, declared == "Xml", UnwritableColumns.Declared(ctx.Platform, table.Columns)) is { } lost)
+                            yield return new Finding(Severity.Error, ValueCode, Category, location, $"'{delivery.ContentFile}' {lost} The deploy stops before it delivers any table.");
                         continue;
                     }
 

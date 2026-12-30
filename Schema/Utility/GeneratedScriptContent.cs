@@ -40,7 +40,10 @@ internal static class GeneratedScriptContent
             Pattern(@"JSON_TABLE\(\s*@json_data,\s*'\$\[\*\]'|JSON_EXTRACT\(@json_data, CONCAT\('\$\[', _ss_seq\.i")),
     };
 
-    private static Regex Pattern(string pattern) => new(pattern, RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
+    // The line DataTongs writes for each column it leaves out. SQL Server fills a rowversion column itself.
+    private static readonly Regex SkippedColumn = Pattern(@"^-- Column (\[(?<name>.+)\]|""(?<name>.+)"") skipped: (?!rowversion |timestamp )(?<type>\S+) is not supported for data delivery", RegexOptions.Multiline);
+
+    private static Regex Pattern(string pattern, RegexOptions options = RegexOptions.None) => new(pattern, options | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
 
     /// <summary>The comment to write before the data's literal; none for a script SchemaQuench builds and runs itself.</summary>
     /// <param name="contentFileToken">The file the data is read from when the script runs.</param>
@@ -63,8 +66,12 @@ internal static class GeneratedScriptContent
         {
             // From the end of one literal to the next: a row's own text can hold the text of such a script.
             var from = 0;
+            Dictionary<string, string> unwritable = null;
             while (data.Match(batch, from) is { Success: true } match)
             {
+                // The lines stand before the data; a row's text can hold one too.
+                unwritable ??= SkippedColumn.Matches(batch[..match.Index]).GroupBy(m => m.Groups["name"].Value, m => m.Groups["type"].Value, StringComparer.OrdinalIgnoreCase)
+                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
                 (var content, from) = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
                 if (preview && Token.IsMatch(content)) continue;
                 var mark = match.Groups["mark"] is { Success: true, Value: var written }
@@ -72,7 +79,7 @@ internal static class GeneratedScriptContent
                     : null;
                 var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
                 var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
-                if (DeliveredContent.ShapeProblem(content, isXml) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
+                if ((DeliveredContent.ShapeProblem(content, isXml) ?? DeliveredContent.UnwritableProblem(content, isXml, unwritable)) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
                 if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
             }
         }

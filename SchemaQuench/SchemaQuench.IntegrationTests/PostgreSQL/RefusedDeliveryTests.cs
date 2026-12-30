@@ -133,4 +133,11 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         """;
     protected override string TriggerStates() =>
         $"{Scalar("SELECT string_agg(tgname || '=' || tgenabled::text, ', ' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = 'public.rfd_row'::regclass")}";
+
+    // The table's own row type stands for a composite type, which only the server knows for one.
+    [TestCase("money")]
+    [TestCase("tsvector")]
+    [TestCase("rfd_parent")]
+    public void AValueOfATypeThatIsLeftOut_IsRefused(string type) =>
+        AValueForAColumnADeliveryCannotWrite_IsRefused(type, "tsvector GENERATED ALWAYS AS (to_tsvector('english', 'a')) STORED", "\"5\"");
 }

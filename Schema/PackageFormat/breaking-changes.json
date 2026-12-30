@@ -451,6 +451,26 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "Content that is not a list of rows is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "content files (.tabledata)",
+      "properties": ["ContentFile", "ContentEncoding"],
+      "fingerprint": "A content file that is blank, null, one JSON object, an array with a null or a plain value in it, or XML whose root is not <rows>. Until 2027.1.0 it was read as no rows or as a row of NULLs; from 2027.1.0 the delivery is refused, and --Validate reports SS-DATA-004.",
+      "rewrite": "Write a single object in [ ], and a table without rows as [] or <rows></rows>."
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A delivered value for a column whose type a delivery cannot write is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL"],
+      "where": "content files (.tabledata)",
+      "properties": ["ContentFile"],
+      "fingerprint": "A value in a content file for a sql_variant column on SQL Server, or for a tsvector, tsquery, money, box, circle, line, lseg, path or composite column on PostgreSQL. Until 2027.1.0 it was ignored; from 2027.1.0 the delivery is refused, and --Validate reports SS-DATA-005 for all but a composite type.",
+      "rewrite": "Remove the value from the content file and set the column in a script."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

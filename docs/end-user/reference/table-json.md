@@ -824,9 +824,18 @@ The XML row shape is a documented, stable contract -- one `<c>` element per colu
 
 - An **absent `<c>`** is `NULL` (row `B002` above has no `price`).
 - An **empty `<c>`** in a text or binary column is an empty value: `<c n="name"></c>` stores an empty string. Spaces are kept. Write a carriage return as `&#xD;`, because XML turns a plain one into a line feed.
-- A **table without rows** is `<rows></rows>` (`[]` in `Json`). A blank file stops the delivery with exit code `2`, so a file that was emptied by mistake deletes nothing.
+- A **table without rows** is `<rows></rows>` (`[]` in `Json`).
 - **Binary** columns are base64; **geometry/geography** is WKT with a companion `<c n="Column.STSrid">` carrying the SRID, which every engine's extraction produces; **dates** are ISO-8601.
 - A **JSON** column's value is its JSON text, so a string keeps its quotes: `<c n="Doc">"open"</c>`, `<c n="Doc">{"a": 1}</c>`, `<c n="Doc">true</c>`. On MySQL and MariaDB, text there that is not JSON arrives as a string; PostgreSQL refuses it.
+
+**What a content file has to hold.** SchemaQuench reads every content file before it delivers any table. It stops with exit code `2`, names the file and changes no table's rows when a file holds something else, so a damaged file never reads as "no rows" and deletes a table's data:
+
+- A `Json` file is an array of objects, one for each row. One object without the `[ ]`, `null`, a `null` between the rows and text that is not valid JSON are refused.
+- An `Xml` file has the root `<rows>`, without a namespace, and in it only `<row>` elements that hold `<c n="...">` elements.
+- A blank file is refused in both.
+- A row must not have a value for a column whose type a delivery cannot write: `sql_variant` on SQL Server, and `tsvector`, `tsquery`, `money`, `box`, `circle`, `line`, `lseg`, `path` and composite types on PostgreSQL. `null` is accepted. Set such a column in a script. A value for a `rowversion` or computed column is ignored, because the server fills it.
+
+A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, which only the server knows.
 
 You don't have to hand-author this shape: `DataTongs --DeliveryEncoding=Xml` extracts a table's data directly in it and stamps `"ContentEncoding": "Xml"` on the delivery for you, on every source engine (see [DataTongs](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)) -- SQL Server extracts XML natively, and PostgreSQL/MySQL/MariaDB convert their normal JSON extraction into the identical shape.
 

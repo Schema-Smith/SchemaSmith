@@ -104,6 +104,19 @@ public class GeneratedScriptContentTests
         Assert.That(() => Check(Platform.MySQL, "SET @json_data = 'null'", "INSERT INTO t SELECT * FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (a INT PATH '$.a')) AS jt"),
             Throws.TypeOf<DataException>());
 
+    // Every release wrote the line. The value it leaves out did not reach the table, and the script said so only there.
+    [TestCase(Platform.SqlServer, "-- Column [v] skipped: sql_variant is not supported for data delivery", true)]
+    [TestCase(Platform.SqlServer, "-- Column [v] skipped: timestamp is not supported for data delivery", false)]
+    [TestCase(Platform.PostgreSQL, "-- Column \"v\" skipped: money is not supported for data delivery", true)]
+    public void AValueForAColumnTheScriptLeavesOut_IsRefused(Platform platform, string line, bool refused)
+    {
+        void Run(string data) => Check(platform, $"-- first line\n{line}\n= {Mark()}'{data}'");
+
+        Assert.That(() => Run("[{\"Id\":1,\"v\":5}]"), refused ? Throws.TypeOf<DataException>().With.Message.Contains("has a value for column 'v'") : Throws.Nothing);
+        Assert.DoesNotThrow(() => Run("[{\"Id\":1,\"v\":null}]"));
+        Assert.DoesNotThrow(() => Check(platform, $"= {Mark()}'<rows><row><c n=\"Id\">1</c><c n=\"v\">\n{line}\n</c></row></rows>'"), "the line inside a row's text says nothing");
+    }
+
     // A script written by hand can use the same names for a document of its own.
     [TestCase(Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'{\"a\":1}'; SELECT JSON_VALUE(@v_json, '$.a')")]
     [TestCase(Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'{\"a\":1}'; SELECT * FROM OPENJSON(@v_json) WITH (a INT)")]

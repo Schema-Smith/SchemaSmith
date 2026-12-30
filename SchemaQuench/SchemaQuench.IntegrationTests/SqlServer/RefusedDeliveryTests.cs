@@ -62,4 +62,7 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         UseTheLegacyEncodingDatabase();
         AnInsertOnlyChildAndItsParentArrive();
     }
+
+    [Test]
+    public void AVariantValue_IsRefused() => AValueForAColumnADeliveryCannotWrite_IsRefused("SQL_VARIANT", "AS CAST(1 AS SQL_VARIANT)", "5");
 }

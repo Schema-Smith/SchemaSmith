@@ -132,9 +132,11 @@ What DataTongs writes to disk depends on the platform. The data extraction step 
 
 A merge script reads each key exactly as its column is spelled, upper and lower case included. DataTongs writes them that way, so this matters when you edit the data by hand. A key left out of a row means `NULL`, and a key that names no column is ignored.
 
-SchemaQuench checks for a key that differs from a column only in case, such as `Name` for `name`, before it runs the script. It refuses the script with exit code `2`, names the key, the column and the file, and changes no row. It finds the columns in the `/*ss-content-keys:...*/` comment that DataTongs writes before the data, so leave that comment in place. The comment lists the columns as they were at extraction. After you rename a column, run DataTongs again instead of editing the script. The samples below leave the comment out.
+SchemaQuench checks for a key that differs from a column only in case, such as `Name` for `name`, before it runs the script. It refuses the script with exit code `2`, names the key, the column and the file, and changes no row. A preview (`--WhatIf`) reports it too. It finds the columns in the `/*ss-content-keys:...*/` comment that DataTongs writes before the data, so leave that comment in place. The comment lists the columns as they were at extraction. After you rename a column, run DataTongs again instead of editing the script. The samples below leave the comment out.
 
-The check does not reach a script without the comment, which is what earlier versions wrote, or a script you run in another tool. There, a misspelled key sets its column to `NULL` without an error. A preview (`--WhatIf`) does not run scripts, so it does not report one.
+The check does not reach a script without the comment, which is what earlier versions wrote, or a script you run in another tool. There, a misspelled key sets its column to `NULL` without an error.
+
+SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows or has a value for a column whose type a delivery cannot write. The rules are those of a [content file](table-json.md#content-encoding). This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked.
 
 ### SQL Server
 

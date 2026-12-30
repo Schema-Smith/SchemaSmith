@@ -1347,7 +1347,7 @@ public class DataDeliveryProcessorTests
         processor.DeliverTables(context);
 
         _mockCommand.Received().ExecuteReader();
-        Assert.That(_mockCommand.CommandText, Does.Contain("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
+        _mockCommand.Received().CommandText = Arg.Is<string>(sql => sql.Contains("INFORMATION_SCHEMA.TABLE_CONSTRAINTS"));
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
     }
 
@@ -1373,7 +1373,7 @@ public class DataDeliveryProcessorTests
         processor.DeliverTables(context);
 
         _mockCommand.Received().ExecuteReader();
-        Assert.That(_mockCommand.CommandText, Does.Contain("pg_catalog.pg_constraint"));
+        _mockCommand.Received().CommandText = Arg.Is<string>(sql => sql.Contains("pg_catalog.pg_constraint"));
         Assert.That(_executedScripts, Has.Count.EqualTo(1));
     }
 
@@ -1533,6 +1533,27 @@ public class DataDeliveryProcessorTests
             Assert.That(_logs, Has.Some.Contains("ERROR:").And.Contains("Users").And.Contains("users.json").And.Contains("one for each row")
                 .Or.Contains("Users").And.Contains("users.json").And.Contains("the root <rows>"), string.Join(" | ", _logs));
         });
+    }
+
+    // What a preview goes by: the package for the columns it declares, since the run may still change them.
+    [TestCase("SQL_VARIANT", null, true, true)]
+    [TestCase("INT", "v", true, false)]
+    [TestCase("INT", "v", false, true)]
+    [TestCase(null, "v", true, true)]
+    public void AValueForAColumnADeliveryCannotWrite_StopsTheRun(string declared, string onServer, bool whatIf, bool refused)
+    {
+        var reader = Substitute.For<IDataReader>();
+        reader.Read().Returns(onServer != null, false);
+        reader.GetString(0).Returns(onServer);
+        reader.GetString(1).Returns("sql_variant");
+        _mockCommand.ExecuteReader().Returns(_ => _mockCommand.CommandText.Contains("system_type_id = 98") ? reader : Substitute.For<IDataReader>());
+        var columns = declared == null ? new List<IDeliverableColumn>() : [new global::Schema.Domain.Column { Name = "[v]", DataType = declared }];
+        var context = MakeContext([new TestTable { Name = "T", Schema = "dbo", DeliverableColumns = columns, DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "t.json" }] }]);
+        context.WhatIf = whatIf;
+        context.ReadFileContent = _ => "[{\"id\":1},{\"id\":2,\"v\":5}]";
+
+        Assert.That(() => new DataDeliveryProcessor().DeliverTables(context), refused ? Throws.InvalidOperationException : Throws.Nothing);
+        if (refused) Assert.That(_logs, Has.Some.Contains("t.json").And.Contains("column 'v'").And.Contains("sql_variant").And.Contains("in row 2"), string.Join(" | ", _logs));
     }
 
     [Test]

@@ -33,11 +33,12 @@ public class DataDeliveryContentCheckTests
     public void TearDown() => FactoryContainer.Clear();
 
     private List<Finding> Check(string declaredEncoding, string content, string contentFile = "TableContents/dbo.MediaType.tabledata",
-        string mergeType = "Insert/Update", string shouldApply = null, Platform platform = Platform.SqlServer)
+        string mergeType = "Insert/Update", string shouldApply = null, Platform platform = Platform.SqlServer, string columnType = null)
     {
         _mockFile.Exists(ContentPath).Returns(content != null);
         _mockFile.ReadAllText(ContentPath).Returns(content);
         var table = new Table { Name = "MediaType" };
+        if (columnType != null) table.Columns.Add(new Column { Name = platform == Platform.SqlServer ? "[v]" : "v", DataType = columnType });
         table.DataDelivery.Add(new DataDelivery { ContentFile = contentFile, ContentEncoding = declaredEncoding, MergeType = mergeType, ShouldApplyExpression = shouldApply });
         var template = new Template { Name = "Main", FilePath = Path.Join(TemplateRoot, "Template.json") };
         template.Tables.Add(table);
@@ -98,6 +99,20 @@ public class DataDeliveryContentCheckTests
 
         Assert.That(findings.Select(f => (f.Code, f.Severity)), Is.EqualTo(new[] { ("SS-DATA-004", Severity.Error) }));
         Assert.That(findings[0].Message, Does.Contain("'TableContents/dbo.MediaType.tabledata'").And.Contain(says));
+    }
+
+    [TestCase(Platform.SqlServer, "SQL_VARIANT", true)]
+    [TestCase(Platform.SqlServer, "[sys].[sql_variant]", true)]
+    [TestCase(Platform.SqlServer, "ROWVERSION", false)]
+    [TestCase(Platform.SqlServer, "MONEY", false)]
+    [TestCase(Platform.PostgreSQL, "money", true)]
+    [TestCase(Platform.PostgreSQL, "point", false)]
+    [TestCase(Platform.MySQL, "PATH", false)]
+    public void AValueForAColumnADeliveryCannotWrite_IsAnError(Platform platform, string type, bool found)
+    {
+        var findings = Check(null, "[{\"v\":5}]", platform: platform, columnType: type);
+
+        Assert.That(findings.Select(f => (f.Code, f.Severity)), Is.EqualTo(found ? new[] { ("SS-DATA-005", Severity.Error) } : []));
     }
 
     // The deploy reads every content file before it delivers a row, and stops the delivery at a file it cannot find or

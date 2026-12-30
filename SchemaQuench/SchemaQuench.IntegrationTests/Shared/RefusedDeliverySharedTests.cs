@@ -293,6 +293,27 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero, "an empty list is a list, and this delivery deletes");
     }
 
+    // The value was left out and the row stored without it, at exit 0. "w" is a computed column of the same type: it is not
+    // delivered whatever its type, and its value stays ignored.
+    protected void AValueForAColumnADeliveryCannotWrite_IsRefused(string type, string computed, string value)
+    {
+        DeployWithOneRow();
+        Exec($"ALTER TABLE {Table("row")} ADD v {type}");
+        Exec($"ALTER TABLE {Table("row")} ADD w {computed}");
+        foreach (var whatIf in new[] { true, false })
+        {
+            WriteTables("Insert/Update", $"[{{\"id\":1,\"u\":5,\"n\":9}},{{\"id\":2,\"u\":6,\"n\":2,\"v\":{value}}}]");
+            var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+            Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"), $"whatIf {whatIf}");
+            Assert.That(run.Log, Has.Some.Contains("row.tabledata").And.Contains("column 'v'").And.Contains("in row 2"), string.Join("\n", run.Log));
+        }
+
+        WriteTables("Insert/Update", $"[{{\"id\":1,\"u\":5,\"n\":9,\"v\":null,\"w\":{value}}}]");
+        Deploy(deliverData: true, updateTables: false);
+        Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=5 n=9"));
+    }
+
     [Test]
     public void AGeneratedScriptWhoseDataIsNotAListOfRows_IsRefused_AndTheTableKeepsItsRow([Values] bool ofAnEarlierRelease,
         [Values("{\"id\":1,\"u\":5,\"n\":9}", "null")] string data)
