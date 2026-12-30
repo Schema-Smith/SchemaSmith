@@ -116,7 +116,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Fixed
 
-- **PostgreSQL 12: a column that changes its type and becomes an identity in one deploy no longer fails.** Every deploy stopped with `22023: identity column type must be smallint, integer, or bigint`, exit code `2`, for example from `numeric` to an `integer` identity. The column was unchanged.
+- **PostgreSQL 12: a column that changes its type and becomes an identity in one deploy no longer fails.** Every deploy stopped with `22023: identity column type must be smallint, integer, or bigint`, exit code `2`, for example from `numeric` to an `integer` identity. The column was unchanged. — #1058
 - **PostgreSQL 18: a temporal foreign key (`PERIOD`) stays — #1055.** SchemaTongs cannot write such a key to the package, and the next deploy dropped it as one the package no longer declares, exit code `0`. The deploy now keeps it and logs a line that names it. A key that was dropped has to be created again by hand.
 - **PostgreSQL: a materialized view moved to another template of the product deploys — #1056.** Every deploy after the move failed with error 23505, exit code `2`, and so did every deploy after its template was renamed. The view now stays as it is and belongs to its new template.
 - **SQL Server: an indexed view moved to a template that deploys later keeps its permissions — #1056.** The template it left dropped the view and the later one created it again, without its grants, exit code `0`. The view now stays as it is.
