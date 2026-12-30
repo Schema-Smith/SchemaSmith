@@ -22,7 +22,7 @@ SELECT * FROM [{{maindb}}].dbo.Customers
 SELECT * FROM [{{MAINDB}}].dbo.Customers
 ```
 
-Tokens that appear in scripts but have no matching definition are left in place unchanged -- there's no silent corruption from an unresolved token.
+A token in a script that has no matching definition is left in place unchanged, and the log warns `Unresolved token`. In a `ShouldApplyExpression` it stops the deploy instead: `'{{Env}}' = 'prod'` with `Env` undefined is valid SQL and false, and a false expression drops the object. A deploy, a `--WhatIf` preview and a `--Drift` check end with exit code `2` before anything changes, and name each such token with its object and file.
 
 ---
 
@@ -48,15 +48,16 @@ Tokens are replaced in every place SchemaSmith processes script content -- both 
 
 | Field | Where |
 |---|---|
-| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics and full-text index variants. PostgreSQL: statistics, exclude constraints and policies. An indexed or materialized view and its indexes |
+| `ShouldApplyExpression` | Every engine: the table, and every column, index, foreign key and check constraint. SQL Server: XML, spatial and JSON indexes, statistics, edge constraints and full-text index variants. PostgreSQL: statistics, exclude constraints and policies. MySQL and MariaDB: full-text indexes. An indexed or materialized view and its indexes |
 | `Default` | Every column, every engine |
 | `Expression` | Table-level check constraints, every engine |
-| `CheckExpression`, `ComputedExpression` | SQL Server columns |
+| `CheckExpression` | SQL Server, PostgreSQL and MariaDB columns |
+| `ComputedExpression` | SQL Server columns |
 | `GenerationExpression` | PostgreSQL, MySQL and MariaDB columns |
 | `FilterExpression` | SQL Server indexes and statistics; PostgreSQL indexes, exclude constraints and materialized-view indexes |
 | `UsingExpression`, `WithCheckExpression` | PostgreSQL policies |
 
-**Not on the list.** A column's `CheckExpression` on PostgreSQL and MariaDB, the `ShouldApplyExpression` of a MySQL or MariaDB `FullTextIndexes` entry, and the `ShouldApplyExpression` of a SQL Server `EdgeConstraints` entry are not substituted: a script token written there reaches the server as literal text. A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
+**Not on the list.** No script token is substituted in the `ShouldApplyExpression` of an event, sequence, enum type or domain type, and one written there stops the deploy. A data delivery's `ShouldApplyExpression` resolves three tokens only -- see [Conditional Application](schema-packages.md#conditional-application).
 
 **Three tokens reach every field.** `{{SchemaName}}`, `{{ServerMajorVersion}}` and `{{CompatibilityLevel}}` are substituted across the whole table definition at deploy time, so they resolve in any field of a table file, the ones above included.
 

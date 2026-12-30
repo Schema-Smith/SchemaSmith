@@ -255,6 +255,24 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1), "the run says what it kept, once");
     }
 
+    // In quotes the token's text compares unequal to everything: the table came off the declared list and was dropped.
+    [Test]
+    public void ATableWhoseExpressionUsesAnUndefinedToken_KeepsItsRows_AndTheDeployNamesTheToken()
+    {
+        Deploy("v1", ("Main", ["p_a", "p_b"]));
+        AddRow("p_a");
+        _gates["Main"] = "'{{ReproEnv}}' = 'prod'";
+        _expectedExit = 2;
+
+        Deploy("v2", ("Main", ["p_a", "p_b"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(TableExists("p_a") ? Rows("p_a") : -1, Is.EqualTo(1), "nothing says that the table should go");
+            Assert.That(ErrorsNaming("{{ReproEnv}}"), Has.Some.Contains(TableFileName("p_a")).And.Some.Contains(TableFileName("p_b")), "each file that uses the token is named");
+        });
+    }
+
     // Course 7's registry layout: Main creates the database, and Tenant reads its databases from it. Before Tenant could be
     // listed again after Main deployed, a SQL Server deploy failed to reach the database Main had just created, and every
     // engine warned that Tenant's databases could not be listed.

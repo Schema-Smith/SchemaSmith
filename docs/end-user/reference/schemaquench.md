@@ -1861,7 +1861,7 @@ The same primitive works one level up: a **script folder** can carry a `ShouldAp
 
 This turns "different folders for different flavors of a target" into a declarative property instead of pipeline branching: a folder gated on `SELECT {{ServerMajorVersion}} >= 800` that deploys only to the MySQL 8.0 and later targets of a package that also serves the 5.7 line, a `Jobs/` folder skipped on Azure SQL (`SELECT CASE WHEN SERVERPROPERTY('EngineEdition') <> 5 THEN 1 ELSE 0 END`), or a `TableData/TestData/` folder kept out of production by your environment predicate.
 
-> **Note:** A folder's `ShouldApplyExpression` must return a number or boolean (or be a bare predicate). If it errors -- a SQL mistake, a missing function -- the deployment fails with a clear message naming the folder, rather than silently skipping it. A gate that quietly dropped schema folders would be the dangerous failure mode, so the engine fails closed.
+> **Note:** A folder's `ShouldApplyExpression` must return a number or boolean (or be a bare predicate). If it errors -- a SQL mistake, a missing function -- the deployment fails with a clear message naming the folder, rather than silently skipping it. A gate that quietly dropped schema folders would be the dangerous failure mode, so the engine fails closed. For the same reason a token that has no value in any `ShouldApplyExpression`, on a folder, a table or a component, stops the run before anything changes ([Script Tokens](script-tokens.md)).
 
 ### Gating on the target version
 

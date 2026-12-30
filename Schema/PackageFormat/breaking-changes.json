@@ -3,6 +3,16 @@
   "changes": [
     {
       "release": "Unreleased",
+      "entry": "A token without a value in a `ShouldApplyExpression` is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "Product.json, Template.json, ServerSettings.json, DatabaseSettings.json and the JSON files of a template's declared objects",
+      "properties": ["ShouldApplyExpression"],
+      "fingerprint": "A {{Token}} in a ShouldApplyExpression that neither ScriptTokens, a custom property nor the target gives a value. Until 2027.1.0 a quoted one compared as text and was false, which dropped the object; from 2027.1.0 the run is refused.",
+      "rewrite": "Define the token in ScriptTokens, correct its name, or remove it from the expression. In a data delivery's expression use only {{SchemaName}}, {{ServerMajorVersion}} and {{CompatibilityLevel}}; in one of an event, sequence, enum type or domain type no script token is replaced."
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL 18: a rebuild of a table with a temporal foreign key is refused",
       "packageFormat": false
     },

@@ -831,8 +831,18 @@ public class ProductQuench
                          "The target server folds table names (lower_case_table_names >= 1), so each pair would be one table. " +
                          "Rename one of each pair, or deploy to a server with lower_case_table_names = 0.")
             .ToList();
-        if (messages.Count == 0 || !ServerFoldsNames()) return false;
+        return messages.Count > 0 && ServerFoldsNames() && RefuseBeforeAnyChange(messages);
+    }
 
+    private bool RefuseUnresolvedGateTokens(IEnumerable<Template> templates)
+    {
+        var messages = UnresolvedGateTokens.Find(_product, templates);
+        return messages.Count > 0
+               && RefuseBeforeAnyChange([.. messages, "Nothing was changed. Define each token named above, or correct the expression: left as text it would be compared as text."]);
+    }
+
+    private bool RefuseBeforeAnyChange(IReadOnlyList<string> messages)
+    {
         foreach (var message in messages)
         {
             _progressLog.Error(message);
@@ -1044,8 +1054,8 @@ public class ProductQuench
                 return;
             foreach (var line in PackageSettings.Changes(_config, _product, templatesInScope))
                 _progressLog.Info(line);
-            // Before the table scope: a collision a deploy would refuse is refused in a scoped preview too.
-            if (RefuseFoldedTableNameCollisions(templatesInScope)) return;
+            // Before the table scope: what a deploy would refuse is refused in a scoped preview too.
+            if (RefuseUnresolvedGateTokens(templatesInScope) || RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
             if (!TryApplyTableScope(templatesInScope, out templatesInScope))
                 return;
