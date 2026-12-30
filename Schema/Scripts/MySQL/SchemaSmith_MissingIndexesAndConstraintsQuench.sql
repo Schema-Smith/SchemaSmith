@@ -500,6 +500,31 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         FROM _SchemaSmith_ModifiedChecks;
     END IF;
 
+    -- A column the package does not have but the table keeps has its own check too, on MariaDB, and the server drops that
+    -- one no more by name (1091) than a declared column's. LEVEL tells it from a table's check of the same name from 10.5.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnsOwnChecks;
+    CREATE TEMPORARY TABLE _SchemaSmith_KeptColumnsOwnChecks (
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        ConstraintKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (TableKey, ConstraintKey)
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1 THEN
+        SET @v_mtDbCi = v_DbCi;
+        SET @exec_sql = CONCAT(
+            'INSERT IGNORE INTO _SchemaSmith_KeptColumnsOwnChecks (TableKey, ConstraintKey) ',
+            'SELECT t.TableKey, SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+            'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+            'JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) AND t.NewTable = 0 ',
+            'JOIN INFORMATION_SCHEMA.COLUMNS isc ON isc.TABLE_SCHEMA = cc.CONSTRAINT_SCHEMA AND isc.TABLE_NAME = cc.TABLE_NAME ',
+            '                                   AND (@ss_exempt_held IS NULL OR isc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(isc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) ',
+            '                                   AND SchemaSmith_NameKeyCI(isc.COLUMN_NAME) = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+            'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ')',
+            IF(SchemaSmith_ServerVersionNum() >= 1005, ' AND cc.LEVEL = ''Column''', ''));
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+    END IF;
+
     -- =========================================================================
     -- No-drop protection tier (#270): capture check constraints that WOULD have been dropped by
     -- absence but are suppressed. Same by-absence predicate as the _SchemaSmith_ChecksToDropByAbsence
@@ -550,6 +575,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
           AND NOT (VERSION() LIKE '%MariaDB%'
                    AND EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
                                 WHERE col.TableKey = tc.TableKey AND col.ColumnKey = tc.ConstraintKey))
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_KeptColumnsOwnChecks oc
+                           WHERE oc.TableKey = tc.TableKey AND oc.ConstraintKey = tc.ConstraintKey)
           -- MariaDB before 10.2.22 enforces checks and cannot say what they are, so an extracted package never declares one.
           AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0)
           -- A check named after one of the table's DECLARED periods is that period's backing constraint (MariaDB
@@ -616,6 +643,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
           AND NOT (VERSION() LIKE '%MariaDB%'
                    AND EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
                                 WHERE col.TableKey = tc.TableKey AND col.ColumnKey = tc.ConstraintKey))
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_KeptColumnsOwnChecks oc
+                           WHERE oc.TableKey = tc.TableKey AND oc.ConstraintKey = tc.ConstraintKey)
           -- MariaDB before 10.2.22 enforces checks and cannot say what they are, so an extracted package never declares one.
           AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 0)
           -- A check named after one of the table's DECLARED periods is that period's backing constraint (MariaDB
@@ -643,11 +672,65 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
           AND JSON_SEARCH(SchemaSmith_TablePeriodsJson(p_DatabaseName, tc.TableName),
                           'one', tc.ConstraintName, NULL, '$[*].Name') IS NULL;
 
+        -- MariaDB lists a column's own check under the column's name, and after RENAME COLUMN goes on listing it under the
+        -- old one, by which it cannot be dropped (1091). Restating the column removes it. The catalog does not say which
+        -- column that is, so each declared column the check reads is tried until the check is gone.
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_StaleColumnChecks;
+        CREATE TEMPORARY TABLE _SchemaSmith_StaleColumnChecks (
+            RowId INT AUTO_INCREMENT PRIMARY KEY,
+            TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            Clause TEXT,
+            ColumnName VARCHAR(260),
+            ColumnScript LONGTEXT,
+            Candidates INT,
+            Label TEXT
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005 THEN
+            SET @v_mtDbCi = v_DbCi;
+            SET @exec_sql = CONCAT(
+                'INSERT INTO _SchemaSmith_StaleColumnChecks (TableName, ConstraintName, Clause, ColumnName, ColumnScript) ',
+                'SELECT d.TableName, d.ConstraintName, SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), col.ColumnName, col.ColumnScript ',
+                'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+                'JOIN _SchemaSmith_ChecksToDropByAbsence d ON CAST(d.TableName AS BINARY) = CAST(CONVERT(cc.TABLE_NAME USING utf8mb4) AS BINARY) ',
+                '                                         AND CAST(d.ConstraintName AS BINARY) = CAST(CONVERT(cc.CONSTRAINT_NAME USING utf8mb4) AS BINARY) ',
+                'JOIN _SchemaSmith_Columns col ON col.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) ',
+                '                             AND LOCATE(CAST(col.ColumnName AS BINARY), CAST(CONVERT(cc.CHECK_CLAUSE USING utf8mb4) AS BINARY)) > 0 ',
+                'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+                '  AND cc.LEVEL = ''Column'' ORDER BY d.TableName, d.ConstraintName, col.RowId DESC');
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+            UPDATE _SchemaSmith_StaleColumnChecks s
+              JOIN (SELECT TableName, ConstraintName, COUNT(*) AS Candidates FROM _SchemaSmith_StaleColumnChecks GROUP BY TableName, ConstraintName) n
+                ON n.TableName = s.TableName AND n.ConstraintName = s.ConstraintName
+               SET s.Candidates = n.Candidates,
+                   -- The log names the column only where there is just the one it can be.
+                   s.Label = CONCAT('  `', SchemaSmith_EscapeBackticks(s.TableName), '`', IF(n.Candidates = 1, CONCAT('.', s.ColumnName), ''));
+            -- A column that declares a check of its own, or gets one from the server as JSON does, is restated with it: a
+            -- deploy has done that by now, a preview has not.
+            IF p_WhatIf = 1 THEN
+                DELETE d FROM _SchemaSmith_ChecksToDropByAbsence d
+                  JOIN _SchemaSmith_StaleColumnChecks s ON s.TableName = d.TableName AND s.ConstraintName = d.ConstraintName
+                  JOIN _SchemaSmith_Columns col ON col.TableKey = SchemaSmith_IdentifierKey(s.TableName) AND col.ColumnName = s.ColumnName
+                 WHERE TRIM(COALESCE(col.CompareCheckExpression, '')) <> ''
+                   AND (s.Candidates = 1 OR CAST(SchemaSmith_NormalizeCheckExpression(col.CompareCheckExpression) AS BINARY) = CAST(SchemaSmith_NormalizeCheckExpression(s.Clause) AS BINARY));
+                DELETE s FROM _SchemaSmith_StaleColumnChecks s
+                  LEFT JOIN _SchemaSmith_ChecksToDropByAbsence d ON d.TableName = s.TableName AND d.ConstraintName = s.ConstraintName
+                 WHERE d.TableName IS NULL;
+            END IF;
+        END IF;
+
         IF p_WhatIf = 1 THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop check constraints removed from product');
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT(s.Label, ' would drop its CHECK (', s.Clause, '), which the package does not declare')
+            FROM _SchemaSmith_StaleColumnChecks s
+            JOIN (SELECT MIN(RowId) AS RowId FROM _SchemaSmith_StaleColumnChecks GROUP BY TableName, ConstraintName) f ON f.RowId = s.RowId;
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
-            FROM _SchemaSmith_ChecksToDropByAbsence;
+            FROM _SchemaSmith_ChecksToDropByAbsence d
+            WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_StaleColumnChecks s WHERE s.TableName = d.TableName AND s.ConstraintName = d.ConstraintName);
 
             -- #363: WhatIf twin of the ELSE-branch 'constraint'/'dropped' audit; same source, wouldDrop.
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
@@ -662,7 +745,35 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             INSERT INTO _SchemaSmith_DropAbsChkStmts (Stmt, AuditName)
             SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`'),
                    CONCAT(TableName, '.', ConstraintName)
-            FROM _SchemaSmith_ChecksToDropByAbsence;
+            FROM _SchemaSmith_ChecksToDropByAbsence d
+            WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_StaleColumnChecks s WHERE s.TableName = d.TableName AND s.ConstraintName = d.ConstraintName);
+
+            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_StaleColumnChecks) INTO @ss_id;
+            WHILE @ss_id IS NOT NULL DO
+                SELECT TableName, ConstraintName, CONCAT(TableName, '.', ConstraintName),
+                       CONCAT(Label, ' drops its CHECK (', Clause, '), which the package does not declare'),
+                       CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` MODIFY COLUMN ', ColumnScript)
+                  INTO @ss_stale_table, @ss_stale_check, @ss_auditname, @ss_stale_message, @exec_sql
+                  FROM _SchemaSmith_StaleColumnChecks WHERE RowId = @ss_id;
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+                IF NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                                WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */ AND tc.CONSTRAINT_TYPE = 'CHECK'
+                                  AND CAST(CONVERT(tc.TABLE_NAME USING utf8mb4) AS BINARY) = CAST(@ss_stale_table AS BINARY)
+                                  AND CAST(CONVERT(tc.CONSTRAINT_NAME USING utf8mb4) AS BINARY) = CAST(@ss_stale_check AS BINARY)) THEN
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @ss_stale_message);
+                    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (CONNECTION_ID(), 'constraint', @ss_auditname, 'dropped');
+                    DELETE FROM _SchemaSmith_StaleColumnChecks
+                     WHERE CAST(TableName AS BINARY) = CAST(@ss_stale_table AS BINARY) AND CAST(ConstraintName AS BINARY) = CAST(@ss_stale_check AS BINARY);
+                END IF;
+                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_StaleColumnChecks WHERE RowId > @ss_id) INTO @ss_id;
+            END WHILE;
+            -- What no column gave up is tried by its name, and the server's refusal stops the deploy.
+            INSERT INTO _SchemaSmith_DropAbsChkStmts (Stmt, AuditName)
+            SELECT DISTINCT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ConstraintName), '`'),
+                   CONCAT(TableName, '.', ConstraintName)
+            FROM _SchemaSmith_StaleColumnChecks;
 
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_DropAbsChkStmts) INTO @ss_id;
             WHILE @ss_id IS NOT NULL DO
@@ -677,7 +788,60 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DropAbsChkStmts;
         END IF;
 
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_StaleColumnChecks;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ChecksToDropByAbsence;
+    END IF;
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnsOwnChecks;
+
+    -- With the drop switched off, a check listed under a renamed column's old name still goes when the column is modified,
+    -- because the MODIFY leaves it out. The deploy logs it then, so the preview does here.
+    IF p_WhatIf = 1 AND VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005
+       AND EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType = 'wouldModify')
+       AND (p_DropCheckConstraintsRemovedFromProduct = 0 OR EXISTS (SELECT 1 FROM _SchemaSmith_Tables WHERE COALESCE(DropCheckConstraintsRemovedFromProduct, 1) = 0)) THEN
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnChecks;
+        CREATE TEMPORARY TABLE _SchemaSmith_KeptColumnChecks (
+            RowId INT AUTO_INCREMENT PRIMARY KEY,
+            TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            Clause TEXT,
+            ColumnName VARCHAR(260),
+            IsDeclared TINYINT,
+            IsModified TINYINT
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        SET @v_mtDbCi = v_DbCi;
+        SET @exec_sql = CONCAT(
+            'INSERT INTO _SchemaSmith_KeptColumnChecks (TableName, ConstraintName, Clause, ColumnName, IsDeclared, IsModified) ',
+            'SELECT CONVERT(cc.TABLE_NAME USING utf8mb4), CONVERT(cc.CONSTRAINT_NAME USING utf8mb4), SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), col.ColumnName, ',
+            '       TRIM(COALESCE(col.CompareCheckExpression, '''')) <> '''', ',
+            '       EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = ''column'' AND a.ActionType = ''wouldModify'' ',
+            '                  AND CAST(a.ObjectName AS BINARY) = CAST(CONCAT(SchemaSmith_StripBacktickWrapping(col.TableName), ''.'', SchemaSmith_StripBacktickWrapping(col.ColumnName)) AS BINARY)) ',
+            'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+            'JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) AND t.NewTable = 0 ',
+            '                          AND (', p_DropCheckConstraintsRemovedFromProduct, ' = 0 OR COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 0) ',
+            'JOIN _SchemaSmith_Columns col ON col.TableKey = t.TableKey ',
+            '                             AND LOCATE(CAST(col.ColumnName AS BINARY), CAST(CONVERT(cc.CHECK_CLAUSE USING utf8mb4) AS BINARY)) > 0 ',
+            'LEFT JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = t.TableKey AND isc.ColumnKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+            'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+            '  AND cc.LEVEL = ''Column'' AND isc.ColumnKey IS NULL');
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+        -- Where the check reads several columns the catalog does not say whose it is, so the line gives the condition.
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  `', SchemaSmith_EscapeBackticks(TableName), '`', IF(COUNT(*) = 1, CONCAT('.', MIN(ColumnName)), ''), ' would drop its CHECK (', MIN(Clause),
+                                       '), which the package does not declare', IF(COUNT(*) = 1 OR MIN(IsModified) = 1, '', ', if it belongs to a column this deploy modifies'))
+          FROM _SchemaSmith_KeptColumnChecks
+         GROUP BY TableName, ConstraintName
+        HAVING MAX(IsModified) = 1 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0)
+         ORDER BY TableName, ConstraintName;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+        SELECT CONNECTION_ID(), 'constraint', CONCAT(TableName, '.', ConstraintName), 'wouldDrop'
+          FROM _SchemaSmith_KeptColumnChecks
+         GROUP BY TableName, ConstraintName
+        HAVING MAX(IsModified) = 1 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0);
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnChecks;
     END IF;
 
     -- =========================================================================

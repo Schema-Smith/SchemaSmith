@@ -224,8 +224,8 @@ public class CheckConstraintGatingTests
     private long LoggedColumnChanges() => Scalar(
         $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}%MODIFY COLUMN%'");
 
-    private long LoggedCheckRemovals(bool whatIf) => Scalar(
-        $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}`.%{(whatIf ? "would drop" : "drops")} its CHECK (%>= 0%'");
+    private long LoggedCheckRemovals(bool whatIf, string column = ".") => Scalar(
+        $"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%{TableName}`{column}%{(whatIf ? "would drop" : "drops")} its CHECK (%>= 0%'");
 
     // From 10.2.22 a column's own check is the column's CheckExpression, so one the package does not declare is removed. The log has
     // to name it, also when the column is renamed.
@@ -284,6 +284,151 @@ public class CheckConstraintGatingTests
             Assert.That(LoggedColumnChanges(), Is.Zero, "the rename left nothing to modify");
             Assert.That(LiveCheckCount(), Is.EqualTo(1));
         });
+    }
+
+    // RENAME COLUMN leaves the check listed under the old column name, by which the server does not drop it (1091).
+    [TestCase("", "", "")]
+    [TestCase("`low`", "", " AND `qty` > `low`")]
+    [TestCase("", "`high`", " AND `qty` < `high`")]
+    // The package also changes the column, so its MODIFY takes the check along.
+    [TestCase("", "", "", "BIGINT")]
+    [TestCase("`low`", "", " AND `qty` > `low`", "BIGINT")]
+    // Also where the table keeps its undeclared checks.
+    [TestCase("", "", "", "BIGINT", true)]
+    [TestCase("`low`", "", " AND `qty` > `low`", "BIGINT", true)]
+    public void From1005_AnUndeclaredCheckOfAColumnRenamedByHand_IsRemoved_AndThePreviewNamesIt(string before, string after, string more, string type = "INT", bool kept = false)
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL{Sql(before)}, `qty` INT NULL CHECK (`qty` >= 0{more}){Sql(after)}, CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+        Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (1, 5)");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
+        static string Sql(string name) => name == "" ? "" : $", {name} INT NULL";
+        static string Json(string name, string type = "INT") => name == "" ? "" : $", {{ \"Name\": \"{name}\", \"DataType\": \"{type}\", \"Nullable\": true }}";
+        void Deploy(bool whatIf) => Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\",{(kept ? " \"DropCheckConstraintsRemovedFromProduct\": false," : "")} \"Engine\": \"InnoDB\", \"Columns\": [ "
+             + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }" + Json(before) + Json("`amount`", type) + Json(after)
+             + $" ], \"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+            Deploy(whatIf);
+            Assert.Multiple(() =>
+            {
+                Assert.That(LoggedCheckRemovals(whatIf, before + after == "" ? ".`amount`" : ""), Is.EqualTo(1), "the log names the check");
+                Assert.That(Scalar("SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%DROP CONSTRAINT%'"), Is.Zero, "not a statement the server refuses");
+                Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'constraint' AND ActionType = '{(whatIf ? "wouldDrop" : "dropped")}'"), Is.EqualTo(1), "the summary counts it once");
+                Assert.That(LiveCheckCount(), Is.EqualTo(whatIf ? 1 : 0));
+                Assert.That(Scalar($"SELECT COUNT(*) FROM `{_testDb}`.`{TableName}` WHERE `amount` = 5"), Is.EqualTo(1));
+            });
+        }
+    }
+
+    // The server does not drop a column's own check by name (1091), so with the column kept the check has to stay too.
+    [Test]
+    public void From10222_AKeptColumnThePackageDoesNotHave_KeepsItsOwnCheck()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)", ", CONSTRAINT `ck_extra` CHECK (`id` < 100)");
+
+        foreach (var whatIf in new[] { 1, 0 })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"DropColumnsRemovedFromProduct\": false, \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false } ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {whatIf}, 0, 0)");
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar("SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%DROP CONSTRAINT `qty`%'"), Is.Zero);
+                Assert.That(LiveCheckCount(), Is.EqualTo(1 + whatIf), "the table's own undeclared check still goes");
+            });
+        }
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    [Test]
+    public void From1005_AKeptCheckOfAColumnRenamedByHand_Stays_WhereNothingChangesTheColumn()
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
+
+        foreach (var whatIf in new[] { 1, 0 })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"DropCheckConstraintsRemovedFromProduct\": false, \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + "{ \"Name\": \"`id`\", \"DataType\": \"BIGINT\", \"Nullable\": false }, { \"Name\": \"`amount`\", \"DataType\": \"INT\", \"Nullable\": true } ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {whatIf}, 0, 0)");
+            Assert.Multiple(() =>
+            {
+                Assert.That(LoggedCheckRemovals(whatIf == 1, ""), Is.Zero);
+                Assert.That(LiveCheckCount(), Is.EqualTo(1));
+            });
+        }
+    }
+
+    [TestCase("`amount` >= 0")]
+    [TestCase("`amount` >= 1")]
+    public void From1005_ADeclaredCheckOfAColumnRenamedByHand_Stays_AndTheLogDoesNotSayItGoes(string declared)
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
+
+        foreach (var whatIf in new[] { 1, 0 })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + $"{{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }}, {{ \"Name\": \"`amount`\", \"DataType\": \"INT\", \"Nullable\": true, \"CheckExpression\": \"{declared}\" }} ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {whatIf}, 0, 0)");
+            Assert.Multiple(() =>
+            {
+                Assert.That(LoggedCheckRemovals(whatIf == 1, ""), Is.Zero);
+                Assert.That(LiveCheckCount(), Is.EqualTo(1));
+            });
+        }
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `amount`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    [Test]
+    public void From1005_AJsonColumnRenamedByHand_KeepsTheServersOwnCheck_AndThePreviewDoesNotSayItGoes()
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, `qty` JSON NULL, CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `doc`");
+
+        foreach (var whatIf in new[] { 1, 0 })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"`doc`\", \"DataType\": \"JSON\", \"Nullable\": true } ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {whatIf}, 0, 0)");
+            Assert.Multiple(() =>
+            {
+                Assert.That(Scalar("SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND (Message LIKE '%drop its CHECK%' OR Message LIKE '%drops its CHECK%' OR Message LIKE '%DROP CONSTRAINT%')"), Is.Zero);
+                Assert.That(LiveCheckCount(), Is.EqualTo(1));
+            });
+        }
+    }
+
+    // The deploy has renamed the columns when it writes the line, and the preview has not.
+    [Test]
+    public void From10222_TheRemovedCheckOfARenamedColumn_ReadsAlikeInThePreviewAndTheDeploy()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, `low` INT NULL, `qty` INT NULL CHECK (`qty` >= `low`), CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+            Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"`floor`\", \"OldName\": \"`low`\", \"DataType\": \"INT\", \"Nullable\": true }, "
+                 + "{ \"Name\": \"`amount`\", \"OldName\": \"`qty`\", \"DataType\": \"INT\", \"Nullable\": true } ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
+            Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message = "
+                               + $"'  `{TableName}`.`amount` (renamed from `qty`) {(whatIf ? "would drop" : "drops")} its CHECK (`amount` >= `floor`), which the package does not declare'"), Is.EqualTo(1));
+        }
     }
 
     // The renamed column's check reads another column that is renamed too.
