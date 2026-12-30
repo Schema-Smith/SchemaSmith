@@ -72,6 +72,7 @@ public class GeneratedScriptContentTests
     [
         new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = '~';\nMERGE INTO t USING (\n  SELECT [Id]\n    FROM OPENJSON(@v_json)\n    WITH (\n [Id] INT)\n) AS Source" },
         new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'~';\r\nMERGE INTO t USING (\r\n  SELECT [Id]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n [Id] INT)\r\n) AS Source" },
+        new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'~';\r\nSELECT * INTO #v_ss_Source FROM (\r\n  SELECT [Id]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n [Id] INT)\r\n) AS Source;" },
         new object[] { Platform.PostgreSQL, "DO $$\nDECLARE\n  v_json JSON = '~';\nBEGIN\nWITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT 1" },
         new object[] { Platform.MySQL, "SET @json_data = '~';\n\nINSERT INTO t SELECT * FROM JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (Id INT PATH '$.Id')) AS jt" },
         new object[] { Platform.MariaDb, "SET @json_data = '~';\n\nINSERT INTO t SELECT JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].Id')) FROM _ss_seq" },

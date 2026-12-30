@@ -23,7 +23,10 @@ internal static class UnwritableColumns
         var found = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var column in columns ?? [])
         {
-            var type = (column.DataType ?? "").Split('.')[^1].Trim().Trim('[', ']', '"').ToLowerInvariant();
+            var type = (column.DataType ?? "").Split('.')[^1].Trim();
+            // An array of such a type is delivered as its text.
+            if (platform.GetBasePlatform() == Platform.PostgreSQL && type.EndsWith(']')) continue;
+            type = type.Trim('[', ']', '"').ToLowerInvariant();
             if (platform.GetBasePlatform() switch
                 {
                     Platform.SqlServer => type == "sql_variant",

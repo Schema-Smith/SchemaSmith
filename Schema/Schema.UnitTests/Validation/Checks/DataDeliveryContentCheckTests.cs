@@ -106,6 +106,9 @@ public class DataDeliveryContentCheckTests
     [TestCase(Platform.SqlServer, "ROWVERSION", false)]
     [TestCase(Platform.SqlServer, "MONEY", false)]
     [TestCase(Platform.PostgreSQL, "money", true)]
+    [TestCase(Platform.PostgreSQL, "pg_catalog.money", true)]
+    [TestCase(Platform.PostgreSQL, "money[]", false)]
+    [TestCase(Platform.PostgreSQL, "path ARRAY", false)]
     [TestCase(Platform.PostgreSQL, "point", false)]
     [TestCase(Platform.MySQL, "PATH", false)]
     public void AValueForAColumnADeliveryCannotWrite_IsAnError(Platform platform, string type, bool found)
