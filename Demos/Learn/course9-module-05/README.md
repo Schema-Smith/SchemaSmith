@@ -290,6 +290,7 @@ form, with the publish options spelled out.
 LEARN_CONTAINER=learn-postgres-replica ../lab-sql.sh postgres catalog_repl "DROP SUBSCRIPTION billing_sub"
 rm -rf postgres/extracted
 bash -c '. ../lab-sql.sh && lab_remove_db postgres catalog_repl'
+../lab-sql.sh postgres postgres "DROP ROLE IF EXISTS pub_reader"
 ```
 
 ```bash
