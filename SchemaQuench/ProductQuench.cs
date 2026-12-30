@@ -850,7 +850,7 @@ public class ProductQuench
 
     private bool RefuseUnresolvedGateTokens(IEnumerable<Template> templates)
     {
-        var messages = UnresolvedGateTokens.Find(_product, templates);
+        var messages = UnresolvedGateTokens.Find(_product, templates).Select(t => t.Message).ToList();
         return messages.Count > 0
                && RefuseBeforeAnyChange([.. messages, "Nothing was changed. Define each token named above, or correct the expression: left as text it would be compared as text."]);
     }
