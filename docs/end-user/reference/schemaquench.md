@@ -1688,9 +1688,11 @@ SQL Server and MySQL and MariaDB also stop for a `NULL` in a column that becomes
 - When stored rows break it, it still comes back, guards every row written from then on, and the log warns about it.
 - When the table it references has no key for it at that point, or its two columns do not match because the deploy stopped between them, the log names the key. It stays recorded in `RebuildSetAsideForeignKeys`, and the next deploy that succeeds adds it.
 
-The same holds on every engine for the foreign keys a [table rebuild](configuration.md#rebuildpolicy) takes off.
+The same holds on every engine for the foreign keys other tables hold against a table that is [rebuilt](configuration.md#rebuildpolicy). The rebuilt table's own foreign keys are not put back when the deploy fails: the next deploy that succeeds adds them.
 
 > **Rows written meanwhile:** a count sees the rows that are there when it runs. A row another session writes between the count and the change is not seen, and can still make the change fail after the key came off. Stop writes to the table for the deploy where that matters.
+
+> **SQL Server: the key is off for part of the deploy.** A key or unique index on a changing column comes off for the change and is created again in a later step, the one that adds missing indexes and constraints. The same holds for a check constraint on a column that gains or loses `IDENTITY`, or that [changes online](configuration.md#onlineapply). A duplicate row written in between is accepted, and the deploy then fails. Stop writes to the table for the whole deploy. After a failed deploy, check the table's keys before writes resume. To repair it, delete the duplicate rows and deploy again.
 
 **What the log says.** `--WhatIf` prints the same count as a warning that begins `Would refuse`, and changes nothing. It counts only where a deploy counts first; a replacement made in one transaction or statement is tried only by the deploy.
 
@@ -1738,7 +1740,7 @@ The script runs once per database, and does nothing in a new one, whose keys do 
 
 ### Moving rows the old key refuses
 
-A script in the `BetweenTablesAndKeys` slot runs while the old key or constraint is still in force. Most data fixes do not notice: they correct rows for the new rule. One that writes rows the *old* rule refuses, such as a second row per customer when the unique key grows from `customer_id` to `customer_id, region`, has to take the old one off itself:
+A script in the `BetweenTablesAndKeys` slot runs while the old key or constraint is still in force, apart from the two exceptions at the end of this section. Most data fixes do not notice: they correct rows for the new rule. One that writes rows the *old* rule refuses, such as a second row per customer when the unique key grows from `customer_id` to `customer_id, region`, has to take the old one off itself:
 
 ```sql
 -- BetweenTablesAndKeys/010_SplitByRegion.sql (SQL Server)
@@ -1750,6 +1752,8 @@ SELECT customer_id, 'EU', name FROM dbo.Customer WHERE region = 'US';
 ```
 
 The deploy then finds the declared key missing and creates it. From the script's drop until then the table has no such key, and if the rows refuse the new one it stays that way until they are corrected.
+
+**Where the old key is already off.** A table this deploy has [rebuilt](configuration.md#rebuildpolicy) has no unique index, check constraint or foreign key of its own yet, on SQL Server and PostgreSQL no primary key, and on PostgreSQL no exclusion constraint. On MariaDB a column's own check (`CheckExpression`) is there. On SQL Server, a key or unique index on a column whose definition this deploy changes is off as well. So is a check constraint on a column that gains or loses `IDENTITY` or that changes online. On SQL Server, MySQL and MariaDB, a foreign key that came off for a column change is off too. A script in this slot can write a row there that breaks one of them, and the deploy then fails.
 
 ---
 

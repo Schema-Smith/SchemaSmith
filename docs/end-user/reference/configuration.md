@@ -994,6 +994,7 @@ guessing:
 
 - It needs roughly **twice the table’s space** while the copy exists.
 - It **holds a lock for the duration of the copy**. On a large table that is not a short operation.
+- **The rebuilt table is without its unique indexes, its check constraints and its own foreign keys until later steps of the same deploy**, on SQL Server and PostgreSQL without its primary key too, and on PostgreSQL without its exclusion constraints. On MariaDB a column's own check (`CheckExpression`) stays in place. A row that breaks one of them is accepted in between, and the deploy then fails because the constraint cannot be created. Stop writes to a table for the whole deploy when it is rebuilt. After a failed deploy that rebuilt a table, check its keys and constraints before writes resume. To repair it, remove the rows that break a key or constraint and deploy again.
 - Objects SchemaSmith does not manage — triggers and indexes you did not declare — live on the old
   table and do **not** survive. An in-place alter would have preserved them. Declared objects are
   rebuilt normally. On SQL Server and PostgreSQL the table's grants, owner and comments or extended properties are carried across.
