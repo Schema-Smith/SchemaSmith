@@ -107,7 +107,8 @@ IF SchemaSmith.fn_ServerMajorVersion() >= 13
 -- outer CONVERT(NVARCHAR(10), ...) keeps the branch statically typed like its siblings.
 IF SchemaSmith.fn_ServerMajorVersion() >= 14
   EXEC sp_executesql N'
-    SELECT @p_RetentionText = CASE WHEN st.temporal_type = 2 AND st.history_retention_period_unit_desc <> ''INFINITE''
+    SELECT @p_RetentionText = CASE WHEN st.temporal_type = 2 AND st.history_retention_period_unit_desc = ''INFINITE'' THEN ''INFINITE''
+                                    WHEN st.temporal_type = 2
                                     THEN CAST(st.history_retention_period AS NVARCHAR(10)) + '' '' +
                                          CASE st.history_retention_period_unit_desc
                                            WHEN ''DAY'' THEN ''DAYS'' WHEN ''WEEK'' THEN ''WEEKS'' WHEN ''MONTH'' THEN ''MONTHS'' WHEN ''YEAR'' THEN ''YEARS''

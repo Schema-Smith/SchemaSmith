@@ -128,6 +128,7 @@ The JSON schema can enforce shape, but it can't confirm that a foreign key actua
 | `SS-TBL-002` | Warning | A `RebuildPolicy` sets a `Threshold` while its `Mode` is not `"THRESHOLD"`, so the threshold is ignored. An omitted `Mode` defaults to `"NEVER"`, so `{ "Threshold": 50 }` on its own means *never rebuild* — and, replacing the inherited policy, can block rebuilds an outer level asked for. |
 | `SS-TBL-003` | Error | A SQL Server table declares `EdgeConstraints` but its `GraphType` is not `"Edge"`; only an edge table can carry one. |
 | `SS-TBL-004` | Warning | An edge constraint clause names a table the package does not declare as a node table, so the deploy succeeds only if one already exists on the target. |
+| `SS-TBL-005` | Error | A table file has no `Columns`, or an empty list. The deploy refuses it, because it would read that as every column removed. A SQL Server graph table may have none of its own, and a template with `IndexOnlyTableQuenches` does not declare them. |
 | `SS-RLS-001` | Warning | PostgreSQL — a table sets `RowLevelSecurity` but declares no `Policies`. PostgreSQL returns no rows to anyone except the table owner until a permissive policy exists, so this locks the table rather than restricting it. |
 | `SS-RLS-002` | Warning | PostgreSQL — a table declares `Policies` but does not set `RowLevelSecurity`, so the policies are created and enforced against nothing. |
 | `SS-RI-001` | Error | PostgreSQL — a table sets `ReplicaIdentity` to `INDEX` but declares no `ReplicaIdentityIndex`, so there is no index to carry the identity. |

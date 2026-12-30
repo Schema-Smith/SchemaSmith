@@ -20,6 +20,7 @@ using Schema.Domain.SqlServer;
 using Schema.Checkpointing;
 using Schema.Isolators;
 using Schema.Utility;
+using Schema.Validation.Checks;
 using SchemaQuench.Settings;
 using Schema.Domain.Settings;
 using Schema.Settings;
@@ -834,6 +835,12 @@ public class ProductQuench
         return messages.Count > 0 && ServerFoldsNames() && RefuseBeforeAnyChange(messages);
     }
 
+    private bool RefuseTablesWithoutColumns(IEnumerable<Template> templates)
+    {
+        var messages = templates.SelectMany(t => CoherenceCheck.TablesWithoutColumns(t).Select(table => $"Template '{t.Name}': table {table.Name} declares no columns")).ToList();
+        return messages.Count > 0 && RefuseBeforeAnyChange([.. messages, $"Nothing was changed. {CoherenceCheck.NoColumnsRemedy}"]);
+    }
+
     private bool RefuseUnresolvedGateTokens(IEnumerable<Template> templates)
     {
         var messages = UnresolvedGateTokens.Find(_product, templates);
@@ -1055,7 +1062,7 @@ public class ProductQuench
             foreach (var line in PackageSettings.Changes(_config, _product, templatesInScope))
                 _progressLog.Info(line);
             // Before the table scope: what a deploy would refuse is refused in a scoped preview too.
-            if (RefuseUnresolvedGateTokens(templatesInScope) || RefuseFoldedTableNameCollisions(templatesInScope)) return;
+            if (RefuseTablesWithoutColumns(templatesInScope) || RefuseUnresolvedGateTokens(templatesInScope) || RefuseFoldedTableNameCollisions(templatesInScope)) return;
 
             if (!TryApplyTableScope(templatesInScope, out templatesInScope))
                 return;

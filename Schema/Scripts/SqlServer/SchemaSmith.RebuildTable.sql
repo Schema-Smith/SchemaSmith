@@ -290,6 +290,10 @@ BEGIN
   IF OBJECT_ID('tempdb..#IndexesOfAnotherSpelling') IS NOT NULL
     INSERT INTO #RebuildOtherSpelling SELECT [IndexName] FROM #IndexesOfAnotherSpelling WITH (NOLOCK)
      WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @v_SchemaRaw AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @v_TableRaw
+  -- A primary key the package leaves out is kept too.
+  IF OBJECT_ID('tempdb..#KeptPrimaryKeys') IS NOT NULL
+    INSERT INTO #RebuildOtherSpelling SELECT [IndexName] FROM #KeptPrimaryKeys WITH (NOLOCK)
+     WHERE SchemaSmith.fn_StripBracketWrapping([Schema]) = @v_SchemaRaw AND SchemaSmith.fn_StripBracketWrapping([TableName]) = @v_TableRaw
   DECLARE @v_DropRemovedIndexes BIT = @p_DropIndexesRemovedFromProduct
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL
      AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = @v_SchemaBr AND t.[Name] = @v_TableBr AND t.[DropIndexesRemovedFromProduct] = 0)

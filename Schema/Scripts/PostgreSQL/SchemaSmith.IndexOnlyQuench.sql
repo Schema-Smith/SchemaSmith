@@ -39,8 +39,8 @@ BEGIN
            elem ->> 'Name' AS "Name",
            COALESCE(elem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
            COALESCE(elem ->> 'OldName', '') AS "OldName",
-           COALESCE((elem ->> 'RowLevelSecurity')::BOOLEAN, false) AS "RowLevelSecurity",
-           COALESCE((elem ->> 'ForceRowLevelSecurity')::BOOLEAN, false) AS "ForceRowLevelSecurity",
+           (elem ->> 'RowLevelSecurity')::BOOLEAN AS "RowLevelSecurity",
+           (elem ->> 'ForceRowLevelSecurity')::BOOLEAN AS "ForceRowLevelSecurity",
            LOWER(COALESCE(elem ->> 'AccessMethod', '') COLLATE "C") AS "AccessMethod",
            COALESCE(elem ->> 'PersistenceType', '') AS "PersistenceType",
            -- ReplicaIdentityQuench runs immediately after this procedure in the SAME emitted batch
@@ -207,6 +207,7 @@ BEGIN
     -- #508: a filter the engine already holds in its own words is recorded, not rebuilt.
     CALL "SchemaSmith"."ExpressionMapAdopt"(p_WhatIf);
     CALL "SchemaSmith"."BuildExistingIndexesSnapshot"();
+    CALL "SchemaSmith"."KeepUndeclaredPrimaryKeys"(p_DropUnknownIndexes);
 
     -- #242. A partial index's predicate is compared in more than one place (the drop/modify election and the
     -- rename join), and PostgreSQL never renders it the way it was authored. Neutralise the difference ONCE, in

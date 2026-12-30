@@ -49,6 +49,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _noteColumnIn.Clear();
         _settingsOff.Clear();
         _gates.Clear();
+        _columnsOfPb = null;
         _expectedExit = 0;
         Db = $"shareddb_{Guid.NewGuid():N}"[..20];
         _root = Path.Join(Path.GetTempPath(), $"SharedDb_{Guid.NewGuid():N}");
@@ -159,6 +160,27 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_a"]));
 
         Assert.That(Scalar(Db, $"SELECT note FROM {Qualified("p_a")}"), Is.EqualTo("and me"));
+    }
+
+    // Such a table was taken for one the package no longer declares, or for one whose columns it no longer declares.
+    [TestCase("missing")]
+    [TestCase("empty")]
+    public void ATableFileWithoutColumns_IsRefused_BeforeAnyTableChanges(string columns)
+    {
+        Deploy("v1", ("Main", ["p_a", "p_b"]));
+        AddRow("p_b");
+        _columnsOfPb = columns;
+        _noteColumnIn.Add("Main");
+        _expectedExit = 2;
+
+        Deploy("v2", ("Main", ["p_a", "p_b"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Scalar(Db, $"SELECT code FROM {Qualified("p_b")}"), Is.Not.Null, "the table keeps its columns and rows");
+            Assert.That(ErrorsNaming("declares no columns"), Has.Some.Contains("p_b"));
+            Assert.That(() => Scalar(Db, $"SELECT COUNT(note) FROM {Qualified("p_a")}"), Throws.Exception, "the other table did not change either");
+        });
     }
 
     // Linux keeps the two folders apart, and the table in the second one was dropped as no longer declared.
@@ -336,6 +358,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
     private string? _matchesNothing;
     private readonly System.Collections.Generic.HashSet<string> _noteColumnIn = [];
     private readonly System.Collections.Generic.Dictionary<string, string> _gates = [];
+    private string? _columnsOfPb;
     private int _expectedExit;
 
     private string TableJsonIn(string template, string table)
@@ -348,6 +371,8 @@ public abstract class TemplatesSharingADatabaseSharedTests
             note["Name"] = note["Name"]!.ToString().Replace("code", "note");
             columns.Add(note);
         }
+        if (table == "p_b" && _columnsOfPb == "missing") json.Remove("Columns");
+        if (table == "p_b" && _columnsOfPb == "empty") json["Columns"] = new Newtonsoft.Json.Linq.JArray();
         if (_gates.TryGetValue(template, out var gate)) json["ShouldApplyExpression"] = gate;
         return json.ToString();
     }

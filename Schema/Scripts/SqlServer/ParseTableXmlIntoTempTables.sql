@@ -39,7 +39,7 @@
   SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
          [Schema] = SchemaSmith.fn_SafeBracketWrap(t.value('(Schema/text())[1]', 'NVARCHAR(500)')), [Name] = SchemaSmith.fn_SafeBracketWrap(t.value('(Name/text())[1]', 'NVARCHAR(500)')), [CompressionType] = ISNULL(NULLIF(RTRIM(t.value('(CompressionType/text())[1]', 'NVARCHAR(100)')), ''), 'NONE'),
          [XmlCompression] = ISNULL(t.value('(XmlCompression/text())[1]', 'BIT'), 0),
-         [IsTemporal] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(IsTemporal/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
+         [IsTemporal] = CONVERT(BIT, CASE LOWER(t.value('(IsTemporal/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0),
          -- History table identity/retention -- see JSON twin (schema/name left NULL when absent, retention
          -- normalized to a canonical plural-unit form so it compares like-for-like with the live state).
          [HistoryTableSchema] = SchemaSmith.fn_SafeBracketWrap(t.value('(HistoryTableSchema/text())[1]', 'NVARCHAR(500)')),
@@ -117,6 +117,22 @@
     [WasTrusted] BIT NOT NULL,
     [WasEnabled] BIT NOT NULL
   )
+
+  -- The masks the server has, for the columns that do not say. Filled, with what a table leaves out about versioning, here.
+  IF OBJECT_ID('tempdb..#LiveMasks') IS NOT NULL DROP TABLE #LiveMasks
+  CREATE TABLE #LiveMasks ([Schema] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [ColumnName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL,
+                           [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
+  EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'tables'
+  UPDATE #TableDefinitions SET [IsTemporal] = 0 WHERE [IsTemporal] IS NULL
+
+  IF EXISTS (SELECT 1 FROM #LiveMasks)
+    UPDATE m
+      SET [Undeclared] = 1
+      FROM #LiveMasks m
+      JOIN #TableDefinitions t ON t.[Schema] = m.[Schema] AND t.[Name] = m.[TableName]
+      CROSS APPLY t.[TableXml].nodes('/Table/Columns') AS Y(col)
+      WHERE col.exist('DataMaskFunction') = 0
+        AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)')), SchemaSmith.fn_StripBracketWrapping(col.value('(OldName/text())[1]', 'NVARCHAR(500)')))
 
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
   SELECT [Schema], [Name], [CompressionType], [XmlCompression], [IsTemporal], [PeriodStart] = CAST(NULL AS NVARCHAR(200)), [PeriodStartType] = CAST(NULL AS NVARCHAR(100)), [PeriodStartHidden] = CAST(NULL AS BIT), [PeriodEnd] = CAST(NULL AS NVARCHAR(200)), [PeriodEndType] = CAST(NULL AS NVARCHAR(100)), [PeriodEndHidden] = CAST(NULL AS BIT), [HistoryTableSchema], [HistoryTableName], [HistoryRetentionPeriod], [FileGroup], [PartitionScheme], [PartitionColumn], [FileStreamFileGroup], [TextImageFileGroup], [UpdateFillFactor], [EnableCDC], [CdcFilegroup], [CdcSupportsNetChanges], [CdcIndexName], [EnableChangeTracking], [TrackColumnsUpdated], [GraphType], [Ledger], [MemoryOptimized], [Durability], [OldName], [VariantName],
@@ -212,7 +228,13 @@
       [BackfillExistingRows] = CONVERT(BIT, CASE LOWER(col.value('(BackfillExistingRows/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [AnsiPadding] = CONVERT(BIT, CASE LOWER(col.value('(AnsiPadding/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
       [Collation] = col.value('(Collation/text())[1]', 'NVARCHAR(500)'),
-      [DataMaskFunction] = col.value('(DataMaskFunction/text())[1]', 'NVARCHAR(500)'),
+      -- See the JSON twin: left out, the column keeps the live mask.
+      [DataMaskFunction] = CASE WHEN col.exist('DataMaskFunction') = 1 OR col.value('(ComputedExpression/text())[1]', 'NVARCHAR(MAX)') IS NOT NULL
+                                     OR ISNULL(UPPER(col.value('(EncryptionType/text())[1]', 'NVARCHAR(100)')), 'NONE') <> 'NONE'
+                                THEN col.value('(DataMaskFunction/text())[1]', 'NVARCHAR(500)')
+                                ELSE (SELECT TOP 1 m.[MaskFunction] FROM #LiveMasks m
+                                       WHERE m.[Schema] = t.[Schema] AND m.[TableName] = t.[Name]
+                                         AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)')), SchemaSmith.fn_StripBracketWrapping(col.value('(OldName/text())[1]', 'NVARCHAR(500)')))) END,
       [EncryptionType] = col.value('(EncryptionType/text())[1]', 'NVARCHAR(100)'),
       [EncryptionKey] = col.value('(EncryptionKey/text())[1]', 'NVARCHAR(500)'),
       [EncryptionAlgorithm] = col.value('(EncryptionAlgorithm/text())[1]', 'NVARCHAR(500)'),
@@ -230,6 +252,8 @@
                            WHERE RTRIM(ISNULL([ShouldApplyExpression], '')) <> ''
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   EXEC(@v_SQL)
+
+  IF EXISTS (SELECT 1 FROM #LiveMasks) EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'columns'
 
   -- The declared period columns go onto their table row and off #Columns, so no ordinary column pass sees them.
   IF EXISTS (SELECT 1 FROM #Columns WITH (NOLOCK) WHERE UPPER([GeneratedAlways] COLLATE Latin1_General_BIN2) IN ('ROWSTART', 'ROWEND')) EXEC SchemaSmith.LiftPeriodColumns

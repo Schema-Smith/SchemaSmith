@@ -59,6 +59,7 @@ BEGIN
         Starts VARCHAR(64),
         Ends VARCHAR(64),
         Status VARCHAR(20) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin,
+        StatusKept TINYINT NOT NULL DEFAULT 0,
         Preserve TINYINT,
         Comment TEXT,
         TimeZone VARCHAR(64),
@@ -86,11 +87,11 @@ BEGIN
         SELECT SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Name'))),
                SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Definition'))),
                UPPER(COALESCE(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].ScheduleType')))) COLLATE utf8mb4_bin, ''), 'EVERY')),
-               SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Interval'))),
+               COALESCE(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Interval')))), ''), '1 DAY'),
                SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].ExecuteAt'))),
                SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Starts'))),
                SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Ends'))),
-               UPPER(COALESCE(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Status')))) COLLATE utf8mb4_bin, ''), 'ENABLE')),
+               UPPER(NULLIF(TRIM(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Status')))) COLLATE utf8mb4_bin, '')),
                COALESCE(SchemaSmith_JsonScalarInt(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Preserve'))), 0),
                COALESCE(SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Description'))),
                         SchemaSmith_JsonScalarStr(JSON_EXTRACT(p_EventDefinitions, CONCAT('$[', v_idx, '].Comment')))),
@@ -108,6 +109,23 @@ BEGIN
         END IF;
         SET v_idx = v_idx + 1;
     END WHILE;
+
+    -- A Status left out keeps the one the event has, so an event switched off on the server stays off. The server itself
+    -- switches off a one-time event that has run: that is not a choice to keep, and a new time makes it run again.
+    UPDATE _SchemaSmith_Events e
+      JOIN INFORMATION_SCHEMA.EVENTS ie
+        ON ie.EVENT_SCHEMA = p_DatabaseName AND SchemaSmith_IdentifierKey(ie.EVENT_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName)
+       AND CONVERT(ie.EVENT_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
+       SET e.Status = CASE WHEN ie.STATUS = 'ENABLED' THEN 'ENABLE' WHEN ie.STATUS = 'DISABLED' THEN 'DISABLE' ELSE 'DISABLE ON SLAVE' END,
+           e.StatusKept = CASE WHEN ie.STATUS = 'ENABLED' OR (ie.EXECUTE_AT IS NOT NULL AND ie.LAST_EXECUTED IS NOT NULL) THEN 0 ELSE 1 END
+     WHERE e.Status IS NULL
+       AND NOT (ie.STATUS = 'DISABLED' AND ie.EXECUTE_AT IS NOT NULL AND ie.LAST_EXECUTED IS NOT NULL
+                AND (e.ScheduleType <> 'AT' OR CAST(ie.EXECUTE_AT AS CHAR) <> CONVERT(COALESCE(e.ExecuteAt, '') USING utf8mb4) COLLATE utf8mb4_general_ci));
+    UPDATE _SchemaSmith_Events SET Status = 'ENABLE' WHERE Status IS NULL;
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  WARNING: Kept event ', p_DatabaseName, '.', Name, ' switched off (', Status,
+                                       '): the package does not set it. "Status": "', Status, '" declares it, "Status": "ENABLE" switches it on')
+          FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND StatusKept = 1 ORDER BY Id;
 
     -- Refuse what is still outside the vocabulary after trimming and upper-casing, rather than guess. The DDL below
     -- reads "not AT" as EVERY and "not DISABLE..." as ENABLE -- the two directions that make an event RUN -- and
@@ -144,7 +162,7 @@ BEGIN
         'CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '` ON SCHEDULE ',
         CASE WHEN ScheduleType = 'AT'
              THEN CONCAT('AT ''', COALESCE(ExecuteAt, ''), '''')
-             ELSE CONCAT('EVERY ', COALESCE(`Interval`, '1 DAY'),
+             ELSE CONCAT('EVERY ', `Interval`,
                          CASE WHEN NULLIF(Starts, '') IS NOT NULL THEN CONCAT(' STARTS ''', Starts, '''') ELSE '' END,
                          CASE WHEN NULLIF(Ends, '') IS NOT NULL THEN CONCAT(' ENDS ''', Ends, '''') ELSE '' END)
              END,

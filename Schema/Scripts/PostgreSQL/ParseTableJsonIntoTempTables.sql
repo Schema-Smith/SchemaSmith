@@ -30,8 +30,8 @@
            CASE WHEN (elem ->> 'OldName') LIKE '"%"' AND LENGTH(elem ->> 'OldName') > 1
                 THEN REPLACE(SUBSTRING((elem ->> 'OldName'), 2, LENGTH(elem ->> 'OldName') - 2), '""', '"')
                 ELSE COALESCE(elem ->> 'OldName', '') END AS "OldName",
-           COALESCE((elem ->> 'RowLevelSecurity')::BOOLEAN, false) AS "RowLevelSecurity",
-           COALESCE((elem ->> 'ForceRowLevelSecurity')::BOOLEAN, false) AS "ForceRowLevelSecurity",
+           (elem ->> 'RowLevelSecurity')::BOOLEAN AS "RowLevelSecurity",
+           (elem ->> 'ForceRowLevelSecurity')::BOOLEAN AS "ForceRowLevelSecurity",
            LOWER(COALESCE(elem ->> 'AccessMethod', '') COLLATE "C") AS "AccessMethod",
            -- Empty means "placement not managed here", NOT "the database default" -- the FileGroup
            -- contract. Treating unset as the default fails every object a DBA placed elsewhere on its
@@ -545,9 +545,9 @@
            elem ->> 'Schema' AS "TableSchema",
            elem ->> 'Name' AS "TableName",
            pelem ->> 'Name' AS "Name",
-           UPPER(COALESCE(pelem ->> 'Permissive', 'PERMISSIVE') COLLATE "C") AS "Permissive",
+           UPPER(NULLIF(pelem ->> 'Permissive', '') COLLATE "C") AS "Permissive",
            UPPER(COALESCE(pelem ->> 'Command', 'ALL') COLLATE "C") AS "Command",
-           COALESCE(NULLIF(pelem ->> 'Roles', ''), 'PUBLIC') AS "Roles",
+           NULLIF(pelem ->> 'Roles', '') AS "Roles",
            COALESCE(pelem ->> 'UsingExpression', '') AS "UsingExpression",
            COALESCE(pelem ->> 'WithCheckExpression', '') AS "WithCheckExpression",
            COALESCE(pelem ->> 'ShouldApplyExpression', '') AS "ShouldApplyExpression",
@@ -562,3 +562,4 @@
       WHERE NULLIF("ShouldApplyExpression", '') IS NOT NULL;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, false);
 
+    CALL "SchemaSmith"."KeepUndeclaredProtections"();

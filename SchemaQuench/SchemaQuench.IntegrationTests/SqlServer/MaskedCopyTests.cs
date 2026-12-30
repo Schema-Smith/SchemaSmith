@@ -59,7 +59,7 @@ public class MaskedCopyTests : ObjectScriptDeployFixture
     private const string Email = """{ "Name": "[email]", "DataType": "VARCHAR(40)", "Nullable": true, "DataMaskFunction": "email()" }""";
     private const string Unpadded = """{ "Name": "[email]", "DataType": "VARCHAR(40)", "Nullable": true, "DataMaskFunction": "email()", "AnsiPadding": false }""";
     private const string Longer = """{ "Name": "[email]", "DataType": "VARCHAR(60)", "Nullable": true, "DataMaskFunction": "email()" }""";
-    private const string LongerNoMask = """{ "Name": "[email]", "DataType": "VARCHAR(60)", "Nullable": true, "AnsiPadding": false }""";
+    private const string LongerNoMask = """{ "Name": "[email]", "DataType": "VARCHAR(60)", "Nullable": true, "AnsiPadding": false, "DataMaskFunction": "" }""";
     private const string N = """, { "Name": "[n]", "DataType": "INT", "Nullable": true }""";
     private const string WideN = """, { "Name": "[n]", "DataType": "BIGINT", "Nullable": true }""";
     private const string Seq = """{ "Name": "[seq]", "DataType": "INT IDENTITY(1,1)", "Nullable": false, "DataMaskFunction": "default()" }""";

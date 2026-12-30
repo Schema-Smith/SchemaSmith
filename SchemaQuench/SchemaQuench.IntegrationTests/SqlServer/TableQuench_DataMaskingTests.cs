@@ -83,14 +83,14 @@ EXEC sp_addextendedproperty @name = N'ProductName', @value = '{productName}', @l
         cmd.CommandText = $"SELECT COUNT(*) FROM sys.masked_columns WHERE [object_id] = OBJECT_ID('dbo.{tableName}') AND [name] = 'SSN'";
         Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1), "Masking should exist before quench");
 
-        // Quench without data mask — should remove it
+        // An empty DataMaskFunction takes the mask off; one left out keeps it
         var json = $$"""
 {
     "Schema": "[dbo]",
     "Name": "[{{tableName}}]",
     "Columns": [
         {"Name": "[Id]", "DataType": "INT", "Nullable": false},
-        {"Name": "[SSN]", "DataType": "NVARCHAR(11)", "Nullable": false}
+        {"Name": "[SSN]", "DataType": "NVARCHAR(11)", "Nullable": false, "DataMaskFunction": ""}
     ]
 }
 """;

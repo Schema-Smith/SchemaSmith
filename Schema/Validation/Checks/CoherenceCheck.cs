@@ -76,6 +76,7 @@ public sealed class CoherenceCheck : ISchemaCheck
     private const string IgnoredThresholdCode = "SS-TBL-002";
     private const string EdgeConstraintTableKindCode = "SS-TBL-003";
     private const string EdgeConstraintNodeCode = "SS-TBL-004";
+    private const string NoColumnsCode = "SS-TBL-005";
     private const string RlsWithoutPoliciesCode = "SS-RLS-001";
     private const string PoliciesWithoutRlsCode = "SS-RLS-002";
     private const string ReplicaIdentityIndexMissingCode = "SS-RI-001";
@@ -185,6 +186,7 @@ public sealed class CoherenceCheck : ISchemaCheck
         [IgnoredThresholdCode] = WarningLevel,
         [EdgeConstraintTableKindCode] = ErrorLevel,
         [EdgeConstraintNodeCode] = WarningLevel,
+        [NoColumnsCode] = ErrorLevel,
         [RlsWithoutPoliciesCode] = WarningLevel,
         [PoliciesWithoutRlsCode] = WarningLevel,
         [ReplicaIdentityIndexMissingCode] = ErrorLevel,
@@ -268,6 +270,10 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(template.LoadNotices.Select(n => new Finding(Severity.Warning, n.Code, Category, n.Location, n.Message)));
 
         foreach (var template in ctx.Templates)
+            findings.AddRange(TablesWithoutColumns(template).Select(t => new Finding(Severity.Error, NoColumnsCode, Category,
+                $"Template '{template.Name}' / Table '{t.Name}'", $"Table '{t.Name}' declares no columns. {NoColumnsRemedy}")));
+
+        foreach (var template in ctx.Templates)
             findings.AddRange(CheckForeignKeyNameReuse(template, ctx.Product));
 
         foreach (var template in ctx.Templates)
@@ -277,7 +283,7 @@ public sealed class CoherenceCheck : ISchemaCheck
             findings.AddRange(IdentifierLengthFindings(ModeledObjectNamedParts(template), $"Template '{template.Name}'", ctx.Product.Platform));
 
         foreach (var template in ctx.Templates)
-        foreach (var table in template.Tables)
+        foreach (var table in template.Tables.Where(t => t.Columns != null))
         {
             var location = $"Template '{template.Name}' / Table '{table.Name}'";
 
@@ -331,6 +337,18 @@ public sealed class CoherenceCheck : ISchemaCheck
 
         return findings;
     }
+
+    public const string NoColumnsRemedy = "A deploy would read that as every column removed. Give the file its Columns, or remove the file if the table should go.";
+
+    /// <summary>
+    /// The tables of <paramref name="template"/> whose file has no Columns, or an empty list. A graph table may have none of
+    /// its own, and under IndexOnlyTableQuenches the columns belong to someone else.
+    /// </summary>
+    public static IEnumerable<Table> TablesWithoutColumns(Template template) =>
+        template.Tables.Where(t => !template.IndexOnlyTableQuenches && t.Columns is not { Count: > 0 } && !IsGraphTable(t));
+
+    private static bool IsGraphTable(Table table) => table is SqlServerTable { GraphType: { } type }
+        && (type.Equals("Node", StringComparison.OrdinalIgnoreCase) || type.Equals("Edge", StringComparison.OrdinalIgnoreCase));
 
     // MariaDB names foreign keys per table from 12.1 and per database before it.
     private const int MariaDbPerTableForeignKeyNames = 1201;

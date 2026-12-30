@@ -964,6 +964,10 @@ BEGIN TRY
   SELECT TOP 0 [Schema] = CAST('' AS NVARCHAR(500)), [TableName] = CAST('' AS NVARCHAR(500)), [IndexName] = CAST('' AS NVARCHAR(500))
     INTO #IndexesToDropForColumnChanges
 
+  IF OBJECT_ID('tempdb..#KeptPrimaryKeys') IS NOT NULL DROP TABLE #KeptPrimaryKeys
+  CREATE TABLE #KeptPrimaryKeys ([Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL, [IndexName] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL)
+  EXEC SchemaSmith.KeepUndeclaredPrimaryKeys @DropUnknownIndexes = @DropUnknownIndexes
+
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
      AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) WHERE st.is_tracked_by_cdc = 1)
@@ -1058,6 +1062,8 @@ BEGIN TRY
     FROM #IndexesRemovedFromProduct ir
     JOIN #IndexesOfAnotherSpelling o ON o.[Schema] = ir.[Schema] AND o.TableName = ir.TableName AND o.IndexName = ir.IndexName
                       
+  EXEC SchemaSmith.KeepUndeclaredPrimaryKeys @DropUnknownIndexes = @DropUnknownIndexes
+
   IF EXISTS (SELECT 1 FROM #IndexChanges WITH (NOLOCK)) EXEC SchemaSmith.RebuildOptionOnlyIndexChanges @WhatIf = @WhatIf
 
   EXEC SchemaSmith.RecordIndexOwnerSpelling @ProductName = @ProductName, @DropIndexesRemovedFromProduct = @DropIndexesRemovedFromProduct, @WhatIf = @WhatIf

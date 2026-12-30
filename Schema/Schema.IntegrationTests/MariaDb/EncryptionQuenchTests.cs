@@ -224,12 +224,13 @@ public class EncryptionQuenchTests
         Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"),
             "Precondition: table must deploy encrypted first.");
 
-        // Encrypted is a non-nullable bool (like PageCompressed): omitting the key from the JSON
-        // deserializes to false, which is what "declared unencrypted" looks like at this layer.
         Deploy("");
+        Assert.That(CreateOptions().ToUpperInvariant(), Does.Contain("ENCRYPTED=YES"), "a file that leaves Encrypted out keeps it");
+
+        Deploy(", \"Encrypted\": false");
 
         Assert.That(CreateOptions().ToUpperInvariant(), Does.Not.Contain("ENCRYPTED=YES"),
-            "Redeploying the same table without Encrypted must ALTER it back to unencrypted (STEP 6.5).");
+            "Redeploying the same table with Encrypted false must ALTER it back to unencrypted (STEP 6.5).");
     }
 
     // ---- (c) idempotent redeploy --------------------------------------------------------------------
