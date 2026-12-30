@@ -18,16 +18,33 @@ namespace Schema.Utility;
 /// </summary>
 internal static class DeliveredContent
 {
-    private const string JsonRule = "a Json content file is an array of objects, one for each row. A table without rows is written as [].";
-    private const string XmlRule = "an Xml content file has the root <rows>, without a namespace, and in it only <row> elements that hold <c n=\"column\"> elements. " +
+    private const string JsonRule = "an array of objects, one for each row. A table without rows is written as [].";
+    private const string XmlRule = "the root <rows>, without a namespace, and in it only <row> elements that hold <c n=\"column\"> elements. " +
                                    "A table without rows is written as <rows></rows>.";
 
     /// <summary>What is wrong with the content's shape, to follow the file's name in a sentence; null when it is a list of rows.</summary>
-    internal static string ShapeProblem(string content, bool isXml)
+    /// <param name="inScript">The content is written in a script, so there is no content file to speak of.</param>
+    internal static string ShapeProblem(string content, bool isXml, bool inScript = false)
     {
         var text = (content ?? "").TrimStart('\uFEFF').Trim();
         var found = text.Length == 0 ? "is empty" : isXml ? XmlProblem(text) : JsonProblem(text);
-        return found == null ? null : $"{found}; {(isXml ? XmlRule : JsonRule)}";
+        return found == null ? null
+            : $"{found}; {(inScript ? "it" : isXml ? "an Xml content file" : "a Json content file")} {(inScript ? "has to " : "")}" +
+              (isXml ? $"{(inScript ? "have" : "has")} {XmlRule}" : $"{(inScript ? "be" : "is")} {JsonRule}");
+    }
+
+    /// <summary>The first null for one of the columns, as <see cref="ShapeProblem"/> says it, or null when there is none.</summary>
+    /// <param name="json">Content that is a list of rows.</param>
+    internal static string NullProblem(string json, IReadOnlySet<string> columns)
+    {
+        var row = 0;
+        foreach (var values in JsonText.ParseArray(json.TrimStart('\uFEFF').Trim()).Cast<JObject>())
+        {
+            row++;
+            if (values.Properties().FirstOrDefault(p => p.Value.Type == JTokenType.Null && columns.Contains(p.Name)) is { } found)
+                return $"has a null for column '{found.Name}', in row {row}";
+        }
+        return null;
     }
 
     /// <summary>
@@ -35,7 +52,7 @@ internal static class DeliveredContent
     /// delivery cannot write, or one for a binary column that is not Base64. Null when there is none.
     /// </summary>
     /// <param name="content">Content that is a list of rows.</param>
-    internal static string ValueProblem(string content, bool isXml, DeliveredTypes types)
+    internal static string ValueProblem(string content, bool isXml, DeliveredTypes types, bool inScript = false)
     {
         if (types.Unwritable.Count == 0 && types.Binary.Count == 0) return null;
         var row = 0;
@@ -47,7 +64,7 @@ internal static class DeliveredContent
             {
                 if (types.Unwritable.TryGetValue(column, out var type))
                     return $"has a value for column '{column}', whose type {type} a delivery cannot write, in row {row}. " +
-                           "Remove the value from the file and set the column in a script.";
+                           $"Remove the value from the {(inScript ? "data" : "file")} and set the column in {(inScript ? "another" : "a")} script.";
                 if (!types.Binary.Contains(column) || (wrong.Column != null && wrong.Column != column) || IsBase64(text)) continue;
                 wrong = wrong.Column == null ? (column, row, 0) : wrong with { More = wrong.More + 1 };
             }

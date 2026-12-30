@@ -26,16 +26,21 @@ public static class DataScript
     /// <param name="scriptPath">Names the script in a refusal; the file is not read. Null or empty for a script without one.</param>
     /// <param name="batches">The script's batches, with their tokens replaced.</param>
     /// <param name="preview">True when the script is listed and not run: data that still holds a query token is then not judged.</param>
-    /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written, or has a key that differs from its column only in case.</exception>
+    /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written or that this server misreads, or has a key that differs from its column only in case.</exception>
     /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly.</exception>
     public static void Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false)
     {
         batches = [.. batches.Select(b => ModuleScriptIdentity.StatementsThatRun(b, platform))];
-        var name = string.IsNullOrWhiteSpace(scriptPath) ? "The script" : System.IO.Path.GetFileName(scriptPath);
-        if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase))
-            && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(MergeScriptHelper.ServerVersionMySql(command), name, batches) is { } refusal)
-            throw new InvalidOperationException(refusal);
-        GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview);
+        var name = string.IsNullOrWhiteSpace(scriptPath) ? GeneratedScriptContent.UnnamedScript : System.IO.Path.GetFileName(scriptPath);
+        string misreading = null;
+        if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase)))
+        {
+            var version = MergeScriptHelper.ServerVersionMySql(command);
+            if (MergeScriptHelper.UnmarkedJsonTableRefusalMySql(version, name, batches) is { } refusal) throw new InvalidOperationException(refusal);
+            if (MergeScriptHelper.JsonTableMisreadsScalarsMySql(version) && !batches.Any(b => b.Contains(MergeScriptHelper.TypedRowSourceOpenMySql, StringComparison.Ordinal)))
+                misreading = version;
+        }
+        GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading);
     }
 
     /// <summary>The text to send for one batch. Call it just before sending: it can read the columns of the table the batch fills.</summary>
