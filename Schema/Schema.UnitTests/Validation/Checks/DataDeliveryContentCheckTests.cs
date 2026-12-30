@@ -111,7 +111,13 @@ public class DataDeliveryContentCheckTests
     [TestCase(Platform.PostgreSQL, "path ARRAY", false)]
     [TestCase(Platform.PostgreSQL, "point", false)]
     [TestCase(Platform.MySQL, "PATH", false)]
-    public void AValueForAColumnADeliveryCannotWrite_IsAnError(Platform platform, string type, bool found)
+    [TestCase(Platform.SqlServer, "VARBINARY(MAX)", true)]
+    [TestCase(Platform.SqlServer, "[sys].[image]", true)]
+    [TestCase(Platform.PostgreSQL, "bytea", true)]
+    [TestCase(Platform.PostgreSQL, "bytea[]", false)]
+    [TestCase(Platform.MySQL, "LONGBLOB", true)]
+    [TestCase(Platform.MariaDb, "vector(3)", true)]
+    public void AValueThatWouldNotReachTheTable_IsAnError(Platform platform, string type, bool found)
     {
         var findings = Check(null, "[{\"v\":5}]", platform: platform, columnType: type);
 

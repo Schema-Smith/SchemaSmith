@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using NUnit.Framework;
+using Schema.Delivery;
 using Schema.Utility;
 
 namespace Schema.UnitTests.Utility;
@@ -8,6 +9,49 @@ namespace Schema.UnitTests.Utility;
 [TestFixture]
 public class DeliveredContentTests
 {
+    // Each of these was stored as NULL or as other bytes by one engine or another.
+    [TestCase("AQI", false)]
+    [TestCase("0x1234", false)]
+    [TestCase("!!!!", false)]
+    [TestCase("AB==", false)]
+    [TestCase("AQ=D", false)]
+    [TestCase("AQIDAQID=", false)]
+    [TestCase("====", false)]
+    [TestCase("AQID\u00a0", false)]
+    [TestCase("", true)]
+    [TestCase("AQID", true)]
+    [TestCase("AQ==", true)]
+    [TestCase("AQID\nAQ ID\r\n\t", true)]
+    [TestCase("0x123456", true)]
+    public void ABinaryValue_HasToBeBase64(string value, bool accepted)
+    {
+        var types = DeliveredTypes.None();
+        types.Binary.Add("b");
+        var json = $"[{{\"id\":1,\"b\":null}},{{\"id\":2,\"B\":{Newtonsoft.Json.JsonConvert.ToString(value)}}}]";
+        var xml = $"<rows><row><c n=\"id\">!</c></row><row><c n=\"B\">{value.Replace("\r", "&#xD;")}</c></row></rows>";
+
+        foreach (var problem in new[] { DeliveredContent.ValueProblem(json, false, types), DeliveredContent.ValueProblem(xml, true, types) })
+            Assert.That(problem, accepted ? Is.Null : Does.StartWith("has a value for the binary column 'B' that is not Base64, in row 2. "));
+    }
+
+    // SQL Server stored the number's text decoded as if it were Base64.
+    [TestCase("1234")]
+    [TestCase("true")]
+    [TestCase("{\"a\":1}")]
+    public void ABinaryValueThatIsNoText_IsNotBase64_AndTheOtherRowsAreCounted(string value)
+    {
+        var types = DeliveredTypes.None();
+        types.Binary.UnionWith(["b", "c"]);
+
+        Assert.That(DeliveredContent.ValueProblem($"[{{\"b\":{value},\"c\":\"!\"}},{{\"b\":\"AQID\"}},{{\"b\":{value}}},{{\"b\":\"!\"}}]", false, types),
+            Does.StartWith("has a value for the binary column 'b' that is not Base64, in row 1 and in 2 more. "));
+    }
+
+    [Test]
+    public void LineBreaksAreTakenOutOfBase64_AndNothingElseIsTouched() =>
+        Assert.That(ContentKeys.WithoutBase64LineBreaks("\uFEFF[ {\"n\": 1.50, \"b\" : \"AQ\\r\\nID\", \"t\":\"a\\nb\"}, {\"B\":null}, {\"b\":\"AQID\"} ]", new System.Collections.Generic.HashSet<string>(System.StringComparer.OrdinalIgnoreCase) { "b" }),
+            Is.EqualTo("\uFEFF[ {\"n\": 1.50, \"b\" : \"AQID\", \"t\":\"a\\nb\"}, {\"B\":null}, {\"b\":\"AQID\"} ]"));
+
     [TestCase("[{\"id\":1},{\"id\":2,\"V\":5}]", false, "in row 2.")]
     [TestCase("[{\"id\":1,\"v\":\"\"}]", false, "in row 1.")]
     [TestCase("\uFEFF[{\"id\":1,\"v\":null},{\"id\":2}]", false, null)]
@@ -17,7 +61,9 @@ public class DeliveredContentTests
     [TestCase("<rows><row><c n=\"id\">v</c></row></rows>", true, null)]
     public void AValueForAColumnADeliveryCannotWrite_IsNamedWithItsTypeAndRow(string content, bool isXml, string where)
     {
-        var problem = DeliveredContent.UnwritableProblem(content, isXml, new System.Collections.Generic.Dictionary<string, string>(System.StringComparer.OrdinalIgnoreCase) { ["v"] = "sql_variant" });
+        var types = DeliveredTypes.None();
+        types.Unwritable["v"] = "sql_variant";
+        var problem = DeliveredContent.ValueProblem(content, isXml, types);
 
         Assert.That(problem, where == null ? Is.Null : Does.StartWith("has a value for column '").And.Contain("whose type sql_variant a delivery cannot write, " + where));
     }

@@ -136,7 +136,7 @@ SchemaQuench checks for a key that differs from a column only in case, such as `
 
 The check does not reach a script without the comment, which is what earlier versions wrote, or a script you run in another tool. There, a misspelled key sets its column to `NULL` without an error.
 
-SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows or has a value for a column whose type a delivery cannot write. The rules are those of a [content file](table-json.md#content-encoding). This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked. Generate it again to have it checked.
+SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows, or has a value for a column whose type a delivery cannot write or for a binary column that is not Base64. The rules are those of a [content file](table-json.md#content-encoding). This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked. Generate it again to have it checked.
 
 ### SQL Server
 

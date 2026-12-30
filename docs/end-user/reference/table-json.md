@@ -834,8 +834,9 @@ The XML row shape is a documented, stable contract -- one `<c>` element per colu
 - An `Xml` file has the root `<rows>`, without a namespace, and in it only `<row>` elements that hold `<c n="...">` elements.
 - A blank file is refused in both.
 - A row must not have a value for a column whose type a delivery cannot write: `sql_variant` on SQL Server, and `tsvector`, `tsquery`, `money`, `box`, `circle`, `line`, `lseg`, `path` and composite types on PostgreSQL. `null` is accepted. Set such a column in a script. A value for a `rowversion` or computed column is ignored, because the server fills it.
+- A value for a binary column is a string of Base64, as an encoder writes it. Line breaks and spaces in it are ignored. Anything else is refused: `0x1234`, a value cut short, a number. `0x123456` happens to be valid Base64 as well, so it is stored as the six bytes it decodes to, not as three.
 
-A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, which only the server knows.
+A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, an alias type or a domain, which only the server knows.
 
 You don't have to hand-author this shape: `DataTongs --DeliveryEncoding=Xml` extracts a table's data directly in it and stamps `"ContentEncoding": "Xml"` on the delivery for you, on every source engine (see [DataTongs](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)) -- SQL Server extracts XML natively, and PostgreSQL/MySQL/MariaDB convert their normal JSON extraction into the identical shape.
 

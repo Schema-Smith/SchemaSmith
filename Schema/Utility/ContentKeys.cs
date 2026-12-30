@@ -230,6 +230,30 @@ public static class ContentKeys
         return aligned == null ? content : aligned.Append(content, copied, content.Length - copied).ToString();
     }
 
+    /// <summary>JSON content with the line breaks taken out of its Base64 values: OPENJSON refuses one that holds a line break.</summary>
+    internal static string WithoutBase64LineBreaks(string content, ISet<string> binary)
+    {
+        if (binary.Count == 0 || RowKeys(content) is not { } rows) return content;
+        StringBuilder joined = null;
+        var copied = 0;
+        foreach (var (_, end, name) in rows.SelectMany(r => r))
+        {
+            if (!binary.Contains(name)) continue;
+            var start = content.IndexOf(':', end) + 1;
+            while (char.IsWhiteSpace(content[start])) start++;
+            if (content[start] != '"') continue;
+            var stop = start + 1;
+            while (content[stop] != '"') stop += content[stop] == '\\' ? 2 : 1;
+            var value = KeyName(content, start, stop);
+            var written = DeliveredContent.WithoutLineBreaks(value);
+            if (written.Length == value.Length) continue;
+            joined ??= new StringBuilder(content.Length);
+            joined.Append(content, copied, start - copied).Append(JsonConvert.ToString(written));
+            copied = stop + 1;
+        }
+        return joined == null ? content : joined.Append(content, copied, content.Length - copied).ToString();
+    }
+
     // The keys of each object the outer array holds, with where each stands in the text; null for text that is not JSON.
     // SQL Server reads one object without an array as one row.
     private static IEnumerable<List<(int Start, int End, string Name)>> RowKeys(string content) =>

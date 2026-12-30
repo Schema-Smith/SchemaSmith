@@ -92,6 +92,9 @@ public class GeneratedScriptContentTests
     }
 
     [TestCase(Platform.SqlServer, "DECLARE @v_xml XML = '~';\nMERGE INTO t USING (SELECT 1 FROM @v_xml.nodes('/rows/row') AS Src(n)) AS Source")]
+    // This release's form, from which somebody took the comment.
+    [TestCase(Platform.SqlServer, "DECLARE @v_xml XML = CONVERT(XML, N'~', 1);\nMERGE INTO t USING (SELECT 1 FROM @v_xml.nodes('/rows/row') AS Src(n)) AS Source")]
+    [TestCase(Platform.PostgreSQL, "DO $$ DECLARE\n  v_xml XML = XMLPARSE(DOCUMENT '~');\nBEGIN MERGE INTO t USING (SELECT x.* FROM xmltable('/rows/row' PASSING v_xml\n COLUMNS a int) AS x) s")]
     [TestCase(Platform.PostgreSQL, "MERGE INTO t USING (SELECT x.* FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '~') COLUMNS a int) AS x) s")]
     public void AnXmlScriptOfAnEarlierRelease_IsRefusedForAnotherDocument(Platform platform, string script)
     {
@@ -116,6 +119,23 @@ public class GeneratedScriptContentTests
         Assert.That(() => Run("[{\"Id\":1,\"v\":5}]"), refused ? Throws.TypeOf<DataException>().With.Message.Contains("has a value for column 'v'") : Throws.Nothing);
         Assert.DoesNotThrow(() => Run("[{\"Id\":1,\"v\":null}]"));
         Assert.DoesNotThrow(() => Check(platform, $"= {Mark()}'<rows><row><c n=\"Id\">1</c><c n=\"v\">\n{line}\n</c></row></rows>'"), "the line inside a row's text says nothing");
+    }
+
+    // The row source says which values it decodes: the first five as earlier releases wrote them, the last two as this one does.
+    [TestCase(Platform.SqlServer, "= N'~'; OPENJSON(@v_json) WITH (\r\n           [b] VARBINARY(MAX),\r\n [t] INT)")]
+    [TestCase(Platform.SqlServer, "= N'~'; OPENJSON(@v_json) WITH (\r\n           [b] binary(4),\r\n [t] int)")]
+    [TestCase(Platform.SqlServer, "= N'~'; Src.n.value('xs:base64Binary((c[@n=\"b\"]/text())[1])','VARBINARY(MAX)') AS [b]")]
+    [TestCase(Platform.PostgreSQL, "= '~'; SELECT decode(elem ->> 'b', 'base64') AS \"b\"")]
+    [TestCase(Platform.PostgreSQL, "= '~'; SELECT decode(\"x\".\"b\", 'base64') AS \"b\"")]
+    [TestCase(Platform.MySQL, "= '~'; SELECT FROM_BASE64(`b`)")]
+    [TestCase(Platform.MariaDb, "= '~'; SELECT FROM_BASE64(jt.`b`)")]
+    [TestCase(Platform.SqlServer, "= N'~'; Src.n.value(N'xs:base64Binary((c[@n=\"b\"])[1])','VARBINARY(MAX)') AS [b]")]
+    public void AValueTheScriptDecodes_HasToBeBase64(Platform platform, string script)
+    {
+        script = script.Replace("= N'", $"= {Mark()}N'").Replace("= '", $"= {Mark()}'");
+
+        Assert.That(() => Check(platform, script.Replace("~", "[{\"Id\":1,\"b\":\"0x1234\"}]")), Throws.TypeOf<DataException>().With.Message.Contains("binary column 'b' that is not Base64"));
+        Assert.DoesNotThrow(() => Check(platform, script.Replace("~", "[{\"Id\":1,\"b\":\"AQID\",\"t\":\"0x1234\"}]")));
     }
 
     // A script written by hand can use the same names for a document of its own.

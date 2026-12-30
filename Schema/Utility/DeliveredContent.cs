@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Xml;
 using System.Xml.Linq;
 using Newtonsoft.Json.Linq;
+using Schema.Delivery;
 
 namespace Schema.Utility;
 
@@ -29,26 +30,50 @@ internal static class DeliveredContent
         return found == null ? null : $"{found}; {(isXml ? XmlRule : JsonRule)}";
     }
 
-    /// <summary>The first value for a column a delivery cannot write, as <see cref="ShapeProblem"/> says it; null when there is none.</summary>
+    /// <summary>
+    /// The first value that would not reach the table as it is written, as <see cref="ShapeProblem"/> says it: one for a column a
+    /// delivery cannot write, or one for a binary column that is not Base64. Null when there is none.
+    /// </summary>
     /// <param name="content">Content that is a list of rows.</param>
-    /// <param name="types">The type of each such column by its name.</param>
-    internal static string UnwritableProblem(string content, bool isXml, IReadOnlyDictionary<string, string> types)
+    internal static string ValueProblem(string content, bool isXml, DeliveredTypes types)
     {
-        if (types.Count == 0) return null;
+        if (types.Unwritable.Count == 0 && types.Binary.Count == 0) return null;
         var row = 0;
-        foreach (var columns in ColumnsWithAValue(content.TrimStart('\uFEFF').Trim(), isXml))
+        var wrong = (Column: (string)null, Row: 0, More: 0);
+        foreach (var values in Values(content.TrimStart('\uFEFF').Trim(), isXml))
         {
             row++;
-            if (columns.FirstOrDefault(types.ContainsKey) is { } column)
-                return $"has a value for column '{column}', whose type {types[column]} a delivery cannot write, in row {row}. " +
-                       "Remove the value from the file and set the column in a script.";
+            foreach (var (column, text) in values)
+            {
+                if (types.Unwritable.TryGetValue(column, out var type))
+                    return $"has a value for column '{column}', whose type {type} a delivery cannot write, in row {row}. " +
+                           "Remove the value from the file and set the column in a script.";
+                if (!types.Binary.Contains(column) || (wrong.Column != null && wrong.Column != column) || IsBase64(text)) continue;
+                wrong = wrong.Column == null ? (column, row, 0) : wrong with { More = wrong.More + 1 };
+            }
         }
-        return null;
+        return wrong.Column == null ? null
+            : $"has a value for the binary column '{wrong.Column}' that is not Base64, in row {wrong.Row}{(wrong.More == 0 ? "" : $" and in {wrong.More} more")}. " +
+              "Binary values are written as Base64, not as 0x and hexadecimal digits.";
     }
 
-    private static IEnumerable<IEnumerable<string>> ColumnsWithAValue(string text, bool isXml) => isXml
-        ? XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => (string)c.Attribute("n")))
-        : JsonText.ParseArray(text).Select(r => ((JObject)r).Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => p.Name));
+    // Each row's values with the name of their column; the text is null for a Json value that is not a string.
+    private static IEnumerable<IEnumerable<(string Column, string Text)>> Values(string text, bool isXml) => isXml
+        ? XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => ((string)c.Attribute("n"), c.Value)))
+        : JsonText.ParseArray(text).Select(r => ((JObject)r).Properties().Where(p => p.Value.Type != JTokenType.Null)
+            .Select(p => (p.Name, p.Value.Type == JTokenType.String ? (string)p.Value : null)));
+
+    // The engines do not agree on text that only resembles Base64: each reads some of it as NULL or as other bytes. So it has to be
+    // what an encoder writes, line breaks apart.
+    private static bool IsBase64(string text)
+    {
+        if (text == null) return false;
+        var written = WithoutLineBreaks(text);
+        var bytes = new byte[written.Length / 4 * 3];
+        return Convert.TryFromBase64String(written, bytes, out var length) && Convert.ToBase64String(bytes, 0, length) == written;
+    }
+
+    internal static string WithoutLineBreaks(string base64) => base64.AsSpan().IndexOfAny(" \t\r\n") < 0 ? base64 : string.Concat(base64.Where(c => c is not (' ' or '\t' or '\r' or '\n')));
 
     private static string JsonProblem(string text)
     {

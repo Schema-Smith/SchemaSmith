@@ -293,6 +293,46 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero, "an empty list is a list, and this delivery deletes");
     }
 
+    // SQL Server stored it as NULL over the bytes already there, or as other bytes, at exit 0.
+    [Test]
+    public void ABinaryValueThatIsNotBase64_IsRefused_AndTheBytesStay([Values("Json", "Xml")] string encoding)
+    {
+        DeployWithOneRow();
+        var bytes = Platform.GetBasePlatform() == Platform.PostgreSQL ? "'\\x01020304'" : "0x01020304";
+        Exec($"UPDATE {Table("row")} SET b = {bytes} WHERE id = 1");
+        string Rows(string value) => encoding == "Json" ? $"[{{\"id\":1,\"u\":5,\"n\":9,\"b\":{value}}}]"
+            : $"<rows><row><c n=\"id\">1</c><c n=\"u\">5</c><c n=\"n\">9</c><c n=\"b\">{value.Trim('"').Replace("\\n", "\n")}</c></row></rows>";
+
+        foreach (var value in new[] { "\"0x1234\"", "\"!!!!\"", "\"AB==\"", "\"AQIDAQID=\"", "12345678" }.Where(v => encoding == "Json" || v[0] == '"'))
+        {
+            WriteTables("Insert/Update", Rows(value), $", \"ContentEncoding\": \"{encoding}\"");
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE n = 1 AND b = {bytes}"), Is.EqualTo(1), $"{value}, whatIf {whatIf}");
+                Assert.That(run.Log, Has.Some.Contains("row.tabledata").And.Contains("binary column 'b' that is not Base64, in row 1"), $"{value}, whatIf {whatIf}");
+            }
+        }
+
+        WriteTables("Insert/Update", Rows("\"BQYH\\nCA==\""), $", \"ContentEncoding\": \"{encoding}\"");
+        Deploy(deliverData: true, updateTables: false);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE n = 9 AND b = {bytes.Replace("01020304", "05060708")}"), Is.EqualTo(1), "a line break inside Base64 is not part of the value");
+    }
+
+    // The script of an earlier release names its binary columns only where it decodes them.
+    [Test]
+    public void AGeneratedScriptWithABinaryValueThatIsNotBase64_IsRefused([Values] bool isXml, [Values] bool ofAnEarlierRelease)
+    {
+        var rows = ("[{\"id\":1,\"u\":5,\"n\":9,\"b\":\"AQIDBA==\"}]", "<rows><row><c n=\"id\">1</c><c n=\"u\">5</c><c n=\"n\">9</c><c n=\"b\">AQIDBA==</c></row></rows>");
+
+        var refused = DeployGeneratedScript(tokenized: false, isXml, rows, expectSuccess: false, text => text.Replace("AQIDBA==", "0x1234"),
+            editScript: script => ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script);
+
+        Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+        Assert.That(refused.Log, Has.Some.Contains("Populate row.sql has a value for the binary column 'b' that is not Base64"), string.Join("\n", refused.Log));
+    }
+
     // The value was left out and the row stored without it, at exit 0. "w" is a computed column of the same type: it is not
     // delivered whatever its type, and its value stays ignored.
     protected void AValueForAColumnADeliveryCannotWrite_IsRefused(string type, string computed, string value)

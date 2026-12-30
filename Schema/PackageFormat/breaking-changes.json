@@ -471,6 +471,16 @@
       "rewrite": "Remove the value from the content file and set the column in a script."
     },
     {
+      "release": "Unreleased",
+      "entry": "A value for a binary column that is not Base64 is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "content files (.tabledata)",
+      "properties": ["ContentFile"],
+      "fingerprint": "A value for a binary column that is not a string of Base64, such as 0x1234, a value cut short or an unquoted number. Until 2027.1.0 SQL Server could store it as NULL or as other bytes; from 2027.1.0 the delivery is refused, and --Validate reports SS-DATA-005.",
+      "rewrite": "Write the bytes as Base64, in quotes in a Json file."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

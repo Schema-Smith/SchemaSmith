@@ -22,7 +22,7 @@ namespace Schema.Validation.Checks;
 /// <item><c>SS-DATA-003</c> (Warning): MySQL and MariaDB, a <c>TIME</c> value whose fraction has a sign of its own, as
 /// DataTongs 2.8.0 wrote a negative one.</item>
 /// <item><c>SS-DATA-004</c> (Error): the content is in its declared encoding, and is not a list of rows.</item>
-/// <item><c>SS-DATA-005</c> (Error): a row has a value for a column whose type a delivery cannot write.</item>
+/// <item><c>SS-DATA-005</c> (Error): a row has a value for a column whose type a delivery cannot write, or one for a binary column that is not Base64.</item>
 /// </list>
 /// </summary>
 public sealed class DataDeliveryContentCheck : ISchemaCheck
@@ -74,7 +74,7 @@ public sealed class DataDeliveryContentCheck : ISchemaCheck
                     {
                         if (DeliveredContent.ShapeProblem(content, declared == "Xml") is { } problem)
                             yield return new Finding(Severity.Error, ShapeCode, Category, location, $"'{delivery.ContentFile}' {problem} The deploy stops before it delivers any table.");
-                        else if (DeliveredContent.UnwritableProblem(content, declared == "Xml", UnwritableColumns.Declared(ctx.Platform, table.Columns)) is { } lost)
+                        else if (DeliveredContent.ValueProblem(content, declared == "Xml", DeliveredTypes.Declared(ctx.Platform, table.Columns)) is { } lost)
                             yield return new Finding(Severity.Error, ValueCode, Category, location, $"'{delivery.ContentFile}' {lost} The deploy stops before it delivers any table.");
                         continue;
                     }

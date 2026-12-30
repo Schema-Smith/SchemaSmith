@@ -3635,7 +3635,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     };
 
     // A vector (MySQL 9, MariaDB 11.7) is delivered as its base64 bytes: the engines' text form keeps six significant digits.
-    private static bool IsBinaryTypeMySql(string dataType) => dataType.ToLowerInvariant() switch
+    internal static bool IsBinaryTypeMySql(string dataType) => dataType.ToLowerInvariant() switch
     {
         "binary" or "varbinary" or "tinyblob" or "blob" or "mediumblob" or "longblob" or "vector" => true,
         _ => false

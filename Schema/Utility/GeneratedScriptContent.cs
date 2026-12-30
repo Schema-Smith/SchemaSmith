@@ -10,6 +10,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using Newtonsoft.Json;
 using Schema.DataAccess;
+using Schema.Delivery;
 using Schema.Domain;
 
 namespace Schema.Utility;
@@ -32,16 +33,22 @@ internal static class GeneratedScriptContent
     // For each engine, how a released script declares its data, and the row source that shows DataTongs wrote it.
     private static readonly Dictionary<Platform, (Regex Data, Regex RowSource)> Released = new()
     {
-        [Platform.SqlServer] = (Pattern(MarkComment + @"|DECLARE @v_json NVARCHAR\(MAX\) = N?'|DECLARE @v_xml XML = N?'"),
+        [Platform.SqlServer] = (Pattern(MarkComment + @"|DECLARE @v_json NVARCHAR\(MAX\) = N?'|DECLARE @v_xml XML = (CONVERT\(XML, )?N?'"),
             Pattern(@"(?:OPENJSON\(@v_json\)\s+WITH\s*\(|@v_xml\.nodes\('/rows/row'\))[\s\S]*?\) AS Source\b")),
-        [Platform.PostgreSQL] = (Pattern(MarkComment + @"|\bv_json JSON = '|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '"),
-            Pattern(@"my_tables\(arr\) AS \(VALUES\(v_json::JSON\)\)|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '")),
+        [Platform.PostgreSQL] = (Pattern(MarkComment + @"|\bv_json JSON = '|\bv_xml XML = XMLPARSE\(DOCUMENT '|xmltable\('/rows/row' PASSING XMLPARSE\(DOCUMENT '"),
+            Pattern(@"my_tables\(arr\) AS \(VALUES\(v_json::JSON\)\)|xmltable\('/rows/row' PASSING (XMLPARSE\(DOCUMENT '|v_xml\b)")),
         [Platform.MySQL] = (Pattern(MarkComment + "|SET @json_data = '"),
             Pattern(@"JSON_TABLE\(\s*@json_data,\s*'\$\[\*\]'|JSON_EXTRACT\(@json_data, CONCAT\('\$\[', _ss_seq\.i")),
     };
 
     // The line DataTongs writes for each column it leaves out. SQL Server fills a rowversion column itself.
     private static readonly Regex SkippedColumn = Pattern(@"^-- Column (\[(?<name>.+)\]|""(?<name>.+)"") skipped: (?!rowversion |timestamp )(?<type>\S+) is not supported for data delivery", RegexOptions.Multiline);
+
+    // Where the row source decodes a Base64 value, in every release's spelling.
+    private static readonly Regex DecodedColumn = Pattern(
+        @"\[(?<name>([^\]]|\]\])+)\] (VARBINARY|BINARY|varbinary|binary)\(|xs:base64Binary\(\(c\[@n=""(?<name>[^""]+)""\]" +
+        @"|decode\((elem ->> '(?<name>([^']|'')+)'|""\w+""\.""(?<name>([^""]|"""")+)""), 'base64'\)" +
+        @"|FROM_BASE64\([^`()]*`(?<name>([^`]|``)+)`\)");
 
     private static Regex Pattern(string pattern, RegexOptions options = RegexOptions.None) => new(pattern, options | RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
 
@@ -62,27 +69,41 @@ internal static class GeneratedScriptContent
     {
         var (data, rowSource) = Released[platform.GetBasePlatform()];
         if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
+        var literals = new List<(string Content, Mark Mark)>();
+        var statements = new StringBuilder();
         foreach (var batch in batches)
         {
             // From the end of one literal to the next: a row's own text can hold the text of such a script.
             var from = 0;
-            Dictionary<string, string> unwritable = null;
             while (data.Match(batch, from) is { Success: true } match)
             {
-                // The lines stand before the data; a row's text can hold one too.
-                unwritable ??= SkippedColumn.Matches(batch[..match.Index]).GroupBy(m => m.Groups["name"].Value, m => m.Groups["type"].Value, StringComparer.OrdinalIgnoreCase)
-                    .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+                statements.Append(batch, from, match.Index - from).Append('\n');
                 (var content, from) = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
-                if (preview && Token.IsMatch(content)) continue;
-                var mark = match.Groups["mark"] is { Success: true, Value: var written }
+                literals.Add((content, match.Groups["mark"] is { Success: true, Value: var written }
                     ? JsonConvert.DeserializeObject<Mark>(Encoding.UTF8.GetString(Convert.FromBase64String(written)), JsonText.Settings())
-                    : null;
-                var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
-                var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
-                if ((DeliveredContent.ShapeProblem(content, isXml) ?? DeliveredContent.UnwritableProblem(content, isXml, unwritable)) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
-                if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
+                    : null));
             }
+            statements.Append(batch, from, batch.Length - from).Append('\n');
         }
+        if (literals.Count == 0) return;
+        var types = TypesRead(platform, statements.ToString());
+        foreach (var (content, mark) in literals.Where(l => !preview || !Token.IsMatch(l.Content)))
+        {
+            var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
+            var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
+            if ((DeliveredContent.ShapeProblem(content, isXml) ?? DeliveredContent.ValueProblem(content, isXml, types)) is { } problem) throw new DataException($"{file} {problem} No row was changed.");
+            if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
+        }
+    }
+
+    // What the script's own statements say of its columns.
+    private static DeliveredTypes TypesRead(Platform platform, string statements)
+    {
+        var types = DeliveredTypes.None();
+        foreach (Match line in SkippedColumn.Matches(statements)) types.Unwritable.TryAdd(line.Groups["name"].Value, line.Groups["type"].Value);
+        var quote = platform.GetBasePlatform() switch { Platform.SqlServer => "]", Platform.PostgreSQL => "\"", _ => "`" };
+        types.Binary.UnionWith(DecodedColumn.Matches(statements).Select(m => m.Groups["name"].Value.Replace(quote + quote, quote).Replace("''", "'")));
+        return types;
     }
 
     /// <summary>

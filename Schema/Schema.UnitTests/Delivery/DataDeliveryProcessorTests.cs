@@ -1538,6 +1538,7 @@ public class DataDeliveryProcessorTests
     // What a preview goes by: the package for the columns it declares, since the run may still change them.
     [TestCase("SQL_VARIANT", null, true, true)]
     [TestCase("INT", "v", true, false)]
+    [TestCase("[dbo].[Any]", "v", true, true)]
     [TestCase("INT", "v", false, true)]
     [TestCase(null, "v", true, true)]
     public void AValueForAColumnADeliveryCannotWrite_StopsTheRun(string declared, string onServer, bool whatIf, bool refused)
@@ -1546,7 +1547,7 @@ public class DataDeliveryProcessorTests
         reader.Read().Returns(onServer != null, false);
         reader.GetString(0).Returns(onServer);
         reader.GetString(1).Returns("sql_variant");
-        _mockCommand.ExecuteReader().Returns(_ => _mockCommand.CommandText.Contains("system_type_id = 98") ? reader : Substitute.For<IDataReader>());
+        _mockCommand.ExecuteReader().Returns(_ => _mockCommand.CommandText.Contains("system_type_id IN") ? reader : Substitute.For<IDataReader>());
         var columns = declared == null ? new List<IDeliverableColumn>() : [new global::Schema.Domain.Column { Name = "[v]", DataType = declared }];
         var context = MakeContext([new TestTable { Name = "T", Schema = "dbo", DeliverableColumns = columns, DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "t.json" }] }]);
         context.WhatIf = whatIf;
