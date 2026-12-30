@@ -1055,6 +1055,41 @@ public class DatabaseQuenchTests
         Assert.That(script.Error.Message, Does.Contain("Syntax error"));
     }
 
+    internal const string DeletesWithTheTriggersOn = """
+        DO $SchemaSmithData$
+        BEGIN
+        ALTER TABLE ONLY "public"."t" DISABLE TRIGGER ALL;
+        MERGE INTO ONLY "public"."t" AS "Target" USING s ON true;
+        ALTER TABLE ONLY "public"."t" ENABLE TRIGGER ALL;
+        END $SchemaSmithData$ LANGUAGE plpgsql;
+        DELETE FROM ONLY "public"."t" AS "Target" WHERE true;
+        """;
+
+    [Test]
+    public void QuenchOneScript_WarnsOfAScript_ThatDeletesWithTheTriggersOn()
+    {
+        Schema.Utility.LogFactory.Clear();
+        try
+        {
+            var warnings = new List<string>();
+            var progressLog = Substitute.For<log4net.ILog>();
+            progressLog.When(l => l.Warn(Arg.Any<object>())).Do(ci => warnings.Add(ci.Arg<object>().ToString()));
+            Schema.Utility.LogFactory.Register("ProgressLog", progressLog);
+            var quench = new DatabaseQuench(new Product { Name = "Test", Platform = Platform.PostgreSQL }, new Template { Name = "T" }, new DatabaseQuenchOptions { Server = "srv", DatabaseName = "db", UpdateTables = false, DeliverData = false, Drops = new DropPolicy(Columns: true, ForeignKeys: true, CheckConstraints: true, ExcludeConstraints: true, Statistics: true, Indexes: true, Views: true) }, null);
+            var script = new SqlScript { Name = "Populate t.sql", FilePath = "Populate t.sql" };
+            script.Batches.Add(DeletesWithTheTriggersOn);
+
+            quench.QuenchOneScript(CreateMockCommand(), script, false, false);
+
+            Assert.That(warnings, Has.Count.EqualTo(1).And.One.Contains("turns the table's triggers back on"));
+            Assert.That(script.HasBeenQuenched, Is.True);
+        }
+        finally
+        {
+            Schema.Utility.LogFactory.Clear();
+        }
+    }
+
     // The failure artifact marks the batch that raised the error, not the script's last one.
     [Test]
     public void QuenchOneScript_AFailureInAnEarlierBatch_IsTheBatchTheArtifactMarks()

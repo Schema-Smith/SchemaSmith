@@ -358,7 +358,7 @@ The generated scripts are plain SQL files -- you can edit them to disable specif
 
 When enabled on PostgreSQL, each generated script turns off the table's rewrite rules that are on, and turns the same ones back on afterwards in the mode they had. A rule you keep disabled stays disabled. PostgreSQL 15 and 16 refuse `MERGE` on a table that has a rule, even one that is off, so a script generated from one of those servers uses an `UPDATE` and an `INSERT` in its place.
 
-A script generated before this release from PostgreSQL 12 to 16 deletes rows after the triggers and rules are back on. With `DisableTriggers` or `DisableRules`, and `MergeDelete`, generate it again.
+A script generated before this release from PostgreSQL 12 to 16 deletes rows after the triggers and rules are back on. SchemaQuench warns of one with `DisableTriggers` and `MergeDelete`, and refuses one with `DisableRules` and `MergeDelete` that turns a rule off. When the target is PostgreSQL 15 or 16, it refuses every script generated before this release that turns a rule off. Generate such a script again.
 
 ### MergeUpdate
 

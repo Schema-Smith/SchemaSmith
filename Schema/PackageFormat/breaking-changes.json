@@ -546,6 +546,11 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "PostgreSQL: a merge script from DataTongs 2026.12.0 or earlier that turns rules off is refused where it cannot deliver right",
+      "packageFormat": false
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
@@ -18,12 +19,12 @@ public class DataScriptTests
 {
     private const string JsonTable = "INSERT INTO t SELECT * FROM JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;";
 
-    private static IDbCommand On(string serverVersion, ConnectionState state = ConnectionState.Open)
+    private static IDbCommand On(string serverVersion, ConnectionState state = ConnectionState.Open, int postgreSql = 0)
     {
         var command = Substitute.For<IDbCommand>();
         command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
         command.Connection!.State.Returns(state);
-        command.ExecuteScalar().Returns(_ => command.CommandText switch { "SELECT VERSION()" => serverVersion, "SELECT DATABASE()" => "current", _ => null });
+        command.ExecuteScalar().Returns(_ => command.CommandText switch { "SELECT VERSION()" => serverVersion, "SELECT DATABASE()" => "current", "SHOW server_version_num" => $"{postgreSql}", _ => null });
         return command;
     }
 
@@ -112,6 +113,57 @@ public class DataScriptTests
     public void Check_LetsAMarkedScriptRun_WithANull() =>
         Assert.DoesNotThrow(() => DataScript.Check(On("8.0.15"), Platform.MySQL, "t.sql",
             ["SET @json_data = '[{\"b\":null}]';", Marked.Replace("@j,", "@json_data,")]));
+
+    // Up to 2026.12.0 a script for PostgreSQL before 17 deleted in a statement of its own, after the block that switches back on.
+    private static string DeletesLast(bool triggers, bool rules, bool deletes = true, string tag = "$SchemaSmithData$") =>
+        (rules ? "ALTER TABLE ONLY \"public\".\"t\" DISABLE RULE \"r\";\n" : "") + $"\nDO {tag}\nDECLARE\n  v_json JSON = '[]';\nBEGIN\n"
+        + (triggers ? "ALTER TABLE ONLY \"public\".\"t\" DISABLE TRIGGER ALL;" : "") + "\nMERGE INTO ONLY \"public\".\"t\" AS \"Target\" USING s ON true;\n"
+        + (triggers ? "ALTER TABLE ONLY \"public\".\"t\" ENABLE TRIGGER ALL;" : "") + $"\n\nEND {tag} LANGUAGE plpgsql;\n"
+        + (rules ? "\nALTER TABLE ONLY \"public\".\"t\" ENABLE RULE \"r\";\nALTER TABLE ONLY \"public\".\"t\" ENABLE RULE \"q\";" : "")
+        + (deletes ? "\nDELETE FROM ONLY \"public\".\"t\" AS \"Target\"\n WHERE NOT EXISTS (SELECT 1);" : "");
+
+    private static IReadOnlyList<string> CheckOnPostgreSql(int version, string script, bool preview = false) =>
+        DataScript.Check(On("", postgreSql: version), Platform.PostgreSQL, @"C:\Package\Populate t.sql", [script], preview);
+
+    [TestCase(120022, true, "deletes rows after it turns the table's rules back on")]
+    [TestCase(140025, true, "deletes rows after it turns the table's rules back on")]
+    [TestCase(150020, true, "PostgreSQL 15 and 16 refuse")]
+    [TestCase(160016, false, "PostgreSQL 15 and 16 refuse")]
+    [TestCase(170012, true, "deletes rows after it turns the table's rules back on")]
+    public void Check_RefusesAnOlderScriptThatTurnsRulesOff_WhereItCannotDeliver(int version, bool deletes, string why)
+    {
+        foreach (var preview in new[] { false, true })
+            foreach (var script in new[] { DeletesLast(false, true, deletes), DeletesLast(true, true, deletes, tag: "$$").Replace("\n", "\r\n") })
+                Assert.That(() => CheckOnPostgreSql(version, script, preview), Throws.InvalidOperationException.With.Message.StartsWith("Populate t.sql ")
+                    .And.Message.Contains(why).And.Message.EndsWith("Generate the script again with this release's DataTongs."));
+    }
+
+    [TestCase(120022)]
+    [TestCase(140025)]
+    [TestCase(170012)]
+    public void Check_LetsAnOlderScriptThatTurnsRulesOffRun_WhereItDeliversRight(int version) =>
+        Assert.That(CheckOnPostgreSql(version, DeletesLast(false, true, deletes: false)), Is.Empty);
+
+    [Test]
+    public void Check_WarnsOfAnOlderScript_ThatDeletesWithTheTriggersOn()
+    {
+        foreach (var preview in new[] { false, true })
+            Assert.That(CheckOnPostgreSql(160016, DeletesLast(true, false), preview), Has.Count.EqualTo(1).And.One.StartsWith("Populate t.sql deletes rows after it turns the table's triggers back on"));
+    }
+
+    [Test]
+    public void Check_SaysNothingOfAScript_WithNothingTurnedOff_OrNoDelete()
+    {
+        Assert.Multiple(() =>
+        {
+            foreach (var version in new[] { 120022, 150020, 160016, 170012 })
+            {
+                Assert.That(CheckOnPostgreSql(version, DeletesLast(false, false)), Is.Empty);
+                Assert.That(CheckOnPostgreSql(version, DeletesLast(true, false, deletes: false)), Is.Empty);
+            }
+            Assert.That(DataScript.Check(On("8.4.0"), Platform.MySQL, "t.sql", ["SELECT 1"]), Is.Empty);
+        });
+    }
 
     [TestCase(Platform.MySQL)]
     [TestCase(Platform.MariaDb)]
