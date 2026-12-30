@@ -547,9 +547,21 @@ public class DataDeliveryProcessor : IDataDelivery
     {
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
         var columns = (table.DeliverableColumns ?? []).Select(c => Identifier.Unwrap(c.Name.Trim(), platform)).ToList();
-        if (context.Command != null)
-            columns.AddRange(ContentKeys.ColumnNames(platform, context.Command, schemaOrDb, table.Name).Where(c => !columns.Contains(c, StringComparer.InvariantCultureIgnoreCase)).ToList());
+        if (context.Command == null) return columns;
+        var onServer = ContentKeys.ColumnNames(platform, context.Command, schemaOrDb, table.Name);
+        if (onServer.Count == 0 && platform == Platform.SqlServer && !CodePageKeeps(context.Command, table.Name)) ContentKeys.RefuseNoColumn(platform, null, onServer, table.Name);
+        columns.AddRange(onServer.Where(c => !columns.Contains(c, StringComparer.InvariantCultureIgnoreCase)).ToList());
         return columns;
+    }
+
+    // A table that is not there yet is created by the deploy, under the name the database's code page makes of the declared one.
+    private static bool CodePageKeeps(System.Data.IDbCommand command, string tableName)
+    {
+        MergeScriptHelper.BindIdentifierParameters(command, ("@table", Identifier.Unwrap(tableName.Trim(), Platform.SqlServer)));
+        command.CommandText = "SELECT CASE WHEN CAST(@table AS VARCHAR(256)) = @table THEN 1 ELSE 0 END";
+        var kept = Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 1;
+        command.Parameters.Clear();
+        return kept;
     }
 
     // A delivery that records the zone its data was extracted in runs in that zone, so its TIMESTAMP values arrive as

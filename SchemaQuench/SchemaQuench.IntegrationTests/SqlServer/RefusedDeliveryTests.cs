@@ -129,6 +129,39 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         }
     }
 
+    // The deploy does not find a table whose name the code page changed, so the preview may not say it would be delivered.
+    // A letter the code page has, or a table that has the name as declared, is no reason to refuse.
+    [TestCase("rfd_\u0416", false, false)]
+    [TestCase("rfd_\u0416", true, true)]
+    [TestCase("rfd_\u00C9", false, true)]
+    public void ATableWhoseNameTheCodePageChanges_IsRefusedInAPreviewAsInADeploy(string name, bool madeByHand, bool delivered)
+    {
+        WritePackage("");
+        WriteFile("Tables", "folded.json", $$"""
+            { "Schema": "dbo", "Name": "{{name}}", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "pk_rfd_folded", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "folded.tabledata", "MergeType": "Insert/Update" } }
+            """);
+        WriteFile("", "folded.tabledata", "[ { \"id\": 1 } ]");
+        try
+        {
+            if (madeByHand) Exec($"CREATE TABLE dbo.[{name}] (id INT NOT NULL CONSTRAINT pk_rfd_folded PRIMARY KEY)");
+            foreach (var whatIf in new[] { true, false, true })
+            {
+                var run = Deploy(whatIf: whatIf, expectSuccess: delivered, deliverData: true, updateTables: !madeByHand);
+                var log = string.Join("\n", run.Log);
+
+                if (delivered) Assert.That(log, Does.Contain((whatIf ? "Would DELIVER: dbo." : "Delivering dbo.") + name), $"whatIf {whatIf}");
+                else Assert.That(log, Does.Contain($"the table {name} was not found").And.Not.Contain("Would DELIVER"), $"whatIf {whatIf}");
+            }
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS dbo.[{name}]");
+            Exec("DROP TABLE IF EXISTS dbo.[rfd_?]");
+        }
+    }
+
     private void NeedsEdgeConstraints()
     {
         if (Count("SELECT COUNT(*) FROM sys.all_objects WHERE [name] = 'edge_constraints'") == 0) Assert.Ignore("Edge constraints need SQL Server 2019.");

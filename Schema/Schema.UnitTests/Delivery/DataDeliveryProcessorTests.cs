@@ -1229,6 +1229,27 @@ public class DataDeliveryProcessorTests
         Assert.That(_mockCommand.CommandText, Does.Contain(expected));
     }
 
+    // The deploy finds no table whose name the database's code page changes; a table that is only not there yet, it creates.
+    [TestCase(0, true)]
+    [TestCase(1, false)]
+    public void DeliverTables_WhatIf_RefusesATableTheDeployWouldNotFind(int nameIsKept, bool refused)
+    {
+        var context = MakeContext([new TestTable
+        {
+            Name = "Users", Schema = "dbo", DeliverableColumns = [new TestColumn { Name = "[Id]" }],
+            DataDeliveries = [new DataDelivery { MergeType = "Insert", ContentFile = "users.json" }]
+        }]);
+        context.WhatIf = true;
+        _mockCommand.ExecuteReader().Returns(_ => Substitute.For<IDataReader>());
+        _mockCommand.ExecuteScalar().Returns(nameIsKept);
+
+        void Deliver() => new DataDeliveryProcessor().DeliverTables(context);
+
+        if (refused) Assert.That(Deliver, Throws.Exception);
+        else Assert.DoesNotThrow(Deliver);
+        Assert.That(string.Join("\n", _logs), refused ? Does.Contain("the table Users was not found").And.Not.Contain("Would DELIVER") : Does.Contain("Would DELIVER"));
+    }
+
     // The second result holds the edge constraints, which SQL Server has from 2019 on.
     [Test]
     public void ValidateDeleteCascade_SqlServer_NamesACascadingEdgeConstraintForWhatItIs()
