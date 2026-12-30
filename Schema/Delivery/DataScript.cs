@@ -13,13 +13,13 @@ namespace Schema.Delivery;
 /// What a deploy does to a script of the package before and after it sends the script's batches: a merge script DataTongs wrote
 /// on one server, or in an earlier release, needs changes on another. Public so an in-process caller that sends the batches
 /// itself delivers the same rows as SchemaQuench, which calls this too. For each run of a script: <see cref="Check"/> once,
-/// <see cref="BatchFor"/> for each batch just before it is sent, and <see cref="EndFailed"/> when one fails.
+/// <see cref="BatchFor"/> for each batch just before it is sent, and <see cref="EndFailed"/> when one fails or skips the rest.
 /// </summary>
 public static class DataScript
 {
     /// <summary>
-    /// Refuses a script that would store wrong values or cannot be read, before its first statement. For a script that runs, not
-    /// for one that only creates an object, such as a procedure.
+    /// Refuses a script that would store wrong values or cannot be read, before its first statement. Call it for any script: the
+    /// text of a procedure, view or other module it creates does not run with it, and is not judged.
     /// </summary>
     /// <param name="command">A command on the target, in the target database. Its text and parameters are replaced.</param>
     /// <param name="platform">The target's platform.</param>
@@ -30,6 +30,7 @@ public static class DataScript
     /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly.</exception>
     public static void Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false)
     {
+        batches = [.. batches.Select(b => ModuleScriptIdentity.StatementsThatRun(b, platform))];
         var name = string.IsNullOrWhiteSpace(scriptPath) ? "The script" : System.IO.Path.GetFileName(scriptPath);
         if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase))
             && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(MergeScriptHelper.ServerVersionMySql(command), name, batches) is { } refusal)
@@ -46,7 +47,7 @@ public static class DataScript
             : MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(command, MergeScriptHelper.ReplaceOneStepRowSequenceMySql(batch));
 
     /// <summary>
-    /// Ends what a failed script left open in its session: the transaction, whose rows are rolled back, and the time zone. Throws
+    /// Ends what a script that stopped part-way left open in its session: the transaction, whose rows are rolled back, and the time zone. Throws
     /// nothing when the connection is gone, so the script's own error is the one to report.
     /// </summary>
     /// <param name="command">The command the batches were sent with.</param>

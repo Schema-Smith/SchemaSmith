@@ -46,6 +46,15 @@ public class DataScriptTests
         Assert.DoesNotThrow(() => DataScript.Check(On(version), platform, "t.sql", [JsonTable]));
 
     [Test]
+    public void Check_JudgesWhatRuns_NotTheTextOfAModule()
+    {
+        const string view = "CREATE VIEW v AS SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;";
+
+        Assert.DoesNotThrow(() => DataScript.Check(On("8.0.12"), Platform.MySQL, "v.sql", [view]));
+        Assert.Throws<InvalidOperationException>(() => DataScript.Check(On("8.0.12"), Platform.MySQL, "v.sql", [view + JsonTable]));
+    }
+
+    [Test]
     public void Check_AsksTheServerNothing_ForAScriptThatNeedsNoAnswer()
     {
         var command = On("8.0.12");

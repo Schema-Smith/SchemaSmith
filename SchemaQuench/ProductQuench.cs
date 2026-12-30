@@ -2786,6 +2786,7 @@ public class ProductQuench
                 script.HasBeenQuenched = true;
                 script.Error = null;
                 script.Outcome = ScriptOutcome.Skipped;
+                DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
                 _progressLog.Info($"{serverMsg}[{initDb}]    Skipped (ShouldNotApply): {script.LogPath}");
                 _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""), "Skipped");
             }

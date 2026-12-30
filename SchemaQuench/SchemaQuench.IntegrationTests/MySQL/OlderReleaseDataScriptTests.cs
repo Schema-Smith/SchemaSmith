@@ -101,6 +101,35 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
         });
     }
 
+    [Test]
+    public void AScriptThatSkipsItselfPartWay_LeavesNoChangeBehind()
+    {
+        WriteFile("Table Data", "Populate dt.sql", $"{MergeScriptHelper.ScriptTransactionMySql}\nUPDATE dt SET n = 8 WHERE id = 1;\n" +
+            "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SCHEMASMITH: SHOULD NOT APPLY';\nCOMMIT;");
+        WriteFile("Table Data", "Then.sql", "START TRANSACTION; COMMIT;");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Scalar($"SELECT n FROM `{MainDb}`.dt WHERE id = 1"), Is.EqualTo(1));
+    }
+
+    // It only creates the view, whatever its text calls.
+    [Test]
+    public void AScriptThatCreatesAView_IsNotRefusedForItsText()
+    {
+        WriteFile("Table Data", "Populate dt.sql", "CREATE OR REPLACE VIEW dt_v AS SELECT jt.b FROM JSON_TABLE('[{\"b\":1}]', '$[*]' COLUMNS (b BIGINT PATH '$.b')) AS jt;");
+        try
+        {
+            Deploy(deliverData: true);
+
+            Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt_v"), Is.EqualTo(1));
+        }
+        finally
+        {
+            Exec($"DROP VIEW IF EXISTS `{MainDb}`.dt_v");
+        }
+    }
+
     // A script of the product, not of a template, goes the same way: it was sent as written.
     [TestCase("")]
     [TestCase("--WhatIf")]

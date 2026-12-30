@@ -3455,16 +3455,10 @@ ORDER BY po.ObjectName"
         ChangeAudit.MarkInstrumented();
     }
 
-    private void RefuseBeforeItRuns(IDbCommand command, SqlScript script, bool preview)
-    {
-        // Object definitions only create a routine or view; a script that runs (Table Data, Before, After, ...) is checked.
-        if (script.ObjectType == ScriptObjectType.None) DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview);
-    }
-
     // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
     private bool RefusedInPreview(IDbCommand command, SqlScript script)
     {
-        try { RefuseBeforeItRuns(command, script, preview: true); }
+        try { DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true); }
         catch (DataException ex) { script.Error = ex; }
         catch (InvalidOperationException ex) { script.Error = ex; }
         return script.Error != null;
@@ -3482,7 +3476,7 @@ ORDER BY po.ObjectName"
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
-            RefuseBeforeItRuns(destCmd, script, preview: false);
+            DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches);
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
@@ -3514,6 +3508,7 @@ ORDER BY po.ObjectName"
             script.HasBeenQuenched = true;
             script.Error = null;
             script.Outcome = ScriptOutcome.Skipped;
+            DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
             SafeProgressLog($"    Skipped (ShouldNotApply): {script.LogPath}");
         }
         catch (Exception ex)
