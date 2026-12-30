@@ -767,13 +767,17 @@ public class DataDeliveryProcessor : IDataDelivery
                     : BuildSqlServerCascadeQuery(schemaKey, tableKey);
 
             using var reader = cmd.ExecuteReader();
-            while (reader.Read())
+            var kind = "FK";
+            do
             {
-                var fkName = reader.GetString(0);
-                var childSchema = reader.GetString(1);
-                errors.Add(FormatCascadeError(platform, schemaKey, tableKey, fkName,
-                    isMySql && string.Equals(childSchema, dbName, StringComparison.OrdinalIgnoreCase) ? null : childSchema, reader.GetString(2)));
-            }
+                while (reader.Read())
+                {
+                    var childSchema = reader.GetString(1);
+                    errors.Add(FormatCascadeError(platform, schemaKey, tableKey, reader.GetString(0),
+                        isMySql && string.Equals(childSchema, dbName, StringComparison.OrdinalIgnoreCase) ? null : childSchema, reader.GetString(2), kind));
+                }
+                kind = "edge constraint";
+            } while (reader.NextResult());
         }
 
         return errors;
@@ -940,16 +944,26 @@ WHERE c.contype = 'f' AND c.confdeltype = 'c'
 ";
 
     // sys.foreign_keys, not INFORMATION_SCHEMA: the latter finds a key through the constraint it references, and a key can
-    // reference a unique index, which is none.
+    // reference a unique index, which is none. The second result is the edge constraints, which cascade to the edges at either
+    // end of a deleted node; SQL Server has them from 2019 on, so older versions must not see the view's name outside a string.
     private static string BuildSqlServerCascadeQuery(string schema, string tableName) => $@"
+DECLARE @target INT = OBJECT_ID(N'[{schema.Replace("]", "]]").Replace("'", "''")}].[{tableName.Replace("]", "]]").Replace("'", "''")}]');
 SELECT fk.[name], SCHEMA_NAME(ch.[schema_id]), ch.[name]
 FROM sys.foreign_keys fk
 JOIN sys.objects ch ON ch.[object_id] = fk.parent_object_id
-WHERE fk.referenced_object_id = OBJECT_ID(N'[{schema.Replace("]", "]]").Replace("'", "''")}].[{tableName.Replace("]", "]]").Replace("'", "''")}]')
+WHERE fk.referenced_object_id = @target
   AND fk.delete_referential_action = 1;
+IF OBJECT_ID(N'sys.edge_constraints') IS NOT NULL
+    EXEC sys.sp_executesql N'
+SELECT ec.[name], SCHEMA_NAME(ch.[schema_id]), ch.[name]
+FROM sys.edge_constraints ec
+JOIN sys.objects ch ON ch.[object_id] = ec.parent_object_id
+WHERE ec.delete_referential_action = 1
+  AND EXISTS (SELECT 1 FROM sys.edge_constraint_clauses cl WHERE cl.[object_id] = ec.[object_id] AND @target IN (cl.from_object_id, cl.to_object_id))',
+        N'@target INT', @target;
 ";
 
-    private static string FormatCascadeError(string platform, string schema, string tableName, string fkName, string childSchema, string childTable)
+    private static string FormatCascadeError(string platform, string schema, string tableName, string fkName, string childSchema, string childTable, string kind = "FK")
     {
         var isSqlServer = platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase);
         var isPg = platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase);
@@ -959,7 +973,7 @@ WHERE fk.referenced_object_id = OBJECT_ID(N'[{schema.Replace("]", "]]").Replace(
         var parent = isSqlServer || isPg ? $"{Q(schema)}.{Q(tableName)}" : Q(tableName);
         var child = childSchema == null ? Q(childTable) : $"{Q(childSchema)}.{Q(childTable)}";
 
-        return $"Table {parent} uses MergeType=Insert/Update/Delete but is referenced by FK {Q(fkName)} on {child} with ON DELETE CASCADE. " +
+        return $"Table {parent} uses MergeType=Insert/Update/Delete but is referenced by {kind} {Q(fkName)} on {child} with ON DELETE CASCADE. " +
                $"Deletes would cascade to {child}. Change MergeType to Insert/Update or remove the CASCADE rule.";
     }
 

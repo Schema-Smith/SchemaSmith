@@ -1229,6 +1229,24 @@ public class DataDeliveryProcessorTests
         Assert.That(_mockCommand.CommandText, Does.Contain(expected));
     }
 
+    // The second result holds the edge constraints, which SQL Server has from 2019 on.
+    [Test]
+    public void ValidateDeleteCascade_SqlServer_NamesACascadingEdgeConstraintForWhatItIs()
+    {
+        var mockReader = Substitute.For<IDataReader>();
+        mockReader.Read().Returns(false, true, false);
+        mockReader.NextResult().Returns(true, false);
+        mockReader.GetString(0).Returns("EC_Likes");
+        mockReader.GetString(1).Returns("dbo");
+        mockReader.GetString(2).Returns("Likes");
+        _mockCommand.ExecuteReader().Returns(mockReader);
+
+        var errors = DataDeliveryProcessor.ValidateDeleteCascade(_mockCommand, "SqlServer", "testdb", new List<(string, string)> { ("dbo", "Person") });
+
+        Assert.That(errors, Has.Count.EqualTo(1));
+        Assert.That(errors[0], Does.Contain("is referenced by edge constraint [EC_Likes] on [dbo].[Likes] with ON DELETE CASCADE"));
+    }
+
     [TestCase("SqlServer", "[dbo].[Users]", "[sales].[Orders]")]
     [TestCase("PostgreSQL", "\"dbo\".\"Users\"", "\"sales\".\"Orders\"")]
     [TestCase("MySQL", "`Users`", "`sales`.`Orders`")]

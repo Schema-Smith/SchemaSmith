@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
 using SchemaQuench.IntegrationTests.Shared;
@@ -89,6 +90,69 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
         {
             Exec($"IF OBJECT_ID(N'[{MainDb}].[rfd_other].[kid]') IS NOT NULL DROP TABLE [{MainDb}].[rfd_other].[kid]");
             Exec($"EXEC [{MainDb}].sys.sp_executesql N'DROP SCHEMA [rfd_other]'");
+        }
+    }
+
+    // An edge constraint can cascade as a foreign key does: the edges of a deleted node go with it.
+    [Test]
+    public void ANodeTableWithACascadingEdgeConstraint_IsRefusedByName_AndTheEdgesStay()
+    {
+        NeedsEdgeConstraints();
+        WritePackage("");
+        WriteFile("Tables", "node.json", """
+            { "Schema": "dbo", "Name": "rfd_node", "GraphType": "Node", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "pk_rfd_node", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "node.tabledata", "MergeType": "Insert/Update/Delete" } }
+            """);
+        WriteFile("Tables", "edge.json", """
+            { "Schema": "dbo", "Name": "rfd_edge", "GraphType": "Edge", "Columns": [],
+              "EdgeConstraints": [ { "Name": "ec_rfd", "Clauses": [ { "FromTable": "dbo.rfd_node", "ToTable": "dbo.rfd_node" } ], "DeleteAction": "CASCADE" } ] }
+            """);
+        WriteFile("", "node.tabledata", "[ { \"id\": 1 }, { \"id\": 2 }, { \"id\": 3 } ]");
+        try
+        {
+            Deploy();
+            Exec("INSERT INTO dbo.rfd_node (id) VALUES (1), (2), (3); INSERT INTO dbo.rfd_edge ($from_id, $to_id) SELECT a.$node_id, b.$node_id FROM dbo.rfd_node a, dbo.rfd_node b WHERE a.id = 1 AND b.id IN (2, 3)");
+            WriteFile("", "node.tabledata", "[ { \"id\": 1 }, { \"id\": 2 } ]");
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                Assert.That(run.Log, Has.Some.Contains("Table [dbo].[rfd_node] uses MergeType=Insert/Update/Delete but is referenced by edge constraint [ec_rfd] on [dbo].[rfd_edge] with ON DELETE CASCADE"), string.Join("\n", run.Log));
+                Assert.That((Count("SELECT COUNT(*) FROM dbo.rfd_node"), Count("SELECT COUNT(*) FROM dbo.rfd_edge")), Is.EqualTo((3, 2)), $"whatIf {whatIf}");
+            }
+        }
+        finally
+        {
+            Exec("DROP TABLE IF EXISTS dbo.rfd_edge");
+            Exec("DROP TABLE IF EXISTS dbo.rfd_node");
+        }
+    }
+
+    private void NeedsEdgeConstraints()
+    {
+        if (Count("SELECT COUNT(*) FROM sys.all_objects WHERE [name] = 'edge_constraints'") == 0) Assert.Ignore("Edge constraints need SQL Server 2019.");
+    }
+
+    // Deleting a node takes its edges on either end of the constraint.
+    [TestCase("CASCADE", 1)]
+    [TestCase("NO ACTION", 0)]
+    public void AnEdgeConstraintIsFound_FromBothItsNodeTables(string action, int errors)
+    {
+        NeedsEdgeConstraints();
+        try
+        {
+            Exec("CREATE TABLE dbo.rfd_node (id INT) AS NODE; CREATE TABLE dbo.rfd_node2 (id INT) AS NODE");
+            Exec($"CREATE TABLE dbo.rfd_edge (CONSTRAINT ec_rfd CONNECTION (dbo.rfd_node TO dbo.rfd_node2, dbo.rfd_node2 TO dbo.rfd_node) ON DELETE {action}) AS EDGE");
+            Exec($"CREATE TABLE dbo.rfd_edge2 (CONSTRAINT ec_rfd2 CONNECTION (dbo.rfd_node TO dbo.rfd_node2) ON DELETE {action}) AS EDGE");
+            using var command = Connection.CreateCommand();
+
+            foreach (var node in new[] { "rfd_node", "rfd_node2" })
+                Assert.That(Schema.Delivery.DataDeliveryProcessor.ValidateDeleteCascade(command, "SqlServer", MainDb, [("dbo", node)]), Has.Count.EqualTo(2 * errors), node);
+        }
+        finally
+        {
+            foreach (var table in new[] { "rfd_edge", "rfd_edge2", "rfd_node", "rfd_node2" }) Exec($"DROP TABLE IF EXISTS dbo.{table}");
         }
     }
 
