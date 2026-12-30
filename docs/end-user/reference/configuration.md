@@ -222,7 +222,7 @@ To use a different file entirely, pass the `--ConfigFile` switch:
 SchemaQuench --ConfigFile:C:\configs\production.json
 ```
 
-The path can be absolute or relative to the current working directory. A file named this way must exist: the executable-directory fallback applies only to the default file name, and a `--ConfigFile` that is not found stops the run with exit code `2` before anything connects, naming the path it tried.
+The path can be absolute or relative to the current working directory, `../shared/production.json` included. A file named this way must exist: the executable-directory fallback applies only to the default file name, and a `--ConfigFile` that is not found stops the run with exit code `2` before anything connects, naming the path it tried.
 
 ### Unrecognized settings are reported
 

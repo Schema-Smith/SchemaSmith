@@ -14,6 +14,8 @@ using log4net.Config;
 using log4net.Repository;
 using log4net.Repository.Hierarchy;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.FileProviders.Physical;
 using Schema.Configuration;
 using Schema.Isolators;
 
@@ -296,6 +298,10 @@ public static class ConfigHelper
 
     // Keyed by the configuration it was built for, so a configuration a test registers directly never inherits one.
     private static readonly ConditionalWeakTable<IConfigurationRoot, string> MissingSettingsFiles = new();
+    private static readonly ConditionalWeakTable<IConfigurationRoot, object> WithoutSettingsFile = new();
+
+    /// <summary>Whether a tool built this configuration and found no settings file to read.</summary>
+    internal static bool ReadNoSettingsFile(IConfigurationRoot config) => config != null && WithoutSettingsFile.TryGetValue(config, out _);
 
     /// <summary>
     /// Stops the run on settings it cannot use, before anything connects: a <c>--ConfigFile</c> that does not exist.
@@ -329,21 +335,25 @@ public static class ConfigHelper
             // file is not read in its place.
             var noPathGiven = explicitFile != null && string.IsNullOrWhiteSpace(explicitFile);
             var settingsFile = noPathGiven || explicitFile == null ? $"{app}.settings.json" : explicitFile;
-            var builder = new ConfigurationBuilder()
-                .SetBasePath(basePath);
+            var settingsPath = Path.GetFullPath(settingsFile, basePath);
+            var builder = new ConfigurationBuilder();
 
             // The default file falls back to the tool's own folder (test runners may not set CWD to the output
             // directory). A file named with --ConfigFile never does: reading a same-named file from somewhere else
             // would run with settings nobody asked for.
             string missingFile = noPathGiven ? "" : null;
-            if (!noPathGiven && !File.Exists(Path.GetFullPath(settingsFile, basePath)))
+            if (!noPathGiven && !File.Exists(settingsPath))
             {
-                var appBasePath = AppContext.BaseDirectory;
-                if (explicitFile != null) missingFile = Path.GetFullPath(settingsFile, basePath);
-                else if (File.Exists(Path.Join(appBasePath, settingsFile))) builder.SetBasePath(appBasePath);
+                if (explicitFile != null) missingFile = settingsPath;
+                else settingsPath = Path.Join(AppContext.BaseDirectory, settingsFile);
             }
 
-            if (!noPathGiven) builder.AddJsonFile(settingsFile, optional: true);
+            // Given a relative path, the library treats a file above its base folder as absent, and by default it does so with
+            // a hidden or dot-named file anywhere. A file that is there is read, or the run stops.
+            var hasFile = !noPathGiven && File.Exists(settingsPath);
+            if (hasFile)
+                builder.AddJsonFile(new PhysicalFileProvider(Path.GetDirectoryName(settingsPath)!, ExclusionFilters.None),
+                    Path.GetFileName(settingsPath), optional: false, reloadOnChange: false);
             builder
 #if DEBUG
                 .AddUserSecrets(Assembly.GetCallingAssembly(), optional: true)
@@ -353,6 +363,7 @@ public static class ConfigHelper
 
             config = builder.Build();
             if (missingFile != null) MissingSettingsFiles.AddOrUpdate(config, missingFile);
+            if (!hasFile) WithoutSettingsFile.AddOrUpdate(config, config);
             FactoryContainer.Register(config);
             ApplyLogFormat(LogManager.GetRepository(Assembly.GetEntryAssembly() ?? Assembly.GetCallingAssembly()), config,
                 message => LogFactory.GetLogger("ProgressLog").Warn(message));

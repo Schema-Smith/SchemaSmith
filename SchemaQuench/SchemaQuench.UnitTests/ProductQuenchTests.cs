@@ -28,6 +28,32 @@ public class ProductQuenchTests
         Assert.That(ProductQuench.ConnectFailure(platform, "localhost", "", user), Is.EqualTo(expected));
     }
 
+    [TestCase("SchemaQuench.exe", null, true)]
+    [TestCase("SchemaQuench.exe", "db1", false)]
+    [TestCase("SchemaQuench.exe --ConnectionString:Host=db1", null, false)]
+    public void ARunWithoutASettingsFileOrAServer_SaysWhichServerItUses(string commandLine, string server, bool said)
+    {
+        var environment = Substitute.For<IEnvironment>();
+        environment.CommandLine.Returns(commandLine);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Clear();
+            FactoryContainer.Register(environment);
+            try
+            {
+                var config = ConfigHelper.GetAppSettingsAndUserSecrets($"NoSuchTool{Guid.NewGuid():N}", _ => { });
+                if (server != null) config["Target:Server"] = server;
+
+                Assert.That(ProductQuench.DefaultServerNote(config),
+                    Is.EqualTo(said ? "No settings file was read and Target:Server is not set: the server is localhost" : null));
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+            }
+        }
+    }
+
     // A target database's connect that stalled said only "The operation has timed out", under "Begin Quench".
     [Test]
     public void ADatabaseConnectFailure_NamesTheTargetAndThatItWasTheConnect()

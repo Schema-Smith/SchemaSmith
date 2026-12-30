@@ -240,6 +240,85 @@ public class ConfigHelperTests
         }
     }
 
+    // The settings library leaves out a file above the folder it is given, and one it takes for hidden, as if there were none.
+    [TestCase("../case", "s.json", false)]
+    [TestCase("a/../../case", "s.json", false)]
+    [TestCase("../a folder", "my settings.json", false)]
+    [TestCase("../case", "s.json", true)]
+    [TestCase("../a folder", "my settings.json", true)]
+    [TestCase("../case", ".s.json", true)]
+    [TestCase(".", ".s.json", false)]
+    public void GetAppSettingsAndUserSecrets_ReadsTheFileThatExists_WhereverItIs(string folder, string name, bool fullPath)
+    {
+        InAWorkFolder(work =>
+        {
+            Directory.CreateDirectory(Path.Join(work, "a"));
+            var file = Path.GetFullPath(Path.Join(work, folder, name));
+            Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+            File.WriteAllText(file, """{"CustomKey": "CustomValue"}""");
+            _mockEnvironment.CommandLine.Returns($"app.exe \"--ConfigFile:{(fullPath ? file : $"{folder}/{name}")}\"");
+
+            var config = ConfigHelper.GetAppSettingsAndUserSecrets("TestApp", _ => { });
+
+            Assert.That(config["CustomKey"], Is.EqualTo("CustomValue"));
+            Assert.That(ConfigHelper.ReadNoSettingsFile(config), Is.False);
+        });
+    }
+
+    [Test]
+    [Platform("Win")]
+    public void GetAppSettingsAndUserSecrets_ReadsAFileMarkedHidden()
+    {
+        InAWorkFolder(work =>
+        {
+            var file = Path.Join(work, "s.json");
+            File.WriteAllText(file, """{"CustomKey": "CustomValue"}""");
+            File.SetAttributes(file, FileAttributes.Hidden | FileAttributes.System);
+            _mockEnvironment.CommandLine.Returns("app.exe --ConfigFile:s.json");
+
+            Assert.That(ConfigHelper.GetAppSettingsAndUserSecrets("TestApp", _ => { })["CustomKey"], Is.EqualTo("CustomValue"));
+        });
+    }
+
+    [Test]
+    public void GetAppSettingsAndUserSecrets_AFileThatCannotBeLoaded_StopsTheRun()
+    {
+        InAWorkFolder(work =>
+        {
+            File.WriteAllText(Path.Join(work, "..", "s.json"), "{ not Json");
+            _mockEnvironment.CommandLine.Returns("app.exe --ConfigFile:../s.json");
+
+            Assert.That(() => ConfigHelper.GetAppSettingsAndUserSecrets("TestApp", _ => { }), Throws.TypeOf<InvalidDataException>().With.Message.Contains("s.json"));
+        });
+    }
+
+    [Test]
+    public void ReadNoSettingsFile_IsTrue_OnlyForAToolsOwnConfigurationWithoutAFile()
+    {
+        var config = ConfigHelper.GetAppSettingsAndUserSecrets($"NoSuchTool{Guid.NewGuid():N}", _ => { });
+
+        Assert.That(ConfigHelper.ReadNoSettingsFile(config), Is.True);
+        Assert.That(ConfigHelper.ReadNoSettingsFile(new ConfigurationBuilder().Build()), Is.False, "one that a host registered");
+    }
+
+    private static void InAWorkFolder(Action<string> run)
+    {
+        var root = Path.Join(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        var work = Path.Join(root, "work");
+        Directory.CreateDirectory(work);
+        var before = Directory.GetCurrentDirectory();
+        Directory.SetCurrentDirectory(work);
+        try
+        {
+            run(work);
+        }
+        finally
+        {
+            Directory.SetCurrentDirectory(before);
+            Directory.Delete(root, true);
+        }
+    }
+
     [Test]
     public void ConfigHelper_DoesNotHavePlatformConstant()
     {
