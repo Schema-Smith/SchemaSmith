@@ -21,6 +21,10 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override bool HasMergeDisableTriggers => false;
     protected override bool ServerKeepsCaseApart => Count("SELECT @@lower_case_table_names") == 0;
 
+    [Test]
+    public void AGeneratedScriptOfMoreThanAThousandRows_DeliversEveryRow([Values] bool writtenByAnEarlierRelease) =>
+        AScriptWrittenForMariaDb104_DeliversEveryRow(writtenByAnEarlierRelease);
+
     protected override string DropForeignKeyWord => "FOREIGN KEY";
     protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
 

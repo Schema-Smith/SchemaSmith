@@ -3478,7 +3478,7 @@ ORDER BY po.ObjectName"
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
-                    var batch = script.Batches[batchIndex];
+                    var batch = MergeScriptHelper.ReplaceOneStepRowSequenceMySql(script.Batches[batchIndex]);
                     // A data script generated on a newer MySQL reads its rows through typed JSON_TABLE columns, which 8.0.11-8.0.20 misread.
                     if (_mySqlServerVersionNum == 800) batch = MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(destCmd, batch);
                     script.FailedBatchIndex = batchIndex;

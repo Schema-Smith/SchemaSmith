@@ -3501,6 +3501,18 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     private static string JsonReadScalarsMySql(List<MySqlColumnInfo> columns, List<string> names, bool isMariaDb) =>
         string.Join(",\n      ", names.Select(n => JsonReadScalarMySql(columns.FirstOrDefault(c => c.Name == n), n, isMariaDb)));
 
+    // One row per element of the payload, in its order. Each step doubles the rows, so a million need 20 steps: a server may
+    // end a recursion after 1,000 (max_recursive_iterations, cte_max_recursion_depth), and MariaDB does it without an error.
+    internal const string RowSequenceMySql =
+        "WITH RECURSIVE _ss_row AS (SELECT 1 n UNION ALL SELECT n * 2 + b FROM _ss_row JOIN (SELECT 0 b UNION ALL SELECT 1) _ss_bit " +
+        "WHERE n * 2 + b <= JSON_LENGTH(@json_data)), _ss_seq AS (SELECT n - 1 i FROM _ss_row ORDER BY n LIMIT 18446744073709551615)";
+
+    // As scripts written up to 2026.12.0 have it: one step per row.
+    internal const string OneStepRowSequenceMySql =
+        "WITH RECURSIVE _ss_seq AS (SELECT 0 i UNION ALL SELECT i + 1 FROM _ss_seq WHERE i + 1 < JSON_LENGTH(@json_data))";
+
+    internal static string ReplaceOneStepRowSequenceMySql(string sql) => sql.Replace(OneStepRowSequenceMySql, RowSequenceMySql, StringComparison.Ordinal);
+
     internal static string BuildJsonRowSourceMySql(List<MySqlColumnInfo> columns, int versionNum)
         => BuildJsonRowSourceMySql(columns, versionNum, jsonTableMisreadsScalars: false);
 
@@ -3532,7 +3544,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var extractions = string.Join(",\n        ", cteNames.Select(n =>
             $"JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].{MyJsonPathMember(n)}')) AS {MyQuote(n)}"));
         return "(\n    SELECT\n      " + JsonReadScalarsMySql(columns, cteNames, isMariaDb: true) + "\n    FROM (\n" +
-               "      WITH RECURSIVE _ss_seq AS (SELECT 0 i UNION ALL SELECT i + 1 FROM _ss_seq WHERE i + 1 < JSON_LENGTH(@json_data))\n" +
+               "      " + RowSequenceMySql + "\n" +
                "      SELECT\n        " + extractions + "\n" +
                "      FROM _ss_seq WHERE _ss_seq.i < JSON_LENGTH(@json_data)\n" +
                "    ) AS _ss_jt\n  ) AS jt";

@@ -953,7 +953,7 @@ CREATE TABLE `{_testDb}`.`{tableName}` (
         else
         {
             // MariaDB 10.2-10.5: the JSON array is shredded with a recursive CTE instead of JSON_TABLE.
-            Assert.That(script, Does.Contain("WITH RECURSIVE _ss_seq"));
+            Assert.That(script, Does.Contain("_ss_seq AS ("));
             Assert.That(script, Does.Contain("`first_name`"));
         }
         // AUTO_INCREMENT columns are included so explicit ID values from data files are preserved.

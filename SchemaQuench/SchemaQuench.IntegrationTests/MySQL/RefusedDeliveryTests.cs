@@ -28,6 +28,10 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
             Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it.");
     }
 
+    [Test]
+    public void AGeneratedScriptOfMoreThanAThousandRows_DeliversEveryRow([Values] bool writtenByAnEarlierRelease) =>
+        AScriptWrittenForMariaDb104_DeliversEveryRow(writtenByAnEarlierRelease);
+
     protected override string DropForeignKeyWord => "FOREIGN KEY";
     protected override void AllowUpdates() => Exec($"DROP TRIGGER `{MainDb}`.rfd_touched");
 

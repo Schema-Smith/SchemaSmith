@@ -221,7 +221,8 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     }
 
     // The merge script DataTongs writes for the table, deployed with its data changed by hand after it was written.
-    private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit)
+    private DeployResult DeployGeneratedScript(bool tokenized, bool isXml, (string Json, string Xml) rows, bool expectSuccess, Func<string, string> edit,
+        int writtenOnMySqlVersion = 0, Func<string, string> editScript = null)
     {
         const string token = Prefix + "row.tabledata";
         var basePlatform = Platform.GetBasePlatform();
@@ -239,8 +240,9 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             basePlatform switch { Platform.SqlServer => "[id]", Platform.PostgreSQL => "\"id\"", _ => "`id`" },
             mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: tokenized, mergeFilter: null,
             pgServerVersionNum: basePlatform == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0,
-            mySqlServerVersionNum: basePlatform == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
+            mySqlServerVersionNum: writtenOnMySqlVersion > 0 ? writtenOnMySqlVersion : basePlatform == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
             contentEncoding: isXml ? "Xml" : "Json", contentFileToken: token);
+        if (editScript != null) script = editScript(script);
         WriteFile("After Scripts", "Populate row.sql", tokenized ? script : edit(script));
         return Deploy(expectSuccess: expectSuccess);
     }
@@ -272,6 +274,22 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             expectSuccess: true, text => text);
 
         Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u= n=9"));
+    }
+
+    // MariaDB 10.6 on ends a recursive query after 1,000 steps without an error, and MySQL 8.0 with one. A deleting script that
+    // numbered its rows one step at a time then deleted the rows it had not reached.
+    protected void AScriptWrittenForMariaDb104_DeliversEveryRow(bool writtenByAnEarlierRelease)
+    {
+        const string now = MergeScriptHelper.RowSequenceMySql, before = MergeScriptHelper.OneStepRowSequenceMySql;
+        var rows = "[" + string.Join(",", Enumerable.Range(1, 1100).Select(i => $"{{\"id\":{i},\"n\":{i}}}")) + "]";
+
+        DeployGeneratedScript(tokenized: true, isXml: false, (rows, null), expectSuccess: true, text => text, writtenOnMySqlVersion: 1004, script =>
+        {
+            Assert.That(script, Does.Contain(now), "the row source under test");
+            return writtenByAnEarlierRelease ? script.Replace(now, before) : script;
+        });
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = n"), Is.EqualTo(1100));
     }
 
     // What the engine rounds or trims in a plain INSERT is still stored, and a second delivery finds nothing to change.

@@ -3222,7 +3222,7 @@ public class MergeScriptHelperTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(rewritten, Does.Contain("WITH RECURSIVE _ss_seq").And.Contain("JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].note'))"));
+            Assert.That(rewritten, Does.Contain("_ss_seq AS (").And.Contain("JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].note'))"));
             Assert.That(rewritten, Does.Not.Contain("JSON_TABLE"));
         });
     }
@@ -3383,7 +3383,7 @@ public class MergeScriptHelperTests
         var shred = MergeScriptHelper.BuildJsonRowSourceMySql(cols, 1002);
         Assert.Multiple(() =>
         {
-            Assert.That(shred, Does.Contain("WITH RECURSIVE _ss_seq").And.Contain(") AS _ss_jt"));
+            Assert.That(shred, Does.Contain("_ss_seq AS (").And.Contain(") AS _ss_jt"));
             Assert.That(shred, Does.Contain("SchemaSmith_JsonScalarStr(_ss_jt.`t`) AS `t`"));
             Assert.That(shred, Does.Contain("CAST(IF(JSON_TYPE(_ss_jt.`i`) = 'BOOLEAN', IF(JSON_UNQUOTE(_ss_jt.`i`) = 'true', '1', '0'), SchemaSmith_JsonScalarStr(_ss_jt.`i`)) AS DECIMAL(65,0)) AS `i`"));
             Assert.That(shred, Does.Contain("CAST(IF(JSON_TYPE(_ss_jt.`y`) = 'BOOLEAN'"));
