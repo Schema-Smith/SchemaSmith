@@ -121,7 +121,9 @@ internal static class GeneratedScriptContent
         {
             command.CommandText = sql;
             try { command.ExecuteNonQuery(); }
-            catch (DbException) { /* The session is gone, and both went with it. The script's own error is the one to report. */ }
+            // The session is gone, and both went with it. The script's own error is the one to report.
+            catch (DbException) { /* the server ended it */ }
+            catch (InvalidOperationException) { /* the driver found it closed */ }
         }
     }
 

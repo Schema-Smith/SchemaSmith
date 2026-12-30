@@ -14,6 +14,7 @@ using System.Threading.Tasks;
 using log4net;
 using Microsoft.Extensions.Configuration;
 using Schema.DataAccess;
+using Schema.Delivery;
 using Schema.Domain;
 using Schema.Domain.PostgreSQL;
 using Schema.Domain.SqlServer;
@@ -2743,8 +2744,9 @@ public class ProductQuench
             if (IsWhatIfOnly)
             {
                 // The deploy refuses this script and fails; left not done, it is reported below as the deploy reports it.
-                try { if (!IsDrift) GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches, preview: true); }
+                try { if (!IsDrift) DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches, preview: true); }
                 catch (DataException ex) { script.Error = ex; continue; }
+                catch (InvalidOperationException ex) { script.Error = ex; continue; }
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");
                 _whatIf.Record(WhatIfCategory.Apply, $"{serverMsg}[{initDb}]", MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
                 script.HasBeenQuenched = true;
@@ -2757,13 +2759,13 @@ public class ProductQuench
             try
             {
                 script.CheckForUnresolvedTokens(initDb, serverMsg, _progressLog.Warn);
-                GeneratedScriptContent.RefuseUndeliverable(_product.Platform, script.LogPath, script.Batches);
+                DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches);
                 for (var i = 0; i < (_runScriptsTwice ? 2 : 1); i++)
                 {
                     for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)
                     {
                         currentBatchIndex = batchIndex;
-                        var batch = MergeScriptHelper.ReplaceOneStepRowSequenceMySql(script.Batches[batchIndex]);
+                        var batch = DataScript.BatchFor(destCmd, _product.Platform, script.Batches[batchIndex]);
                         needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                         // A new session is in the connection string's database; product scripts take no deploy lock.
                         if (ScriptStatement.Execute(destCmd, batch, w => _progressLog.Warn($"{serverMsg}[{initDb}]    {script.LogPath}: {w}")))
@@ -2796,8 +2798,7 @@ public class ProductQuench
                     needDBReset = true;
                     RenewLockTimeout(destCmd);
                 }
-                else if (destCmd.Connection is not { State: not ConnectionState.Open })
-                    GeneratedScriptContent.EndFailedMerge(destCmd, _product.Platform, script.Batches);
+                else DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;

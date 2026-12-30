@@ -160,6 +160,17 @@ public abstract class ObjectScriptDeployFixture
 
     protected void WriteFile(string folder, string fileName, string text) => File.WriteAllText(Path.Join(TemplateDir, folder, fileName), text);
 
+    /// <summary>Writes a package whose one script is the product's, in its After folder, for a run through <see cref="RunDrift"/>.</summary>
+    protected void WriteProductScript(string fileName, string text)
+    {
+        WritePackage("");
+        File.WriteAllText(Path.Join(PackageDir, "Product.json"), $$"""
+            { "Name": "{{ProductName}}", "Platform": "{{Platform}}", "TemplateOrder": [ "Main" ], "ScriptFolders": [ { "FolderPath": "After", "QuenchSlot": "After" } ] }
+            """);
+        Directory.CreateDirectory(Path.Join(PackageDir, "After"));
+        File.WriteAllText(Path.Join(PackageDir, "After", fileName), text);
+    }
+
     /// <param name="expectSuccess">False for a deploy that is meant to stop: the result is returned instead of asserted on.</param>
     /// <param name="checkpointDir">A checkpoint directory the caller owns and keeps between deploys, for a resumed run.</param>
     /// <param name="resume">Adopt the checkpoint a previous deploy left, as --ResumeQuench does.</param>

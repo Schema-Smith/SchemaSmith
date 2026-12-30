@@ -158,7 +158,7 @@ public partial class DatabaseQuench
             }, StepPreview.Log, () =>
             {
                 SafeProgressLog("  [WhatIf] Setup scripts:");
-                WhatIfLogSetupScripts(_iteration.SetupScripts);
+                WhatIfLogSetupScripts(command, _iteration.SetupScripts);
             }),
 
             // D12: the database settings the template declares, after Setup (which may prepare what one relies on) and before the
@@ -323,7 +323,7 @@ public partial class DatabaseQuench
             new(CheckpointNames.TableDataDelivery, CheckpointNames.TableDataDelivery, () => _deliverData, () => DeliverTableData(lanes), StepPreview.Log, () =>
             {
                 SafeProgressLog("  [WhatIf] Table data delivery:");
-                WhatIfLogTableDataScripts(_iteration.TableDataScripts.ToList());
+                WhatIfLogTableDataScripts(command, _iteration.TableDataScripts.ToList());
                 DeliverTableDataPreview(command);
             }),
 

@@ -100,4 +100,22 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
             Assert.That(Count($"SELECT COUNT(*) FROM `{MainDb}`.dt WHERE id = 2 AND b = 20"), Is.EqualTo(1), "row 2 inserted");
         });
     }
+
+    // A script of the product, not of a template, goes the same way: it was sent as written.
+    [TestCase("")]
+    [TestCase("--WhatIf")]
+    public void AProductLevelScript_IsRefusedOrRunsAsATemplatesIs(string switches)
+    {
+        var script = File.ReadAllText(Path.Join(TemplateDir, "Table Data", "Populate dt.sql"));
+        WriteProductScript("Populate dt.sql", $"USE `{MainDb}`;\n{script}");
+
+        var run = RunDrift(switches);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.ExitCode, Is.EqualTo(TruncatesBigints() ? 2 : 0), string.Join("\n", run.Log));
+            Assert.That(Scalar($"SELECT CAST(b AS CHAR) FROM `{MainDb}`.dt WHERE id = 1"), Is.EqualTo(TruncatesBigints() || switches != "" ? "7" : "9007199254740993"));
+            if (TruncatesBigints()) Assert.That(run.Log, Has.Some.Contains("Populate dt.sql calls JSON_TABLE"));
+        });
+    }
 }

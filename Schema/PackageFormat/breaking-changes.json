@@ -38,6 +38,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MySQL 8.0.11 and 8.0.12: a script in a product folder that calls `JSON_TABLE` is refused",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: three more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },

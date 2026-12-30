@@ -3305,8 +3305,8 @@ public class DatabaseQuenchTests
 
             var failed = Assert.Throws<ScriptQuenchException>(() =>
             {
-                if (folder == "Setup") quench.WhatIfLogSetupScripts(scripts);
-                else if (folder == "TableData") quench.WhatIfLogTableDataScripts(scripts);
+                if (folder == "Setup") quench.WhatIfLogSetupScripts(null, scripts);
+                else if (folder == "TableData") quench.WhatIfLogTableDataScripts(null, scripts);
                 else quench.WhatIfLogTemplateScripts(null, "After", scripts, DatabaseScriptSlot.After);
             });
 

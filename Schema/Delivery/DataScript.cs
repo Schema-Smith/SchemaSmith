@@ -1,0 +1,59 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Linq;
+using Schema.Domain;
+using Schema.Utility;
+
+namespace Schema.Delivery;
+
+/// <summary>
+/// What a deploy does to a script of the package before and after it sends the script's batches: a merge script DataTongs wrote
+/// on one server, or in an earlier release, needs changes on another. Public so an in-process caller that sends the batches
+/// itself delivers the same rows as SchemaQuench, which calls this too. For each run of a script: <see cref="Check"/> once,
+/// <see cref="BatchFor"/> for each batch just before it is sent, and <see cref="EndFailed"/> when one fails.
+/// </summary>
+public static class DataScript
+{
+    /// <summary>
+    /// Refuses a script that would store wrong values or cannot be read, before its first statement. For a script that runs, not
+    /// for one that only creates an object, such as a procedure.
+    /// </summary>
+    /// <param name="command">A command on the target, in the target database. Its text and parameters are replaced.</param>
+    /// <param name="platform">The target's platform.</param>
+    /// <param name="scriptPath">Names the script in a refusal; the file is not read. Null or empty for a script without one.</param>
+    /// <param name="batches">The script's batches, with their tokens replaced.</param>
+    /// <param name="preview">True when the script is listed and not run: data that still holds a query token is then not judged.</param>
+    /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written, or has a key that differs from its column only in case.</exception>
+    /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly.</exception>
+    public static void Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false)
+    {
+        var name = string.IsNullOrWhiteSpace(scriptPath) ? "The script" : System.IO.Path.GetFileName(scriptPath);
+        if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase))
+            && MergeScriptHelper.UnmarkedJsonTableRefusalMySql(MergeScriptHelper.ServerVersionMySql(command), name, batches) is { } refusal)
+            throw new InvalidOperationException(refusal);
+        GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview);
+    }
+
+    /// <summary>The text to send for one batch. Call it just before sending: it can read the columns of the table the batch fills.</summary>
+    /// <param name="command">A command on the target, in the target database. Its text and parameters can be replaced.</param>
+    /// <param name="platform">The target's platform.</param>
+    /// <param name="batch">The batch, with its tokens replaced.</param>
+    public static string BatchFor(IDbCommand command, Platform platform, string batch) =>
+        platform.GetBasePlatform() != Platform.MySQL ? batch
+            : MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(command, MergeScriptHelper.ReplaceOneStepRowSequenceMySql(batch));
+
+    /// <summary>
+    /// Ends what a failed script left open in its session: the transaction, whose rows are rolled back, and the time zone. Throws
+    /// nothing when the connection is gone, so the script's own error is the one to report.
+    /// </summary>
+    /// <param name="command">The command the batches were sent with.</param>
+    /// <param name="platform">The target's platform.</param>
+    /// <param name="batches">The script's batches.</param>
+    public static void EndFailed(IDbCommand command, Platform platform, IReadOnlyCollection<string> batches)
+    {
+        if (command.Connection is not { State: not ConnectionState.Open }) GeneratedScriptContent.EndFailedMerge(command, platform, batches);
+    }
+}

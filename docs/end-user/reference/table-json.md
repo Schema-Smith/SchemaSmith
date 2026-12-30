@@ -1452,6 +1452,8 @@ What the file says is done. Switching off versioning, row-level security or encr
 permissive and dropping a policy each get a warning too. A policy the file does not have at all is still dropped.
 
 SchemaTongs writes each of these settings when it is on, so a file extracted after the setting was made already has it.
+SchemaTongs 2.7.3 and earlier wrote `"DataMaskFunction": ""` for every column without a mask. That takes off a mask someone
+made on the server later, so remove those empty values from an older package to have such masks kept.
 
 ## Row-Level Security Policies (PostgreSQL)
 

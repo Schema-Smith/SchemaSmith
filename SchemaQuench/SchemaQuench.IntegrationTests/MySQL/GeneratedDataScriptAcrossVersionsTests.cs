@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using MySqlConnector;
 using NUnit.Framework;
 using Schema.DataAccess;
@@ -31,7 +32,7 @@ public class GeneratedDataScriptAcrossVersionsTests : ObjectScriptDeployFixture
     private const string CreateTable = $"CREATE TABLE `{Table}` (`id` INT NOT NULL PRIMARY KEY, `note` VARCHAR(20) NULL, `n` INT NULL)";
 
     [Test]
-    public void AScriptGeneratedOnANewerMySql_DeliversJsonNullsAsSqlNull_OnAPatchThatMisreadsThem()
+    public void AScriptGeneratedOnANewerMySql_DeliversJsonNullsAsSqlNull_OnAPatchThatMisreadsThem([Values] bool productLevel)
     {
         var targetVersion = Scalar("SELECT VERSION()")?.ToString() ?? "";
         // 5.7 has no JSON_TABLE at all, so no generated script runs there; the misread is an 8.0 patch-range defect.
@@ -60,14 +61,11 @@ public class GeneratedDataScriptAcrossVersionsTests : ObjectScriptDeployFixture
             Assert.That(script, Does.Contain(MergeScriptHelper.TypedRowSourceOpenMySql), "setup: generated with a typed, marked row source");
 
             Exec(CreateTable);
-            WritePackage("""{ "FolderPath": "Table Data", "QuenchSlot": "TableData" }""", "Table Data");
-            WriteFile("Table Data", $"{Table}.sql", script);
-
-            var result = Deploy(deliverData: true);
+            var log = productLevel ? RunAsAScriptOfTheProduct(script) : RunAsATemplatesTableData(script);
 
             Assert.That(Scalar($"SELECT GROUP_CONCAT(CONCAT(id, ':', COALESCE(note, '<NULL>'), ':', COALESCE(n, '<NULL>')) ORDER BY id SEPARATOR ' ') FROM `{Table}`")?.ToString(),
                 Is.EqualTo("1:<NULL>:<NULL> 2:x:7"), () => "a JSON null arrives as SQL NULL, not the text 'null', on a patch that misreads typed JSON_TABLE"
-                    + $"; scripts: {result.Describe()}; log: {string.Join(" | ", result.Log)}");
+                    + $"; log: {string.Join(" | ", log)}");
         }
         finally
         {
@@ -75,5 +73,20 @@ public class GeneratedDataScriptAcrossVersionsTests : ObjectScriptDeployFixture
             gen.ExecuteNonQuery();
             Exec($"DROP TABLE IF EXISTS `{Table}`");
         }
+    }
+
+    private IEnumerable<string> RunAsATemplatesTableData(string script)
+    {
+        WritePackage("""{ "FolderPath": "Table Data", "QuenchSlot": "TableData" }""", "Table Data");
+        WriteFile("Table Data", $"{Table}.sql", script);
+        return Deploy(deliverData: true).Log;
+    }
+
+    private IEnumerable<string> RunAsAScriptOfTheProduct(string script)
+    {
+        WriteProductScript($"{Table}.sql", $"-- the data\nUSE `{MainDb}`;\n{script}");
+        var run = RunDrift("");
+        Assert.That(run.ExitCode, Is.Zero, string.Join("\n", run.Log));
+        return run.Log;
     }
 }
