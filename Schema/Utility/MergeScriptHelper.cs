@@ -2518,7 +2518,11 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         {
             if (!Updates) return "";
             var updatable = Updatable;
-            var source = $"(\n  SELECT jt.*, COUNT(*) OVER (PARTITION BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "jt").Delivered))}) AS `_ss_same_key`\n  FROM {_source}) AS jt";
+            // How many delivered rows have the row's key, counted from both ends. COUNT(*) OVER gives the same number, but MySQL
+            // 8.0.11 and 8.0.12 (fixed in 8.0.13) then repeat rows that hold long text and lose as many at the end.
+            var key = string.Join(", ", _keys.Select(k => KeyPartOf(k, "jt").Delivered));
+            var source = $"(\n  SELECT jt.*, ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row`) + ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row` DESC) - 1 AS `_ss_same_key`\n" +
+                         $"  FROM (SELECT jt.*, ROW_NUMBER() OVER (ORDER BY {key}) AS `_ss_row` FROM {_source}) AS jt) AS jt";
             // STRAIGHT_JOIN reads the delivered rows first and finds each by its key. A script for another server compares a
             // text key under a collation that server's column may not have, which no index answers and an UPDATE cannot hash,
             // so its delivered rows are paired with the stored keys first; the LIMIT keeps the pairing a step of its own.

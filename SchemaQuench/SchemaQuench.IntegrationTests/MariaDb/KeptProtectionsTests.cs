@@ -31,11 +31,12 @@ public class KeptProtectionsTests : KeptProtectionsMySqlFamilySharedTests
                   "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
                 """);
         }
-        string Options() => Convert.ToString(Scalar($"SELECT UPPER(CREATE_OPTIONS) FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Table}'"));
+        // MariaDB 10.2 writes `ENCRYPTED`=YES, later releases `ENCRYPTED`='YES'.
+        string Options() => Convert.ToString(Scalar($"SELECT REPLACE(REPLACE(UPPER(CREATE_OPTIONS), '`', ''), CHAR(39), '') FROM information_schema.TABLES WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{Table}'"));
         const string kept = "Kept encryption on kp_t: the package does not set it. \"Encrypted\": true declares it, \"Encrypted\": false switches it off";
         Write(""" "Encrypted": true, """);
         Deploy();
-        Assert.That(Options(), Does.Contain("`ENCRYPTED`='YES'"));
+        Assert.That(Options(), Does.Contain("ENCRYPTED=YES"));
 
         Write("");
         var preview = Deploy(whatIf: true);
@@ -46,13 +47,13 @@ public class KeptProtectionsTests : KeptProtectionsMySqlFamilySharedTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(afterKept, Does.Contain("`ENCRYPTED`='YES'"));
+            Assert.That(afterKept, Does.Contain("ENCRYPTED=YES"));
             foreach (var run in new[] { preview, deploy })
             {
                 Assert.That(Warnings(run), Has.Exactly(1).EndsWith(kept), string.Join("\n", run.Log));
                 Assert.That(run.Audit, Is.Empty, run.DescribeAudit());
             }
-            Assert.That(Options(), Does.Not.Contain("`ENCRYPTED`='YES'"));
+            Assert.That(Options(), Does.Not.Contain("ENCRYPTED=YES"));
             Assert.That(Warnings(off), Has.Exactly(1).EndsWith("Switching encryption off on kp_t, as the package declares: its data is written unencrypted"), string.Join("\n", off.Log));
         });
     }

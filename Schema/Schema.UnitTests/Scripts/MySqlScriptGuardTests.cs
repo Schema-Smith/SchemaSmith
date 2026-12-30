@@ -543,6 +543,20 @@ public class MySqlScriptGuardTests
         });
     }
 
+    /// <summary>MySQL 8.0 before 8.0.22 refuses an UPDATE that joins an INFORMATION_SCHEMA table ("do not support the 'FOR UPDATE' clause").</summary>
+    [Test]
+    public void NoUpdate_JoinsTheCatalog()
+    {
+        var updates = Scripts().SelectMany(s => Regex.Matches(WithoutComments(s.Sql), @"(?m)^\s*UPDATE\s[^;]*?\sSET\s", RegexOptions.IgnoreCase).Select(m => (s.Name, Sql: m.Value))).ToList();
+        var offenders = updates.Where(u => u.Sql.Contains("INFORMATION_SCHEMA.", StringComparison.OrdinalIgnoreCase)).Select(u => $"{u.Name}: {u.Sql.Trim()}").ToList();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(updates, Has.Count.GreaterThan(50), "the scan is broken");
+            Assert.That(offenders, Is.Empty, "read the catalog into a temporary table first:\n  " + string.Join("\n  ", offenders));
+        });
+    }
+
     private static string WithoutComments(string sql) => Regex.Replace(sql, @"(?m)^\s*--[^\r\n]*", string.Empty);
 
     private static IEnumerable<(string Name, string Sql)> Scripts()
