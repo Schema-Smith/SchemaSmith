@@ -327,15 +327,19 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
     {
         WritePackage(Scripts);
         Deploy();
-        var whatIf = Deploy(whatIf: true).Outcomes;
+        var unchanged = Deploy(whatIf: true);
+        var whatIf = unchanged.Outcomes;
         Assert.That(whatIf.Values, Is.All.EqualTo(ScriptOutcome.Unchanged), "WhatIf after a deploy reports every module unchanged: " + Describe(whatIf));
 
         Exec(AlterViewByHand);
-        var afterHandChange = Deploy(whatIf: true).Outcomes;
+        var preview = Deploy(whatIf: true);
+        var afterHandChange = preview.Outcomes;
         Assert.Multiple(() =>
         {
             Assert.That(afterHandChange["Views"], Is.EqualTo(ScriptOutcome.Applied), "WhatIf would re-apply a view changed on the server: " + Describe(afterHandChange));
             Assert.That(afterHandChange.Where(kv => kv.Key != "Views").Select(kv => kv.Value), Is.All.EqualTo(ScriptOutcome.Unchanged), Describe(afterHandChange));
+            Assert.That(unchanged.Log.Count(l => l.Contains("does not send object scripts")), Is.Zero, "nothing would run, so nothing is untried");
+            Assert.That(preview.Log.Count(l => l.Contains("does not send object scripts")), Is.EqualTo(1), string.Join("\n", preview.Log));
         });
 
         var real = Deploy().Outcomes;

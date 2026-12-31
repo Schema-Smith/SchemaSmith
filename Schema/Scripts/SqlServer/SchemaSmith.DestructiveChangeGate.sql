@@ -15,7 +15,7 @@ BEGIN
   -- the change audit. Under 'fail' the step is refused before anything in it is dropped, unless the change is named in
   -- @Accept: ';schema.table;' accepts every change to the table, ';schema.table.column;' one column, both without
   -- delimiters, as SchemaQuench renders the list, and compared under the database's collation, as its names are. Reads the caller's #TablesRemovedFromProduct and, with
-  -- @IncludeColumns, #ColumnChanges, #Tables and #SuppressedColumnDrops.
+  -- @IncludeColumns, #ColumnChanges, #Columns, #Tables and #SuppressedColumnDrops.
   DECLARE @v_Accept NVARCHAR(MAX) = ISNULL(@Accept, ''),
           @v_List NVARCHAR(MAX)
   DECLARE @v_Changes TABLE (Kind VARCHAR(16), TableName NVARCHAR(300), ObjectName NVARCHAR(512), Detail NVARCHAR(400) NULL,
@@ -95,6 +95,34 @@ BEGIN
                    AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, COALESCE(lt.AliasOf, c.[DataType] COLLATE Latin1_General_BIN2)) = 'loses'))
 
   IF NOT EXISTS (SELECT 1 FROM @v_Changes) RETURN
+
+  -- A computed column declared as it is, over a column that goes, holds that column (error 4922): whatever the policy, the
+  -- step stops before it changes anything. One declared with another expression is replaced.
+  IF @IncludeColumns = 1 AND EXISTS (SELECT 1 FROM @v_Changes WHERE Kind = 'column drop')
+  BEGIN
+    SET @v_List = STUFF((SELECT '; column ' + r.ObjectName + ' is no longer in the package, but computed column ' + r.Reader + ', which the package declares, reads it'
+                           FROM (SELECT DISTINCT d.ObjectName, Reader = sc.[name] COLLATE DATABASE_DEFAULT
+                                   FROM @v_Changes d
+                                   JOIN #ColumnChanges cc ON cc.DropOnly = 1 AND d.Kind = 'column drop'
+                                                         AND d.ObjectName = SchemaSmith.fn_StripBracketWrapping(cc.[Schema]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[TableName]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])
+                                   JOIN sys.columns gone ON gone.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(gone.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+                                   JOIN sys.sql_expression_dependencies sd ON sd.referencing_id = gone.[object_id] AND sd.referenced_id = gone.[object_id]
+                                                                          AND sd.referenced_minor_id = gone.column_id AND sd.referencing_minor_id > 0
+                                   JOIN sys.computed_columns sc ON sc.[object_id] = gone.[object_id] AND sc.column_id = sd.referencing_minor_id
+                                   JOIN #Columns c ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = QUOTENAME(sc.[name]) COLLATE DATABASE_DEFAULT
+                                  WHERE NOT EXISTS (SELECT 1 FROM #ColumnChanges x WHERE x.[Schema] = c.[Schema] AND x.[TableName] = c.[TableName] AND x.[ColumnName] = c.[ColumnName]
+                                                                                   AND (x.MustDropAndRecreate = 1 OR x.[DefinitionChanged] = 1))) r
+                          ORDER BY r.ObjectName, r.Reader
+                          FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF LEN(@v_List) > 1400 SET @v_List = LEFT(@v_List, 1400) + '...'
+    IF @v_List IS NOT NULL AND @WhatIf = 1
+      RAISERROR('  WARNING: Would refuse the column change: %s. Keep the column in the package, or change or remove the computed one', 10, 100, @v_List) WITH NOWAIT
+    ELSE IF @v_List IS NOT NULL
+    BEGIN
+      RAISERROR('Column change refused: %s. Keep the column in the package, or change or remove the computed one. Nothing in this step was dropped or altered.', 16, 1, @v_List)
+      RETURN
+    END
+  END
 
   UPDATE @v_Changes
      SET Accepted = CASE WHEN CHARINDEX(';' + ObjectName + ';', @v_Accept) > 0

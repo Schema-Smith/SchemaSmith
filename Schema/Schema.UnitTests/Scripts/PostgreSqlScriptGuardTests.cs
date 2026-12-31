@@ -174,7 +174,7 @@ public class PostgreSqlScriptGuardTests
         var passes = Regex.Matches(sql, @"FROM (?:temp_existing_foreignkeys ek|""SchemaSmith""\.""RebuildSetAsideForeignKeys"" sa)\b[^;]*;")
             .Select(m => m.Value).Where(p => p.Contains("DropForeignKeysRemovedFromProduct", StringComparison.Ordinal)).ToList();
 
-        Assert.That(passes, Has.Count.EqualTo(4), "the passes were not found; the scan is broken");
+        Assert.That(passes, Has.Count.EqualTo(5), "the passes were not found; the scan is broken");
         Assert.That(passes, Has.All.Match(@"AND NOT (?:ek\.""IsPeriod""|COALESCE\(sa\.""IsPeriod"", FALSE\))"));
     }
 }

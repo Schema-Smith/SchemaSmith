@@ -99,6 +99,15 @@
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   EXEC(@v_SQL)
 
+  -- The recorded foreign keys a deploy would forget instead of restoring, for a preview: its own step does not forget them.
+  IF OBJECT_ID('tempdb..#SchemaSmithSetAsideGivenUp') IS NOT NULL DROP TABLE #SchemaSmithSetAsideGivenUp
+  CREATE TABLE #SchemaSmithSetAsideGivenUp
+  (
+    [ChildSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [ChildTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL,
+    [KeyName] NVARCHAR(128) COLLATE DATABASE_DEFAULT NOT NULL
+  )
+
   -- The foreign keys a table rebuild in this run sets aside, as it read them from the catalog: the foreign-key pass restores
   -- these without question, and checks every other row in SchemaSmith.RebuildSetAsideForeignKeys before restoring it.
   IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL DROP TABLE #SchemaSmithSetAsideThisRun

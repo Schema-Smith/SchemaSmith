@@ -5595,6 +5595,11 @@ ORDER BY po.ObjectName"
         }
         foreach (var line in WhatIfConsoleFormatter.Render(entries, WhatIfConsoleDetail))
             SafeProgressLog(line);
+        if (!IsDrift && !_saidDefinitionsAreNotTried && entries.Any(e => e.Category == "apply"))
+        {
+            _saidDefinitionsAreNotTried = true;
+            SafeProgressLog("    A preview does not send object scripts to the server: an error in a definition shows only when it is deployed");
+        }
         if (finalPass && refused.Count > 0) LogScriptErrors(refused);
     }
 
@@ -5624,6 +5629,7 @@ ORDER BY po.ObjectName"
         LogScriptErrors(refused);
     }
 
+    private bool _saidDefinitionsAreNotTried;
     private readonly HashSet<SqlScript> _driftRecorded = [];
     private readonly HashSet<SqlScript> _refused = [];
     private readonly HashSet<SqlScript> _reportedFailed = [];

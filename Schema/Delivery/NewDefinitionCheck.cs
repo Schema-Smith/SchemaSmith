@@ -102,14 +102,14 @@ public sealed class NewDefinitionCheck
         _marked.Clear();
         var marked = Marked(command);
         var notOurs = new HashSet<string>(StringComparer.Ordinal);
-        if (marked.Contains(Mark(Copy)))
+        foreach (var copy in marked.Where(m => m.StartsWith(Mark(Copy), StringComparison.Ordinal)).Select(m => m[Mark("").Length..]))
         {
-            if (StillThere(command, Copy))
+            if (StillThere(command, copy))
             {
-                DropCopy(command);
-                _log($"    Dropped table `{ModuleTrial.Name}`, left by a stopped deploy");
+                DropCopy(command, copy);
+                _log($"    Dropped table `{CopyName(copy)}`, left by a stopped deploy");
             }
-            Unmark(command, Copy);
+            Unmark(command, copy);
         }
         foreach (var kind in new[] { ModuleKind.Trigger, ModuleKind.Procedure, ModuleKind.Function, ModuleKind.Package })
         {
@@ -149,21 +149,22 @@ public sealed class NewDefinitionCheck
             throw new DataException($"The deploy checks a new definition under the name `{ModuleTrial.Name}`, and a {Said(module.Kind)} `{ModuleTrial.Name}` is in {_databaseName} "
                                     + $"that no deploy left there. The script was not run and {Said(module.Kind)} `{module.Name}` is unchanged. Rename or drop `{ModuleTrial.Name}`.");
 
-        var (locked, copied) = (false, false);
+        var locked = false;
+        string copied = null;
         try
         {
             if (renamed && module.Kind == ModuleKind.Trigger)
             {
                 locked = Lock(command, trial, out var whyNot);
-                copied = !locked && _platform != Platform.MariaDb && CopyTheTable(command, trial, whyNot);
-                renamed = locked || copied;
+                if (!locked && _platform != Platform.MariaDb) copied = CopyTheTable(command, trial, whyNot);
+                renamed = locked || copied != null;
             }
             Try(command, trial, renamed, copied);
         }
         finally
         {
             // Left to the next deploy when the session is gone: the row that marks it says whose it is.
-            if (copied && command.Connection is { State: ConnectionState.Open }) DropCopy(command);
+            if (copied != null && command.Connection is { State: ConnectionState.Open }) DropCopy(command, copied);
             if (locked)
             {
                 // A session the driver gave up is still one to the server, lock and all, until it is closed.
@@ -177,7 +178,7 @@ public sealed class NewDefinitionCheck
         }
     }
 
-    private void Try(IDbCommand command, ModuleTrial trial, bool renamed, bool onCopy)
+    private void Try(IDbCommand command, ModuleTrial trial, bool renamed, string onCopy)
     {
         var module = trial.Module;
         var next = 0;
@@ -191,7 +192,7 @@ public sealed class NewDefinitionCheck
                 if (step.Creates == null) _execute(command, step.Text);
                 else if (renamed)
                 {
-                    _execute(command, onCopy ? step.Copied.Text : step.Renamed);
+                    _execute(command, onCopy != null ? step.Copied.On(CopyName(onCopy)) : step.Renamed);
                     created = true;
                 }
                 else if (Exists(command, step.Creates.Value, module.Schema, module.Name)) TryOver(command, step.Text, trial);
@@ -200,8 +201,10 @@ public sealed class NewDefinitionCheck
         }
         catch (MySqlException e) when (IsAnAnswer(e))
         {
+            var said = e.Message.Trim().TrimEnd('.');
+            if (onCopy != null && onCopy != Copy) said = said.Replace(CopyName(onCopy), module.TableName, StringComparison.Ordinal);
             throw new DataException($"The server refused the new definition of {Said(module.Kind)} `{module.Name}`: "
-                                    + $"{e.Message.Trim().TrimEnd('.').Replace(ModuleTrial.Name, module.Name, StringComparison.Ordinal)}. The {Said(module.Kind)} is unchanged.", e);
+                                    + $"{said.Replace(ModuleTrial.Name, module.Name, StringComparison.Ordinal)}. The {Said(module.Kind)} is unchanged.", e);
         }
         finally
         {
@@ -264,9 +267,9 @@ public sealed class NewDefinitionCheck
         }
     }
 
-    // The copy is empty and nobody writes to it, so a trigger on it needs no lock. False when it cannot be made: the
+    // The copy is empty and nobody writes to it, so a trigger on it needs no lock. Null when it cannot be made: the
     // statement is then tried over the trigger that is there, which on MySQL finds errors of syntax only.
-    private bool CopyTheTable(IDbCommand command, ModuleTrial trial, string noLock)
+    private string CopyTheTable(IDbCommand command, ModuleTrial trial, string noLock)
     {
         var module = trial.Module;
         var create = trial.Steps.Single(s => s.Creates != null).Copied;
@@ -278,15 +281,12 @@ public sealed class NewDefinitionCheck
             {
                 if (create.PlacedBy != null && !IsBeside(command, trial.Module, create))
                     throw Refused(module, $"Referenced trigger '{create.PlacedBy}' for the given action time and event type does not exist", null);
-                // Never marked, or the next deploy would drop it as its own.
-                if (StillThere(command, Copy)) whyNot = $"a table {Quoted(ModuleTrial.Name)} is there that no deploy left";
-                else
-                {
-                    MarkAsOurs(command, Copy);
-                    // A table may hold a default this session's mode refuses.
-                    _execute(command, $"SET @ss_check_sql_mode = @@SESSION.sql_mode; SET SESSION sql_mode = ''; CREATE TABLE {Quoted(ModuleTrial.Name)} LIKE {TableOf(module)}");
-                    return true;
-                }
+                // A table of the user's is passed over, never marked, or the next deploy would drop it as its own.
+                var copy = Enumerable.Range(2, int.MaxValue - 2).Select(n => $"{Copy} {n}").Prepend(Copy).First(name => !StillThere(command, name));
+                MarkAsOurs(command, copy);
+                // A table may hold a default this session's mode refuses.
+                _execute(command, $"SET @ss_check_sql_mode = @@SESSION.sql_mode; SET SESSION sql_mode = ''; CREATE TABLE {Quoted(CopyName(copy))} LIKE {TableOf(module)}");
+                return copy;
             }
         }
         catch (MySqlException e) when (e.Number == NoSuchTable)
@@ -310,7 +310,7 @@ public sealed class NewDefinitionCheck
             _warn($"The new definition of trigger `{module.Name}` cannot be checked in full before the old one is dropped, because this account cannot lock {TableOf(module)} "
                  + $"({noLock}) and no copy of the table could be made ({whyNot}). If the server refuses it, for a column the table does not have for one, the trigger is lost. "
                  + $"GRANT LOCK TABLES, SELECT ON {Quoted(module.TableSchema ?? _databaseName)}.* to the deploy account lets it check first.");
-        return false;
+        return null;
     }
 
     private static string TableOf(ModuleScriptIdentity module) => (module.TableSchema == null ? "" : Quoted(module.TableSchema) + ".") + Quoted(module.TableName);
@@ -328,16 +328,19 @@ public sealed class NewDefinitionCheck
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 
-    private static void DropCopy(IDbCommand command)
+    // "TABLE" is SchemaSmith_Check, "TABLE 2" SchemaSmith_Check_2.
+    private static string CopyName(string copy) => ModuleTrial.Name + copy[Copy.Length..].Replace(' ', '_');
+
+    private static void DropCopy(IDbCommand command, string copy)
     {
-        command.CommandText = $"DROP TABLE IF EXISTS {Quoted(ModuleTrial.Name)}";
+        command.CommandText = $"DROP TABLE IF EXISTS {Quoted(CopyName(copy))}";
         command.ExecuteNonQuery();
     }
 
     private static bool StillThere(IDbCommand command, string word)
     {
-        if (word != Copy) return Exists(command, Enum.GetValues<ModuleKind>().Single(kind => Word(kind) == word), null, ModuleTrial.Name);
-        command.CommandText = $"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {Literal(ModuleTrial.Name)}";
+        if (!word.StartsWith(Copy, StringComparison.Ordinal)) return Exists(command, Enum.GetValues<ModuleKind>().Single(kind => Word(kind) == word), null, ModuleTrial.Name);
+        command.CommandText = $"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {Literal(CopyName(word))}";
         return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
     }
 

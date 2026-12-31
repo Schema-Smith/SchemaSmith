@@ -54,7 +54,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         foreach (var name in new[] { "ndc_p", "ndc_é", Trial }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
         foreach (var name in new[] { "ndc_f", Trial }) Exec($"DROP FUNCTION IF EXISTS `{name}`");
         Exec("DROP EVENT IF EXISTS `ndc_e`");
-        Exec($"DROP TABLE IF EXISTS `ndc_t`, `ndc_log`, `{Trial}`");
+        Exec($"DROP TABLE IF EXISTS `ndc_t`, `ndc_log`, `{Trial}`, `{Trial}_2`, `{Trial}_3`");
         Exec($"DROP USER IF EXISTS '{Account}'@'%'");
         Exec("DELETE FROM SchemaSmith_ScriptStamp WHERE ScriptPath LIKE '%ndc\\_%' OR ScriptPath LIKE 'SchemaSmith\\_Check%'");
     }
