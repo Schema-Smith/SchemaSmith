@@ -205,6 +205,30 @@ public class RemovedColumnReadersTests : ObjectScriptDeployFixture
         });
     }
 
+    [Test]
+    public void ARefusedColumn_NamesAnotherTablesKey_AndAcceptingTheColumnIsEnough()
+    {
+        Deployed();
+        Exec("CREATE UNIQUE INDEX rcr_uq ON public.rcr_t (b)");
+        Exec("CREATE TABLE public.rcr_other (id integer CONSTRAINT rcr_fk REFERENCES public.rcr_t (b))");
+        Declare(false);
+        var fail = new Dictionary<string, string> { ["Target:DestructiveChangePolicy"] = "fail" };
+
+        var preview = Deploy(whatIf: true, expectSuccess: false, settings: fail);
+        var refused = Deploy(expectSuccess: false, settings: fail);
+        var kept = Count("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'rcr_fk'");
+        var accepted = Deploy(settings: new Dictionary<string, string>(fail) { ["Target:AcceptDestructive"] = "public.rcr_t.b" });
+
+        Assert.Multiple(() =>
+        {
+            foreach (var run in new[] { preview, refused })
+                Assert.That(run.Failure?.ToString() + string.Join("\n", run.Log), Does.Contain("column public.rcr_t.b dropped together with foreign key public.rcr_other.rcr_fk"));
+            Assert.That(kept, Is.EqualTo(1));
+            Assert.That(Count("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'rcr_fk'"), Is.Zero);
+            Assert.That(accepted.Log, Has.Some.Contains("Destructive change (accepted): column public.rcr_t.b dropped together with foreign key public.rcr_other.rcr_fk"));
+        });
+    }
+
     private void DeclareWithIndex() => WriteFile("Tables", "public.rcr_t.json", File.ReadAllText(Path.Join(TemplateDir, "Tables", "public.rcr_t.json"))
         .Replace("\"Indexes\": [", "\"Indexes\": [ { \"Name\": \"rcr_uq\", \"Unique\": true, \"IndexColumns\": \"b\" },"));
 

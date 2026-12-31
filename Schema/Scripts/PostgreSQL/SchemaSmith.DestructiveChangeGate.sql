@@ -59,8 +59,18 @@ BEGIN
   END IF;
 
   IF p_DropColumns THEN
-    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName")
-      SELECT 'column drop', ec."TableSchema" || '.' || ec."TableName", ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName"
+    -- Another table's key over the column goes with it, and nothing puts back one the package does not declare: whoever
+    -- accepts the column under 'fail' accepts that too, so Detail names it. Otherwise the drop warns of it by itself.
+    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName", "Detail")
+      SELECT 'column drop', ec."TableSchema" || '.' || ec."TableName", ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName",
+             (SELECT LEFT(STRING_AGG('foreign key ' || cn.nspname || '.' || cc.relname || '.' || fk.conname, ', ' ORDER BY cn.nspname, cc.relname, fk.conname), 400)
+                FROM pg_constraint fk
+                JOIN pg_attribute a ON a.attrelid = fk.confrelid AND a.attnum = ANY (fk.confkey) AND a.attname = ec."ColumnName"
+                JOIN pg_class cc ON cc.oid = fk.conrelid
+                JOIN pg_namespace cn ON cn.oid = cc.relnamespace
+               WHERE p_Policy = 'fail' AND fk.contype = 'f' AND fk.conrelid <> fk.confrelid
+                 AND fk.confrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
+                 AND NOT EXISTS (SELECT 1 FROM temp_fks f WHERE f."TableSchema" = cn.nspname AND f."TableName" = cc.relname AND f."Name" = fk.conname))
         FROM temp_existing_columns ec
         JOIN temp_tables tt ON tt."Schema" = ec."TableSchema" AND tt."Name" = ec."TableName"
         WHERE NOT EXISTS (SELECT 1 FROM temp_columns c
@@ -133,7 +143,7 @@ BEGIN
                               ELSE 'allowed' END;
 
   IF EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused') THEN
-    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
+    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped' || COALESCE(' together with ' || "Detail", '')
                                   WHEN 'policy drop' THEN 'policy ' || "ObjectName" || ' dropped'
                                   ELSE "Kind" || ' ' || "ObjectName" || ' ' || COALESCE("Detail", '') END
                       -- Grouped by thousands (1,200), as the summary writes it.
