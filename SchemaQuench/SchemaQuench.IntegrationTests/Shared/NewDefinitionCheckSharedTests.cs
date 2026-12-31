@@ -85,14 +85,14 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
 
     private static string Said(DeployResult run) => string.Join("\n", run.Log);
 
-    private IDbConnection Another()
+    protected IDbConnection Another()
     {
         var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         connection.Open();
         return connection;
     }
 
-    private static object Run(IDbConnection connection, string sql)
+    protected static object Run(IDbConnection connection, string sql)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
@@ -376,7 +376,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
     /// <summary>What an account that cannot lock the table gets for a trigger naming a column the table lacks.</summary>
     protected DeployResult DeployAnUnknownColumnWithoutTheLockRight(out string before) => DeployWithoutTheLockRight(UnknownColumn, out before);
 
-    protected DeployResult DeployWithoutTheLockRight(string definition, out string before)
+    protected DeployResult DeployWithoutTheLockRight(string definition, out string before, Action<DatabaseQuench> configure = null)
     {
         DeclareTrigger(Good);
         Deploy();
@@ -384,7 +384,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         Exec($"GRANT ALL ON `{MainDb}`.* TO '{Account}'@'%'");
         Exec($"REVOKE LOCK TABLES ON `{MainDb}`.* FROM '{Account}'@'%'");
         DeclareTrigger(definition);
-        return Deploy(expectSuccess: false, login: (Account, Password));
+        return Deploy(expectSuccess: false, login: (Account, Password), configure: configure);
     }
 
     [Test]

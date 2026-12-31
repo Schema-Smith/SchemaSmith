@@ -3533,6 +3533,23 @@ ORDER BY po.ObjectName"
         return _definitionCheckLostTheSession;
     }
 
+    // Kept for a script that drops its trigger, fails and is tried again: by then the trigger is not there to ask about.
+    private readonly Dictionary<SqlScript, TriggerPlace> _triggerPlaces = new();
+
+    private TriggerPlace PlaceOfItsTriggers(IDbCommand destCmd, SqlScript script)
+    {
+        if (_triggerPlaces.TryGetValue(script, out var place)) return place;
+        place = TriggerPlace.Of(destCmd, _product.Platform, script.Batches);
+        if (place != null) _triggerPlaces[script] = place;
+        return place;
+    }
+
+    internal void WarnOfTriggersOutOfPlace(IDbCommand destCmd, IEnumerable<SqlScript> scripts)
+    {
+        foreach (var script in scripts.Where(s => s.Error == null))
+            foreach (var line in TriggerPlace.OutOfPlace(destCmd, _product.Platform, script.Batches)) SafeProgressLogWarn($"    {script.LogPath}: {line}");
+    }
+
     private void SayWhatTheScriptTookAway(IDbCommand destCmd, SqlScript script)
     {
         if (!_liveBeforeItsScript.TryGetValue(script, out var module) || destCmd.Connection is not { State: ConnectionState.Open }) return;
@@ -3584,10 +3601,11 @@ ORDER BY po.ObjectName"
                 newSession = true;
                 lockLost = !RetookDeployLock(destCmd);
             }
+            var place = PlaceOfItsTriggers(destCmd, script);
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
-                    var batch = DataScript.BatchFor(destCmd, _product.Platform, script.Batches[batchIndex]);
+                    var batch = DataScript.BatchFor(destCmd, _product.Platform, place?.Batch(destCmd, script.Batches[batchIndex]) ?? script.Batches[batchIndex]);
                     script.FailedBatchIndex = batchIndex;
                     needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                     _infoMessageException = null;
@@ -3603,6 +3621,7 @@ ORDER BY po.ObjectName"
 
             if (!lockLost)
             {
+                foreach (var moved in place?.Moved(destCmd) ?? []) SafeProgressLogWarn($"    {script.LogPath}: {moved}");
                 script.FailedBatchIndex = null;
                 script.HasBeenQuenched = true;
                 script.Error = null;

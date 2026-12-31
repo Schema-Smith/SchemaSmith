@@ -102,12 +102,15 @@ public sealed class NewDefinitionCheck
         _marked.Clear();
         var marked = Marked(command);
         var notOurs = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var copy in marked.Where(m => m.StartsWith(Mark(Copy), StringComparison.Ordinal)).Select(m => m[Mark("").Length..]))
+        foreach (var (copy, created) in marked.Where(m => m.Key.StartsWith(Mark(Copy), StringComparison.Ordinal)).Select(m => (m.Key[Mark("").Length..], m.Value)))
         {
             if (StillThere(command, copy))
             {
-                DropCopy(command, copy);
-                _log($"    Dropped table `{CopyName(copy)}`, left by a stopped deploy");
+                // Somebody may have dropped the copy since and made a table of their own there.
+                var whyNot = created == "" || CreatedAt(command, copy) != created ? "it was not created by the deploy that stopped" : HoldsRows(command, copy) ? "it holds rows" : null;
+                if (whyNot == null) DropCopy(command, copy);
+                _log(whyNot == null ? $"    Dropped table `{CopyName(copy)}`, left by a stopped deploy"
+                    : $"    Table `{CopyName(copy)}` is not dropped, though a stopped deploy used that name: {whyNot}");
             }
             Unmark(command, copy);
         }
@@ -115,13 +118,13 @@ public sealed class NewDefinitionCheck
         {
             if (kind == ModuleKind.Package && _platform != Platform.MariaDb) continue;
             var there = Exists(command, kind, null, ModuleTrial.Name);
-            if (there && !marked.Contains(Mark(Word(kind)))) notOurs.Add(Word(kind));
+            if (there && !marked.ContainsKey(Mark(Word(kind)))) notOurs.Add(Word(kind));
             else if (there)
             {
                 Drop(command, kind);
                 _log($"    Dropped {Said(kind)} `{ModuleTrial.Name}`, left by a stopped deploy");
             }
-            if (marked.Contains(Mark(Word(kind))) && !notOurs.Contains(Word(kind))) Unmark(command, Word(kind));
+            if (marked.ContainsKey(Mark(Word(kind))) && !notOurs.Contains(Word(kind))) Unmark(command, Word(kind));
         }
         _notOurs = notOurs;
     }
@@ -286,6 +289,7 @@ public sealed class NewDefinitionCheck
                 MarkAsOurs(command, copy);
                 // A table may hold a default this session's mode refuses.
                 _execute(command, $"SET @ss_check_sql_mode = @@SESSION.sql_mode; SET SESSION sql_mode = ''; CREATE TABLE {Quoted(CopyName(copy))} LIKE {TableOf(module)}");
+                TryWrite(command, $"UPDATE {Marks} SET TextHash = '{CreatedAt(command, copy)}' WHERE ProductName = '' AND TemplateName = '' AND PathHash = '{Mark(copy)}'");
                 return copy;
             }
         }
@@ -330,6 +334,19 @@ public sealed class NewDefinitionCheck
 
     // "TABLE" is SchemaSmith_Check, "TABLE 2" SchemaSmith_Check_2.
     private static string CopyName(string copy) => ModuleTrial.Name + copy[Copy.Length..].Replace(' ', '_');
+
+    // Not in the session's time zone, which the next deploy's may differ from. Empty where the server does not say.
+    private static string CreatedAt(IDbCommand command, string copy)
+    {
+        command.CommandText = $"SELECT UNIX_TIMESTAMP(CREATE_TIME) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = {Literal(CopyName(copy))}";
+        return Convert.ToString(command.ExecuteScalar(), CultureInfo.InvariantCulture);
+    }
+
+    private static bool HoldsRows(IDbCommand command, string copy)
+    {
+        command.CommandText = $"SELECT EXISTS (SELECT 1 FROM {Quoted(CopyName(copy))})";
+        return Convert.ToInt64(command.ExecuteScalar(), CultureInfo.InvariantCulture) > 0;
+    }
 
     private static void DropCopy(IDbCommand command, string copy)
     {
@@ -402,14 +419,15 @@ public sealed class NewDefinitionCheck
         catch (DbException) when (command.Connection is { State: ConnectionState.Open }) { /* no right on the table, or no table */ }
     }
 
-    private static HashSet<string> Marked(IDbCommand command)
+    // Each mark, and for a copy when the server created it.
+    private static Dictionary<string, string> Marked(IDbCommand command)
     {
-        var marks = new HashSet<string>(StringComparer.Ordinal);
-        command.CommandText = $"SELECT PathHash FROM {Marks} WHERE ProductName = '' AND TemplateName = ''";
+        var marks = new Dictionary<string, string>(StringComparer.Ordinal);
+        command.CommandText = $"SELECT PathHash, TextHash FROM {Marks} WHERE ProductName = '' AND TemplateName = ''";
         try
         {
             using var reader = command.ExecuteReader();
-            while (reader.Read()) marks.Add(reader.GetString(0));
+            while (reader.Read()) marks[reader.GetString(0)] = reader.GetString(1);
         }
         catch (DbException) when (command.Connection is { State: ConnectionState.Open }) { /* no right on the table, or no table */ }
         return marks;

@@ -142,7 +142,7 @@ public sealed class ModuleTrial
         return new CopyTrial(copy => WithoutOrReplace(Splice(Splice(text, table.Index, table.Length, copy), nameStart, nameLength), nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
     }
 
-    private static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
+    internal static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
 
     private static string Splice(string text, int at, int length, string name = Name) => $"{text[..at]}`{name}`{text[(at + length)..]}";
 }

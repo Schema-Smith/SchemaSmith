@@ -321,6 +321,10 @@ public partial class DatabaseQuench
                 WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd, finalPass: true);
             }),
 
+            // Before the table data, whose rows fire these triggers.
+            new("TriggerOrder", null, () => !IsDrift && _product.Platform.GetBasePlatform() == Platform.MySQL,
+                () => WarnOfTriggersOutOfPlace(objectsCmd, _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts)), StepPreview.SameCall),
+
             new(CheckpointNames.TableDataDelivery, CheckpointNames.TableDataDelivery, () => _deliverData, () => DeliverTableData(lanes), StepPreview.Log, () =>
             {
                 SafeProgressLog("  [WhatIf] Table data delivery:");

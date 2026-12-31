@@ -1529,9 +1529,13 @@ MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a
 
 **What it costs.** One more `CREATE` and `DROP` for each script that runs over an object that is there: about 20 ms a script on our test servers. An [unchanged script](#unchanged-object-scripts) does not run and costs nothing, so give each script folder its `ObjectType`; without one, every script of the folder runs on every deploy.
 
+**A trigger keeps its place in the firing order.** Triggers for the same table, time and event fire in the order they were created in, so one that is created again would go last. SchemaQuench reads the order before a script runs and gives the new trigger its old place. Where the script says `FOLLOWS` or `PRECEDES`, the script decides. After a script that still changed the order, the log warns and names the two triggers.
+
+A trigger can already be out of place, from an earlier deploy or a change by hand. A deploy and its preview then warn when a script says `FOLLOWS` or `PRECEDES` another trigger and the server has it on the other side. To put it right, stop writes to the table, drop the trigger the warning names and deploy again; check the rows written in between. Without either clause SchemaQuench cannot know which order you meant and says nothing, so write one wherever the order matters.
+
 **What the check does not cover.**
 
-- A run that is killed between the script's `DROP` and `CREATE` leaves the object missing until the next deploy runs the script again.
+- A run that is killed between the script's `DROP` and `CREATE` leaves the object missing until the next deploy runs the script again. A trigger then goes last in the firing order, unless its script names its place.
 - A hand-written script that does more before its `CREATE` than drop that object and `SET` variables runs as written, without a check. So does one that drops and creates a view; use `CREATE OR REPLACE VIEW`.
 - On MySQL before 5.7.23, on MariaDB before 10.2.17, and where the server has `automatic_sp_privileges` off, a routine or package is tried over the one that is there, which finds errors of syntax.
 - A script's own event is tried over the event that is there, which finds errors of syntax.
@@ -1539,7 +1543,7 @@ MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a
 
 When a script does drop its object and then fails, the log says that the object is gone.
 
-**The name `SchemaSmith_Check`.** A run killed during the check can leave an object of that name. The next deploy drops it and says so, by the row it wrote in `SchemaSmith_ScriptStamp`. A table of your own with that name is never touched. A trigger or routine of your own with that name is never dropped: the script that would need the name is not run, and the error names it.
+**The name `SchemaSmith_Check`.** A run killed during the check can leave an object of that name. The next deploy drops it and says so, by the row it wrote in `SchemaSmith_ScriptStamp`. A table is dropped only when it was created at the moment that row names and holds no rows, so a table of your own with that name stays; the log says when one is left. A trigger or routine of your own with that name is never dropped: the script that would need the name is not run, and the error names it.
 
 ## Preserved Permissions
 
