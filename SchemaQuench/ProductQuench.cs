@@ -2758,7 +2758,8 @@ public class ProductQuench
             if (IsWhatIfOnly)
             {
                 // The deploy refuses this script and fails; left not done, it is reported below as the deploy reports it.
-                try { if (!IsDrift) WarnOf(DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches, preview: true)); }
+                // The product's query tokens have their values here, in a preview too.
+                try { if (!IsDrift) WarnOf(DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches, preview: true, queryTokens: [])); }
                 catch (DataException ex) { script.Error = ex; continue; }
                 catch (InvalidOperationException ex) { script.Error = ex; continue; }
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");

@@ -362,6 +362,28 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // A preview does not run the queries, so what such a token will hold is the deploy's to judge. Any other token stays as it is.
+    [Test]
+    public void AGeneratedScriptWhoseDataIsAToken_IsRefusedInAPreview_UnlessAQueryGivesTheTokenItsValue([Values] bool aQueryGivesIt)
+    {
+        DeployGeneratedScript(tokenized: false, isXml: false, TwoRows, expectSuccess: aQueryGivesIt, text => text.EditedByPattern(@"\[\{""id"".*?\}\]", "{{RowsOfTheRun}}"),
+            editScript: script =>
+            {
+                if (aQueryGivesIt)
+                    WritePackageWith(", \"ScriptTokens\": { \"rowsoftherun\": \"<*Query*>SELECT '[{\\\"id\\\":1,\\\"u\\\":5,\\\"n\\\":9}]'\" }", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+                return script;
+            });
+        var afterDeploy = RowsStored();
+        var preview = Deploy(whatIf: true, expectSuccess: aQueryGivesIt);
+
+        var says = Does.Contain("Unable to quench").And.Contain("Populate row.sql holds text that is not valid Json").And.Contain("No row was changed.");
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterDeploy, Is.EqualTo(aQueryGivesIt ? "1 row(s), row 1 is u=5 n=9" : "1 row(s), row 1 is u=1 n=1"));
+            Assert.That(preview.Log.Where(l => l != null), aQueryGivesIt ? Has.None.Contains("Unable to quench") : Has.Some.Matches(says), string.Join("\n", preview.Log));
+        });
+    }
+
     [Test]
     public void APreviewOfAScript_ForATableTheDatabaseLacks_GoesByItsFile_AndWarnsWithoutOne()
     {

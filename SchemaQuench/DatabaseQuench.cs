@@ -3488,7 +3488,7 @@ ORDER BY po.ObjectName"
     // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
     private bool RefusedInPreview(IDbCommand command, SqlScript script)
     {
-        try { WarnOf(script, DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true, TableTheRunCreates)); }
+        try { WarnOf(script, DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true, TableTheRunCreates, _template.QueryTokens.Keys)); }
         catch (DataException ex) { script.Error = ex; }
         catch (InvalidOperationException ex) { script.Error = ex; }
         return script.Error != null;

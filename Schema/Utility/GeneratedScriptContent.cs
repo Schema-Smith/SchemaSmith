@@ -70,13 +70,14 @@ internal static class GeneratedScriptContent
 
     /// <summary>Refuses a script whose data is not a list of rows, or has a key that differs from a column only in case.</summary>
     /// <exception cref="DataException">Names the file that holds the data and what is wrong with it.</exception>
-    /// <param name="preview">A preview resolves no query token, so data that still holds a token is left to the deploy.</param>
+    /// <param name="preview">A preview resolves no query token, so data that holds one is left to the deploy.</param>
     /// <param name="misreadingMySql">The version of a MySQL server whose JSON_TABLE misreads a null, for a script that is sent as written; null otherwise.</param>
     /// <param name="command">A command in the target database, to read the table a script fills; without one its rows are not held to the table's key.</param>
     /// <param name="declaredTable">The table the run would create, by its schema (null for the session's) and name; null when the package has none.</param>
+    /// <param name="queryTokens">The names of the tokens a query gives their value in a deploy; null when they are not known, and then any token counts as one.</param>
     /// <returns>What to warn of, one text each.</returns>
     internal static IReadOnlyList<string> RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null, IDbCommand command = null,
-        Func<string, string, Table> declaredTable = null)
+        Func<string, string, Table> declaredTable = null, IReadOnlyCollection<string> queryTokens = null)
     {
         var (data, rowSource) = Released[platform.GetBasePlatform()];
         if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
@@ -100,7 +101,7 @@ internal static class GeneratedScriptContent
         var types = TypesRead(platform, statements.ToString());
         var keysRead = misreadingMySql == null ? null : JsonTablePath.Matches(statements.ToString()).Select(m => KeyOf(m.Groups["key"].Value)).ToHashSet(StringComparer.Ordinal);
         var warnings = new List<string>();
-        foreach (var (content, mark, at) in literals.Where(l => !preview || !Token.IsMatch(l.Content)))
+        foreach (var (content, mark, at) in literals.Where(l => !preview || !HoldsAQueryToken(l.Content, queryTokens)))
         {
             var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
             var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
@@ -141,9 +142,12 @@ internal static class GeneratedScriptContent
         return warnings;
     }
 
+    private static bool HoldsAQueryToken(string text, IReadOnlyCollection<string> queryTokens) =>
+        queryTokens == null ? Token.IsMatch(text) : queryTokens.Any(t => text.Contains($"{{{{{t}}}}}", StringComparison.OrdinalIgnoreCase));
+
     // A batch whose data a preview can read, for a table that is in the database.
-    internal static bool FillsATableThatIsThere(Platform platform, IDbCommand command, string batch) =>
-        MergeScriptHelper.RowCheckOf(platform, batch) is { } check && !Token.IsMatch(check) && FilledTable(platform, batch) is { Table: { } table } filled &&
+    internal static bool FillsATableThatIsThere(Platform platform, IDbCommand command, string batch, IReadOnlyCollection<string> queryTokens) =>
+        MergeScriptHelper.RowCheckOf(platform, batch) is { } check && !HoldsAQueryToken(check, queryTokens) && FilledTable(platform, batch) is { Table: { } table } filled &&
         RowNeeds.OnServer(platform, command, filled.Schema, table, () => []).Exists;
 
     internal static bool RepeatsAKey(Platform platform, string batch)

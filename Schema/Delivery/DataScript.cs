@@ -27,10 +27,11 @@ public static class DataScript
     /// <param name="scriptPath">Names the script in a refusal; the file is not read. Null or empty for a script without one.</param>
     /// <param name="batches">The script's batches, with their tokens replaced.</param>
     /// <param name="preview">True when the script is listed and not run: data that still holds a query token is then not judged.</param>
+    /// <param name="queryTokens">The names of the tokens a query gives their value in a deploy; null when they are not known, and then any token counts as one.</param>
     /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written or that this server misreads, or has a key that differs from its column only in case.</exception>
     /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly, or an earlier release wrote it to turn a PostgreSQL table's rules off in a way that cannot deliver on this server.</exception>
     public static IReadOnlyList<string> Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false,
-        Func<string, string, Table> declaredTable = null)
+        Func<string, string, Table> declaredTable = null, IReadOnlyCollection<string> queryTokens = null)
     {
         batches = [.. batches.Select(b => ModuleScriptIdentity.StatementsThatRun(b, platform))];
         var name = string.IsNullOrWhiteSpace(scriptPath) ? GeneratedScriptContent.UnnamedScript : System.IO.Path.GetFileName(scriptPath);
@@ -42,18 +43,19 @@ public static class DataScript
             if (MergeScriptHelper.JsonTableMisreadsScalarsMySql(version) && !batches.Any(b => b.Contains(MergeScriptHelper.TypedRowSourceOpenMySql, StringComparison.Ordinal)))
                 misreading = version;
         }
-        var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command, declaredTable);
-        if (preview) emptied = [.. emptied, .. RefuseTwoRowsOfOneKeyInPreview(command, platform, name, batches)];
+        var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command, declaredTable, queryTokens);
+        if (preview) emptied = [.. emptied, .. RefuseTwoRowsOfOneKeyInPreview(command, platform, name, batches, queryTokens)];
         if (platform.GetBasePlatform() != Platform.PostgreSQL) return emptied;
         var (cannotDeliver, warning) = MergeScriptHelper.OlderSwitchesPostgreSql(command, name, batches);
         if (cannotDeliver != null) throw new InvalidOperationException(cannotDeliver);
         return warning == null ? emptied : [.. emptied, warning];
     }
 
-    private static List<string> RefuseTwoRowsOfOneKeyInPreview(IDbCommand command, Platform platform, string name, IReadOnlyList<string> batches)
+    private static List<string> RefuseTwoRowsOfOneKeyInPreview(IDbCommand command, Platform platform, string name, IReadOnlyList<string> batches,
+        IReadOnlyCollection<string> queryTokens)
     {
         var warnings = new List<string>();
-        foreach (var batch in batches.Where(b => GeneratedScriptContent.FillsATableThatIsThere(platform, command, b)))
+        foreach (var batch in batches.Where(b => GeneratedScriptContent.FillsATableThatIsThere(platform, command, b, queryTokens)))
         {
             string refused;
             try

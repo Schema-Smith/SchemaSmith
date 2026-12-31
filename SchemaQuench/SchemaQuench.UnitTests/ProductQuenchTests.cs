@@ -2781,6 +2781,20 @@ public class ProductQuenchTests
             Assert.That(quench.ProgressLogLines, Has.Exactly(1).Matches<string>(l => l.StartsWith("WARN: ") && l.Contains("turns the table's triggers back on")));
         }, extraConfig: new Dictionary<string, string> { ["WhatIfONLY"] = whatIf }, platform: Platform.PostgreSQL);
 
+    // The product's query tokens have their values by then, so a token that is left never gets one.
+    [TestCase("true")]
+    [TestCase("false")]
+    public void AProductScript_WhoseDataIsAnUnresolvedToken_IsRefused(string whatIf) =>
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            var script = new SqlScript { Name = "Populate t.sql", FilePath = "Populate t.sql" };
+            script.Batches.Add("SELECT " + Schema.Utility.GeneratedScriptContent.MarkFor("t.tabledata", tokenized: true, ["id"], []) + "'{{NoSuchToken}}';");
+
+            Assert.That(() => quench.QuenchProductScriptList(Substitute.For<System.Data.IDbCommand>(), [script], "primary", isBefore: true),
+                Throws.TypeOf<Schema.Utility.RunFailedException>());
+            Assert.That(script.Error?.Message ?? "", Does.Contain("t.tabledata holds text that is not valid Json"));
+        }, extraConfig: new Dictionary<string, string> { ["WhatIfONLY"] = whatIf });
+
     #region Schema-Template Work-Unit Enumeration (Slice 3) — helpers shared with slice 2
 
     /// <summary>

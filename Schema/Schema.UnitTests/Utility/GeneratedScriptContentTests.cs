@@ -234,6 +234,13 @@ public class GeneratedScriptContentTests
         Assert.That(() => GeneratedScriptContent.RefuseUndeliverable(Platform.SqlServer, Path, [$"= {Mark()}N'{data}'"], preview),
             refused ? Throws.TypeOf<DataException>() : Throws.Nothing);
 
+    [TestCase("{{Rows}}", "rows", false)]
+    [TestCase("{{Rows}}", "Row", true)]
+    [TestCase("{{Rows}}", null, true)]
+    public void DataWithATokenThatNoQueryGivesItsValue_IsRefusedInAPreview(string data, string queryToken, bool refused) =>
+        Assert.That(() => GeneratedScriptContent.RefuseUndeliverable(Platform.SqlServer, Path, [$"= {Mark()}N'{data}'"], preview: true, queryTokens: queryToken == null ? [] : [queryToken]),
+            refused ? Throws.TypeOf<DataException>().With.Message.Contains("not valid Json") : Throws.Nothing);
+
     // Every backslash is doubled for the MySQL literal. Read as two, the escaped quote ends its value, the data is no longer
     // JSON, and the key after it goes unseen.
     [TestCase(Platform.MySQL)]
