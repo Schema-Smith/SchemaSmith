@@ -170,12 +170,8 @@ public static class MergeScriptHelper
         if (string.IsNullOrWhiteSpace(tableData)) return null;
         try
         {
-            var arr = JsonText.ParseArray(tableData);
-            if (arr.Count == 0) return null;
-            var names = arr
-                .SelectMany(t => ((JObject)t).Properties().Select(p => p.Name))
-                .ToHashSet(StringComparer.Ordinal);
-            return names.Count == 0 ? null : names;
+            var rows = JsonRowFacts.Of(tableData);
+            return rows.HoldsOther || rows.Names.Count == 0 ? null : rows.Names.ToHashSet(StringComparer.Ordinal);
         }
         catch
         {
@@ -1273,13 +1269,12 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
     {
         var plain = (columns ?? []).Where(c => !IsSqlServerCharacterType(c.DataType) && c.DataType != "json").ToDictionary(c => c.Name, c => c.DataType, StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(tableData) || plain.Count == 0) return;
-        Newtonsoft.Json.Linq.JArray rows;
-        try { rows = JsonText.ParseArray(tableData); }
+        JsonRowFacts rows;
+        try { rows = JsonRowFacts.Of(tableData); }
         catch (Newtonsoft.Json.JsonException) { return; }   // SQL Server reports what is wrong with it
-        var refused = rows.OfType<Newtonsoft.Json.Linq.JObject>().SelectMany(r => r.Properties())
-            .FirstOrDefault(p => p.Value is Newtonsoft.Json.Linq.JContainer && plain.ContainsKey(p.Name));
+        var refused = rows.Structures.FirstOrDefault(plain.ContainsKey);
         if (refused != null)
-            throw new InvalidOperationException($"An object or array cannot be stored in column '{refused.Name}', whose type is {plain[refused.Name]}.");
+            throw new InvalidOperationException($"An object or array cannot be stored in column '{refused}', whose type is {plain[refused]}.");
     }
 
     // MergeDisableTriggers turns off the triggers that are on, by name, and turns those same ones back on: DISABLE and
@@ -2485,17 +2480,15 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
     // The integer columns whose every value, NULL apart, CAST AS SIGNED reads as the comparison with the column does: not 10e1, nor 1.5.
     internal static HashSet<string> WholeNumbersMySql(string tableData, List<MySqlColumnInfo> columns)
     {
-        var rows = JsonText.ParseArray(tableData).OfType<JObject>().ToList();
+        var rows = JsonRowFacts.Of(tableData);
         return columns.Where(c => c.DataType?.ToLowerInvariant() is "tinyint" or "smallint" or "mediumint" or "int" or "bigint")
-            .Where(c => rows.TrueForAll(r => r[c.Name] is null or { Type: JTokenType.Null } || PlainWholeNumber.IsMatch(r[c.Name]!.ToString()))).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Where(c => !rows.NotWhole.Contains(c.Name)).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
     }
-
-    private static readonly Regex PlainWholeNumber = new(@"^-?[0-9]{1,15}\z", RegexOptions.CultureInvariant);
 
     // Whether a row has no value, or a null, for one of the columns.
     internal static bool LacksAKey(string tableData, string keyColumns) =>
-        string.IsNullOrWhiteSpace(tableData) || JsonText.ParseArray(tableData).OfType<JObject>()
-            .Any(row => ParseKeyColumnsMySql(keyColumns).Exists(k => row.GetValue(k, StringComparison.OrdinalIgnoreCase) is null or { Type: JTokenType.Null }));
+        string.IsNullOrWhiteSpace(tableData) || JsonRowFacts.Of(tableData).Rows.Select(r => r.Carried).Distinct()
+            .Any(carried => ParseKeyColumnsMySql(keyColumns).Exists(k => !carried.Contains(k)));
 
     // The indexes that find a row by the key, as FORCE INDEX names them: without that, statistics from before a large insert make the
     // server read all of the table for each delivered row. They are read just before the statements run, because one that is gone is
@@ -3251,7 +3244,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         // tokenizeScripts emits a {{table.tabledata}} placeholder resolved later, so there is no
         // payload to slice at build time; that path keeps the single-statement form.
         if (hasJsonTable || tokenizeScripts || string.IsNullOrWhiteSpace(tableData)) return false;
-        try { JsonText.ParseArray(tableData); } catch (Newtonsoft.Json.JsonException) { return false; }
+        try { JsonRowFacts.Of(tableData); } catch (Newtonsoft.Json.JsonException) { return false; }
         rows = SplitJsonArrayRows(tableData);
         return rows.Count > MariaDbShredChunkRows;
     }

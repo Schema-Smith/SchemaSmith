@@ -82,7 +82,7 @@ internal static class DeliveredContent
     /// <param name="content">Content that is a list of rows.</param>
     internal static string RowProblem(string content, bool isXml, Platform platform, RowNeeds needs, bool inScript = false)
     {
-        var rows = RowKeys(content.TrimStart('\uFEFF').Trim(), isXml);
+        var rows = RowKeys(content, isXml);
         if (rows.Count == 0) return null;
         var after = $" {(inScript ? "Generate the script again from the table" : "Restore the file from version control, or extract the table again")}.";
         // Only Xml, and SQL Server's Json, leave a NULL out. The others write it, so there a row without a column was never read from a table.
@@ -106,7 +106,7 @@ internal static class DeliveredContent
     {
         var matched = columns.ToList();
         if (matched.Count == 0) return null;
-        var rows = RowKeys(content.TrimStart('\uFEFF').Trim(), isXml);
+        var rows = RowKeys(content, isXml);
         return matched.Select(column => Where(rows, r => !r.Carried.Contains(column)) is { } missing
             ? $"has no value for '{column}' (missing or null) {missing}, and the script finds a row by that column with a plain =, which a NULL never equals: each run would store such a row again, or delete it and store it anew."
             : null).FirstOrDefault(p => p != null);
@@ -126,7 +126,7 @@ internal static class DeliveredContent
     }
 
     /// <summary>True when there are rows and none of them has a column: each is delivered as a row of NULLs.</summary>
-    internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content.TrimStart('\uFEFF').Trim(), isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
+    internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content, isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
 
     private static string Where(List<(int Named, HashSet<string> Carried)> rows, Predicate<(int Named, HashSet<string> Carried)> wrong)
     {
@@ -136,9 +136,9 @@ internal static class DeliveredContent
     }
 
     // For each row, how many columns it names, and which of them it has a value for: a null for a key is no key either.
-    private static List<(int Named, HashSet<string> Carried)> RowKeys(string text, bool isXml) => isXml
-        ? [.. XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => (string)c.Attribute("n")).ToList()).Select(n => (n.Count, Set(n)))]
-        : [.. JsonText.ParseArray(text).Cast<JObject>().Select(r => (r.Count, Set(r.Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => p.Name))))];
+    private static List<(int Named, HashSet<string> Carried)> RowKeys(string content, bool isXml) => isXml
+        ? [.. XDocument.Load(new StringReader(content.TrimStart('\uFEFF').Trim()), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => (string)c.Attribute("n")).ToList()).Select(n => (n.Count, Set(n)))]
+        : JsonRowFacts.Of(content).Rows;
 
     private static HashSet<string> Set(IEnumerable<string> names) => names.ToHashSet(StringComparer.OrdinalIgnoreCase);
 

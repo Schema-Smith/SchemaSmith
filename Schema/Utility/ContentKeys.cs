@@ -154,6 +154,9 @@ public static class ContentKeys
             return fits.Count == 1 ? fits[0] : key;
         }
 
+        /// <summary>Whether the key is written as it is.</summary>
+        public bool Keeps(string key) => _stored != null ? _stored(key) == key : _exact.Contains(key) || !_byName.Contains(key);
+
         /// <summary>The columns of one row's keys, in order.</summary>
         public List<string> Row(IReadOnlyList<string> keys, int row)
         {
@@ -210,6 +213,7 @@ public static class ContentKeys
     // On the text, not by parsing and writing it back, so every value keeps its digits and escapes as written.
     private static string AlignJson(string content, Resolver resolver)
     {
+        if (IsAligned(content, resolver)) return content;
         var rows = RowKeys(content);
         if (rows == null) return content;
         StringBuilder aligned = null;
@@ -228,6 +232,18 @@ public static class ContentKeys
             }
         }
         return aligned == null ? content : aligned.Append(content, copied, content.Length - copied).ToString();
+    }
+
+    private static bool IsAligned(string content, Resolver resolver)
+    {
+        try
+        {
+            return JsonRowFacts.Of(content).Names.All(resolver.Keeps);
+        }
+        catch (JsonException)
+        {
+            return false;   // one object without an array, or text the delivery names what is wrong with
+        }
     }
 
     /// <summary>JSON content with the line breaks taken out of its Base64 values: OPENJSON refuses one that holds a line break.</summary>
