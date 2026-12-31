@@ -51,7 +51,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
     public void Clean()
     {
         foreach (var name in new[] { "ndc_g", Trial }) Exec($"DROP TRIGGER IF EXISTS `{name}`");
-        foreach (var name in new[] { "ndc_p", Trial }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
+        foreach (var name in new[] { "ndc_p", "ndc_é", Trial }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
         foreach (var name in new[] { "ndc_f", Trial }) Exec($"DROP FUNCTION IF EXISTS `{name}`");
         Exec("DROP EVENT IF EXISTS `ndc_e`");
         Exec("DROP TABLE IF EXISTS `ndc_t`, `ndc_log`");
@@ -176,6 +176,25 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
             Assert.That(Live(kind, name), Does.EndWith("2"), "the corrected script applies");
             Assert.That(Granted(name), Is.EqualTo(1), "and keeps the grant");
             Assert.That(TrialsLeft(), Is.Zero);
+        });
+    }
+
+    // The server takes each pair for one name, so the script's DROP takes away the routine that is there.
+    [TestCase("ndc_p", "NDC_P")]
+    [TestCase("ndc_é", "ndc_e")]
+    [TestCase("ndc_e", "ndc_é")]
+    public void ARefusedRoutine_SpelledAnotherWay_StaysToo(string live, string declared)
+    {
+        Exec($"CREATE PROCEDURE `{live}`() SELECT 1");
+        Assert.That(Count($"SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = '{declared}'"), Is.EqualTo(1), "set-up: one name to the server");
+        Declare("PROCEDURE", declared, "() BEGIN SELEC 1; END");
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Said(run), Does.Contain("The server refused the new definition of procedure"));
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = '{live}'"), Is.EqualTo(1), Said(run));
         });
     }
 

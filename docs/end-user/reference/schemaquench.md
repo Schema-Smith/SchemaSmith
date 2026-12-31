@@ -1479,6 +1479,8 @@ SchemaQuench runs scripts on one session and opens no transaction around them. A
 - **A script that ends with its transaction open:** the scripts after it in the same slot run inside it, and one of them may commit it. If it is still open after the slot's last script, SchemaQuench rolls it back and the deploy fails with exit code `2`. The error names the script that opened it and the scripts that ran after it, because their work is gone too. `--ResumeQuench` runs that slot's scripts again.
 - **`SET autocommit = 0`** (MySQL, MariaDB) and **`SET IMPLICIT_TRANSACTIONS ON`** (SQL Server) open a transaction with the next statement, the deploy's own included. Turn them back in the script that sets them.
 
+`--WhatIf` runs no script, so it cannot tell that one leaves a transaction open.
+
 A transaction cannot span two slots: the steps between them run on other sessions too, and would wait for its locks.
 
 ## Dependency Retry Loop
@@ -1523,6 +1525,8 @@ MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a
 **A trigger's table is locked for the check.** A second trigger on the table would fire too, so the check holds `LOCK TABLES ... WRITE` on it for the moment it takes. If another session holds the table, the deploy waits for it, as it would for the `DROP TRIGGER` itself. With `Target:LockTimeoutSeconds` unset it waits as long as the server lets it, by default a year on MySQL and a day on MariaDB, so a deploy can seem stuck there. Set `Target:LockTimeoutSeconds`: when that time is up the deploy fails, names the script and the setting, and the trigger is still in place.
 
 **The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it the new trigger is tried over the old one instead. MariaDB finds the same errors that way. MySQL finds only errors of syntax, so a trigger that names a column its table does not have is still lost, and the deploy logs a warning, with the grant, before it runs the script.
+
+**What it costs.** One more `CREATE` and `DROP` for each script that runs over an object that is there: about 20 ms a script on our test servers. An [unchanged script](#unchanged-object-scripts) does not run and costs nothing, so give each script folder its `ObjectType`; without one, every script of the folder runs on every deploy.
 
 **What the check does not cover.**
 

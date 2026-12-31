@@ -27,14 +27,19 @@ internal sealed class OpenTransaction(Platform platform)
     /// <summary>The scripts that ran, first to last. Any of them can have lost its work when the transaction is refused.</summary>
     public IReadOnlyList<SqlScript> Ran => _ran;
 
-    // Whether a script's text can open a transaction that outlives it; asking the server after every script would cost a
-    // round trip each. One opened where the text does not show it is found at the end of the list.
-    private static readonly Regex CanOpenOne = new(@"\b(BEGIN|START\s+TRANSACTION|AUTOCOMMIT|IMPLICIT_TRANSACTIONS|ANSI_DEFAULTS|EXEC|EXECUTE|CALL)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    // Asking the server after every script would cost each a round trip or two, so a routine's BEGIN is told from a
+    // transaction's. A transaction the text does not show is found at the end of the list. SQL Server fails the EXEC of a
+    // procedure that leaves one open; MySQL and MariaDB do not fail the CALL.
+    private static readonly Regex OpensOne = new(
+        @"\b(?:BEGIN(?:\s|--[^\n]*\n|/\*.*?\*/)*(?:;|\z|(?:WORK|ISOLATION|READ|DEFERRABLE|NOT\s+DEFERRABLE)\b|(?:DISTRIBUTED\s+)?TRAN(?:SACTION)?\b)|(?:START\s+TRANSACTION|AUTOCOMMIT|IMPLICIT_TRANSACTIONS|ANSI_DEFAULTS|CALL)\b)",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    internal static bool CanOpenOne(string batch) => OpensOne.IsMatch(batch);
 
     public void AfterApplied(IDbCommand command, SqlScript script)
     {
         _ran.Add(script);
-        if (_openedBy == null && !script.Batches.Any(b => CanOpenOne.IsMatch(b))) return;
+        if (_openedBy == null && !script.Batches.Any(CanOpenOne)) return;
         _openedBy = IsOpen(command, platform) ? _openedBy ?? script : null;
     }
 

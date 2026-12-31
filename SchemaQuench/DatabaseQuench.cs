@@ -3442,6 +3442,7 @@ ORDER BY po.ObjectName"
             }
         }
 
+        _definitionCheck?.Finish(destCmd);
         RefuseATransactionLeftOpen(destCmd, slot);
         _debugFileLocation = "";
         if (showErrors) LogScriptErrors(templateObjects);
@@ -3537,11 +3538,15 @@ ORDER BY po.ObjectName"
     private bool CheckTheNewDefinition(IDbCommand destCmd, SqlScript script)
     {
         if (_product.Platform.GetBasePlatform() != Platform.MySQL) return false;
+        bool? live = null;
         if (!_liveBeforeItsScript.ContainsKey(script) && ModuleScriptIdentity.DropsModule(script.Batches, _product.Platform)
-            && ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is { Kind: not ModuleKind.View } module && NewDefinitionCheck.IsLive(destCmd, module))
-            _liveBeforeItsScript[script] = module;
+            && ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is { Kind: not ModuleKind.View } module)
+        {
+            live = DefinitionCheck.WasLive(destCmd, module);
+            if (live == true) _liveBeforeItsScript[script] = module;
+        }
         _definitionCheckLostTheSession = false;
-        try { DefinitionCheck.Run(destCmd, script.Batches); }
+        try { DefinitionCheck.Run(destCmd, script.Batches, live); }
         finally { AfterDefinitionCheck?.Invoke(); }
         return _definitionCheckLostTheSession;
     }
