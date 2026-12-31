@@ -183,7 +183,7 @@ BEGIN
             IF ERROR_NUMBER() IN (1776, 1750) AND NOT EXISTS (SELECT 1 FROM sys.foreign_keys sf WHERE sf.[parent_object_id] = OBJECT_ID(@v_RsChild) AND sf.[name] = @v_RsKey)
             BEGIN
               IF @AfterFailure = 1
-                RAISERROR('WARNING: Foreign key %s.%s is off until the next deploy that succeeds, which adds it: the deploy failed while the table it references has no key for it', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
+                RAISERROR('WARNING: Foreign key %s.%s is off until a later deploy reaches its foreign-key step, which puts it back: the deploy failed while the table it references has no key for it', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
               ELSE
                 RAISERROR('WARNING: Foreign key %s.%s is off, because the table it references has no key for it. The next deploy after it has one adds it; to give it up, delete its row from SchemaSmith.RebuildSetAsideForeignKeys', 10, 100, @v_RsChild, @v_RsKey) WITH NOWAIT
             END

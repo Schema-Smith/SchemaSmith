@@ -76,6 +76,12 @@
       "Name": "SessionId",
       "DataType": "BIGINT",
       "Nullable": true
+    },
+    {
+      "Name": "PutBack",
+      "DataType": "TINYINT",
+      "Nullable": false,
+      "Default": "0"
     }
   ],
   "Indexes": [

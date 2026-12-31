@@ -625,7 +625,8 @@ public class ForgeKindlerTests
         // +1 = SchemaSmith_StageAddedColumnChecks (the added columns whose own check MariaDB reads only in a table copy).
         // +2 = SchemaSmith_IndexExpressionCutText and SchemaSmith_KeepCutIndexes (an index an earlier extraction cut short stays).
         // +1 = SchemaSmith_DefaultKindsDiffer (a string default and the expression of the same text).
-        Assert.That(mysql.Length, Is.EqualTo(134));
+        // +1 = SchemaSmith_RowsBreakingForeignKey (whether stored rows break a key that was put back unchecked).
+        Assert.That(mysql.Length, Is.EqualTo(135));
     }
 
     [Test]

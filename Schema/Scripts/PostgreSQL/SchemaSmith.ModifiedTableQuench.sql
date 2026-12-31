@@ -1622,11 +1622,24 @@ BEGIN
         WHERE TRUE
           -- A key the package declares is dropped with the constraint and put back by ForeignKeyQuench.
           AND NOT EXISTS (SELECT 1 FROM temp_fks f
-                          WHERE f."TableSchema" = fkn.nspname AND f."TableName" = fkr.relname AND f."Name" = fkc.conname);
+                          WHERE f."TableSchema" = fkn.nspname AND f."TableName" = fkr.relname AND f."Name" = fkc.conname)
+          -- In a preview, one an earlier pass has listed as dropped.
+          AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
+                           WHERE p_WhatIf AND ca."SessionId" = pg_backend_pid() AND ca."ActionType" = 'wouldDrop'
+                             AND ca."ObjectType" = 'foreignKey' AND ca."ObjectName" = fkn.nspname || '.' || fkr.relname || '.' || fkc.conname);
     SELECT STRING_AGG('RAISE WARNING ''  WARNING: Kept ' || REPLACE(k."TableSchema" || '.' || k."TableName" || '.' || k."IndexName", '''', '''''') ||
                       ' as it is: foreign key ' || REPLACE(k."KeyName", '''', '''''') || ' references it'';', CHR(10))
       INTO sql_script
-      FROM temp_indexes_kept_for_fks k;
+      FROM temp_indexes_kept_for_fks k
+      -- One over a column the package removes is not kept: it goes with the column, further down, and is named there.
+     WHERE NOT EXISTS (SELECT 1
+                         FROM temp_tables tt
+                         JOIN pg_index i ON i.indexrelid = to_regclass(QUOTE_IDENT(k."TableSchema") || '.' || QUOTE_IDENT(k."IndexName"))
+                         JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey::INT2[])
+                        WHERE tt."Schema" = k."TableSchema" AND tt."Name" = k."TableName"
+                          AND p_DropColumnsRemovedFromProduct AND COALESCE(tt."DropColumnsRemovedFromProduct", TRUE)
+                          AND NOT EXISTS (SELECT 1 FROM temp_columns c
+                                           WHERE c."TableSchema" = k."TableSchema" AND c."TableName" = k."TableName" AND c."Name" = a.attname));
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
     DELETE FROM temp_indexes_to_drop ti
       USING temp_indexes_kept_for_fks k
@@ -1874,24 +1887,38 @@ BEGIN
     CALL "SchemaSmith"."TakeDownColumnReaders"(FALSE, p_WhatIf);
 
     RAISE NOTICE 'Drop Columns No Longer Part of The Product Definition';
-    -- An index or another table's key over the column goes with it, declared or not, and is named here.
-    SELECT STRING_AGG(DISTINCT 'RAISE NOTICE ''  % %.%.% goes with a column no longer in product'', ' || QUOTE_LITERAL(g."Label") || ', ' || QUOTE_LITERAL(g."Schema") || ', ' || QUOTE_LITERAL(g."Table") || ', ' || QUOTE_LITERAL(g."Name") || ';' || CHR(10) ||
+    -- An index or another table's key over the column goes with it, declared or not, and is named here. A key of another
+    -- table that the package does not declare is a protection this change is not about, so it gets a warning.
+    DROP TABLE IF EXISTS temp_goes_with_a_column;
+    CREATE TEMPORARY TABLE temp_goes_with_a_column AS
+      SELECT g."Label", g."Kind", g."Schema", g."Table", g."Name", MIN(x."TableSchema" || '.' || x."TableName" || '.' || x."ColumnName") AS "Column",
+             g."Kind" = 'foreignKey' AND NOT BOOL_OR(g."Schema" = x."TableSchema" AND g."Table" = x."TableName")
+               AND NOT EXISTS (SELECT 1 FROM temp_fks f WHERE f."TableSchema" = g."Schema" AND f."TableName" = g."Table" AND f."Name" = g."Name") AS "Warn"
+        FROM temp_columns_removed x
+        JOIN pg_attribute a ON a.attrelid = to_regclass(QUOTE_IDENT(x."TableSchema") || '.' || QUOTE_IDENT(x."TableName")) AND a.attname = x."ColumnName" AND a.attnum > 0
+        CROSS JOIN LATERAL (SELECT 'Index' AS "Label", 'index' AS "Kind", x."TableSchema" AS "Schema", x."TableName" AS "Table", ic.relname::TEXT AS "Name"
+                              FROM pg_depend d JOIN pg_index i ON i.indexrelid = d.objid JOIN pg_class ic ON ic.oid = i.indexrelid
+                             WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = a.attrelid AND d.refobjsubid = a.attnum
+                            UNION
+                            SELECT 'Foreign Key', 'foreignKey', cn.nspname::TEXT, cc.relname::TEXT, fk.conname::TEXT
+                              FROM pg_constraint fk JOIN pg_class cc ON cc.oid = fk.conrelid JOIN pg_namespace cn ON cn.oid = cc.relnamespace
+                             WHERE fk.contype = 'f' AND ((fk.conrelid = a.attrelid AND a.attnum = ANY (fk.conkey)) OR (fk.confrelid = a.attrelid AND a.attnum = ANY (fk.confkey)))) g
+        -- A preview has listed the ones an earlier pass drops.
+       WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
+                          WHERE p_WhatIf AND ca."SessionId" = pg_backend_pid() AND ca."ActionType" = 'wouldDrop'
+                            AND ca."ObjectType" IN ('index', 'constraint', 'foreignKey') AND ca."ObjectName" = g."Schema" || '.' || g."Table" || '.' || g."Name")
+       GROUP BY g."Label", g."Kind", g."Schema", g."Table", g."Name";
+    SELECT STRING_AGG('RAISE WARNING ''  WARNING: Foreign key %.%.% goes with column %, which the package removes. The package does not declare the key, so nothing puts it back'', ' ||
+                      QUOTE_LITERAL(w."Schema") || ', ' || QUOTE_LITERAL(w."Table") || ', ' || QUOTE_LITERAL(w."Name") || ', ' || QUOTE_LITERAL(w."Column") || ';', CHR(10))
+      INTO sql_script
+      FROM temp_goes_with_a_column w WHERE w."Warn";
+    CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, FALSE);
+    SELECT STRING_AGG(CASE WHEN g."Warn" THEN '' ELSE 'RAISE NOTICE ''  % %.%.% goes with a column no longer in product'', ' || QUOTE_LITERAL(g."Label") || ', ' || QUOTE_LITERAL(g."Schema") || ', ' || QUOTE_LITERAL(g."Table") || ', ' || QUOTE_LITERAL(g."Name") || ';' || CHR(10) END ||
                       'INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType") VALUES (pg_backend_pid(), ' || QUOTE_LITERAL(g."Kind") || ', ' ||
                       QUOTE_LITERAL(g."Schema" || '.' || g."Table" || '.' || g."Name") || ', ''dropped'');', CHR(10))
       INTO sql_script
-      FROM temp_columns_removed x
-      JOIN pg_attribute a ON a.attrelid = to_regclass(QUOTE_IDENT(x."TableSchema") || '.' || QUOTE_IDENT(x."TableName")) AND a.attname = x."ColumnName" AND a.attnum > 0
-      CROSS JOIN LATERAL (SELECT 'Index' AS "Label", 'index' AS "Kind", x."TableSchema" AS "Schema", x."TableName" AS "Table", ic.relname::TEXT AS "Name"
-                            FROM pg_depend d JOIN pg_index i ON i.indexrelid = d.objid JOIN pg_class ic ON ic.oid = i.indexrelid
-                           WHERE d.classid = 'pg_class'::regclass AND d.refclassid = 'pg_class'::regclass AND d.refobjid = a.attrelid AND d.refobjsubid = a.attnum
-                          UNION
-                          SELECT 'Foreign Key', 'foreignKey', cn.nspname::TEXT, cc.relname::TEXT, fk.conname::TEXT
-                            FROM pg_constraint fk JOIN pg_class cc ON cc.oid = fk.conrelid JOIN pg_namespace cn ON cn.oid = cc.relnamespace
-                           WHERE fk.contype = 'f' AND ((fk.conrelid = a.attrelid AND a.attnum = ANY (fk.conkey)) OR (fk.confrelid = a.attrelid AND a.attnum = ANY (fk.confkey)))) g
-      -- A preview has listed the ones an earlier pass drops.
-      WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" ca
-                         WHERE p_WhatIf AND ca."SessionId" = pg_backend_pid() AND ca."ActionType" = 'wouldDrop'
-                           AND ca."ObjectType" IN ('index', 'constraint', 'foreignKey') AND ca."ObjectName" = g."Schema" || '.' || g."Table" || '.' || g."Name");
+      FROM temp_goes_with_a_column g;
+    DROP TABLE temp_goes_with_a_column;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
     IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 

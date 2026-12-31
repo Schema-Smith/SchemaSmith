@@ -179,4 +179,104 @@ public class RemovedColumnReadersTests : ObjectScriptDeployFixture
 
         Assert.That(Count("SELECT COUNT(*) FROM pg_policies WHERE policyname = 'rcr_by_hand'"), Is.Zero);
     }
+
+    // Another application's table loses the protection of its key, though the package never mentions it.
+    [Test]
+    public void AnotherTablesForeignKeyOnTheColumn_IsNamedInAWarning([Values] bool byConstraint)
+    {
+        Deployed();
+        Exec(byConstraint ? "ALTER TABLE public.rcr_t ADD CONSTRAINT rcr_uq UNIQUE (b)" : "CREATE UNIQUE INDEX rcr_uq ON public.rcr_t (b)");
+        Exec("CREATE TABLE public.rcr_other (id integer CONSTRAINT rcr_fk REFERENCES public.rcr_t (b))");
+        Declare(false);
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            foreach (var log in new[] { preview.Log, run.Log })
+            {
+                Assert.That(log.Count(l => l.StartsWith("WARN ") && l.Contains("public.rcr_other.rcr_fk") && l.Contains("rcr_t.b")), Is.EqualTo(1), string.Join(" | ", log.Where(l => l.Contains("rcr_"))));
+                Assert.That(log, Has.None.Match("Kept public.rcr_t.rcr_uq as it is"), "the index goes with the column too");
+            }
+            Assert.That(run.Audit.Count(r => r is { ObjectType: "foreignKey", ObjectName: "public.rcr_other.rcr_fk", Action: "dropped" }), Is.EqualTo(1), run.DescribeAudit());
+            Assert.That(preview.Audit.Count(r => r is { ObjectType: "foreignKey", ObjectName: "public.rcr_other.rcr_fk", Action: "wouldDrop" }), Is.EqualTo(1), preview.DescribeAudit());
+            Assert.That(Count("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'rcr_fk'"), Is.Zero, "it goes with the column");
+        });
+    }
+
+    private void DeclareWithIndex() => WriteFile("Tables", "public.rcr_t.json", File.ReadAllText(Path.Join(TemplateDir, "Tables", "public.rcr_t.json"))
+        .Replace("\"Indexes\": [", "\"Indexes\": [ { \"Name\": \"rcr_uq\", \"Unique\": true, \"IndexColumns\": \"b\" },"));
+
+    // The package's own index: one it removes is kept for another table's key, unless its column goes too.
+    [Test]
+    public void AnIndexRemovedWithItsColumn_IsNotCalledKept()
+    {
+        Deployed();
+        DeclareWithIndex();
+        Deploy();
+        Exec("CREATE TABLE public.rcr_other (id integer CONSTRAINT rcr_fk REFERENCES public.rcr_t (b))");
+        Declare(false);
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            foreach (var log in new[] { preview.Log, run.Log })
+            {
+                Assert.That(log, Has.None.Contains("Kept public.rcr_t.rcr_uq"));
+                Assert.That(log, Has.Some.Match("^WARN .*public.rcr_other.rcr_fk goes with column public.rcr_t.b"));
+            }
+            Assert.That(Count("SELECT COUNT(*) FROM pg_class WHERE relname = 'rcr_uq'"), Is.Zero);
+        });
+    }
+
+    [Test]
+    public void AnIndexAndTheKeyOnItRemovedTogether_ThePreviewDoesNotCallTheIndexKept()
+    {
+        void Other(string keys) => WriteFile("Tables", "public.rcr_other.json", $$"""{ "Schema": "public", "Name": "rcr_other", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": true } ], "ForeignKeys": [ {{keys}} ] }""");
+        Deployed();
+        DeclareWithIndex();
+        Other("""{ "Name": "rcr_fk", "Columns": "id", "RelatedTableSchema": "public", "RelatedTable": "rcr_t", "RelatedColumns": "b" }""");
+        Deploy();
+        Assert.That(Count("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'rcr_fk'"), Is.EqualTo(1), "setup");
+        Declare(true);
+        Other("");
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log, Has.None.Contains("Kept public.rcr_t.rcr_uq"));
+            Assert.That(run.Log, Has.None.Contains("Kept public.rcr_t.rcr_uq"));
+            Assert.That(Count("SELECT COUNT(*) FROM pg_class WHERE relname = 'rcr_uq'"), Is.Zero, "the deploy drops both");
+        });
+    }
+
+    [Test]
+    public void AForeignKeyThePackageRemovesWithTheColumn_GivesNoWarning()
+    {
+        void Other(string keys) => WriteFile("Tables", "public.rcr_other.json", $$"""{ "Schema": "public", "Name": "rcr_other", "Columns": [ { "Name": "id", "DataType": "integer", "Nullable": true } ], "ForeignKeys": [ {{keys}} ] }""");
+        Deployed();
+        Exec("CREATE UNIQUE INDEX rcr_uq ON public.rcr_t (b)");
+        Other("""{ "Name": "rcr_fk", "Columns": "id", "RelatedTableSchema": "public", "RelatedTable": "rcr_t", "RelatedColumns": "b" }""");
+        Declare(true);
+        DeclareWithIndex();
+        Deploy();
+        Assert.That(Count("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'rcr_fk'"), Is.EqualTo(1), "setup");
+        Declare(false);
+        Other("");
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log, Has.None.Match("^WARN .*rcr_fk"));
+            Assert.That(run.Log, Has.None.Match("^WARN .*rcr_fk"));
+            Assert.That(HasColumn(), Is.Zero);
+        });
+    }
 }

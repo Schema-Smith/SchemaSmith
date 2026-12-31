@@ -1385,6 +1385,7 @@ public static class ForgeKindler
                 // An existing table's declared primary key, added or replaced; both index paths call it.
                 new("SchemaSmith_ConvergePrimaryKeys.sql"),
                 new("SchemaSmith_MissingIndexesAndConstraintsQuench.sql"),
+                new("SchemaSmith_RowsBreakingForeignKey.sql"),
                 new("SchemaSmith_RestoreSetAsideForeignKeys.sql"),
                 new("SchemaSmith_ForeignKeyQuench.sql"),
                 new("SchemaSmith_IndexOnlyQuench.sql"),
