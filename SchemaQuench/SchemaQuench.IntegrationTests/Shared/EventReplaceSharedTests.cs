@@ -22,7 +22,7 @@ public abstract class EventReplaceSharedTests : ObjectScriptDeployFixture
         foreach (var name in new[] { Event, Second, Trial })
         {
             Exec($"DROP EVENT IF EXISTS `{name}`");
-            Exec($"DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'EVENT' AND ObjectName = '{name}'");
+            Exec($"DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType IN ('EVENT', 'EVENT CHECK') AND ObjectName = '{name}'");
         }
     }
 
@@ -81,6 +81,7 @@ public abstract class EventReplaceSharedTests : ObjectScriptDeployFixture
     {
         FirstDeploy();
         Exec($"CREATE EVENT `{Trial}` ON SCHEDULE EVERY 1 YEAR DISABLE DO SET @ss_noop = 9");
+        Exec($"INSERT INTO SchemaSmith_ProductOwnership (ObjectType, ObjectSchema, ObjectName, ProductName, TemplateName) VALUES ('EVENT CHECK', DATABASE(), '{Trial}', '', '')");
 
         var preview = Deploy(whatIf: true);
         var leftByThePreview = TrialsLeft();
@@ -93,6 +94,40 @@ public abstract class EventReplaceSharedTests : ObjectScriptDeployFixture
             Assert.That(TrialsLeft(), Is.Zero);
             Assert.That(run.Log, Has.Exactly(1).Contains(Trial), string.Join("\n", run.Log));
             Assert.That(Live(), Does.Contain(GoodBody), "the declared event stays");
+            Assert.That(MarksLeft(), Is.Zero);
+        });
+    }
+
+    private long MarksLeft() => Count("SELECT COUNT(*) FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'EVENT CHECK'");
+
+    [TestCase(GoodBody)]
+    [TestCase(BadBody)]
+    public void AUsersEventOfTheChecksName_IsNeverDropped(string firstChange)
+    {
+        FirstDeploy();
+        Declare(firstChange.Replace("1", "3"));
+        Deploy(expectSuccess: firstChange == GoodBody);
+        Assert.That(MarksLeft(), Is.Zero, "an attempt that is over leaves nothing that claims the name");
+        Declare(GoodBody);
+        Deploy();
+        Exec($"CREATE EVENT `{Trial}` ON SCHEDULE EVERY 1 YEAR DISABLE DO SET @ss_noop = 9");
+        var users = Live(Trial);
+
+        Deploy();
+        var afterAnUnchangedDeploy = Live(Trial);
+        var before = Live();
+        Declare("SET @ss_noop = 2");
+        var run = Deploy(expectSuccess: false);
+        var preview = Deploy(expectSuccess: false, whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(users, Is.Not.Null, "set-up");
+            Assert.That(afterAnUnchangedDeploy, Is.EqualTo(users));
+            Assert.That(Live(Trial), Is.EqualTo(users));
+            Assert.That(Live(), Is.EqualTo(before));
+            foreach (var each in new[] { run, preview })
+                Assert.That(each.Failure?.ToString() + string.Join("\n", each.Log), Does.Contain(Trial).And.Contains("no deploy left"));
         });
     }
 

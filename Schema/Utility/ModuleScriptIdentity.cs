@@ -96,6 +96,28 @@ public sealed class ModuleScriptIdentity
             CreatesPackageBody = createsPackageBody };
     }
 
+    /// <summary>The CREATE statements of a batch: the kind each creates, and where the object's own name stands.</summary>
+    internal static IReadOnlyList<(ModuleKind Kind, int NameStart, int NameLength)> CreatesIn(string batch, Platform platform)
+    {
+        var basePlatform = platform.GetBasePlatform();
+        var token = basePlatform switch { Platform.SqlServer => SqlServerToken, Platform.PostgreSQL => PostgreSqlToken, _ => MySqlToken };
+        return CreatePattern(platform).Matches(BlankLiteralsAndComments(batch ?? "", basePlatform == Platform.MySQL)).Select(m =>
+        {
+            var name = m.Groups["name"];
+            var last = Regex.Matches(name.Value, token)[^1];
+            return (KindOf(m.Groups["kind"].Value), name.Index + last.Index, last.Length);
+        }).ToList();
+    }
+
+    /// <summary>A MySQL-family batch with comments and strings blanked, and what stands in quoted names too, every character in its place.</summary>
+    internal static string BlankForScan(string batch, bool keepQuotedNames = false)
+    {
+        var text = BlankLiteralsAndComments(batch ?? "", mySqlFamily: true);
+        return keepQuotedNames ? text : QuotedNames.Replace(text, m => m.Value[0] + new string('_', m.Length - 2) + m.Value[0]);
+    }
+
+    private static readonly Regex QuotedNames = new(@"`(?:[^`]|``)*`|""(?:[^""\\]|""""|\\.)*""", RegexOptions.CultureInvariant | RegexOptions.Singleline | RegexOptions.Compiled);
+
     private static string ArgumentList(string rest)
     {
         var text = rest.TrimStart();
@@ -217,10 +239,11 @@ public sealed class ModuleScriptIdentity
     /// inside an EXEC string still drops, and capturing when nothing was lost costs nothing, while missing a drop
     /// loses the grants.
     /// </summary>
-    public static bool DropsModule(IReadOnlyList<string> batches, Platform platform)
+    public static bool DropsModule(IReadOnlyList<string> batches, Platform platform) =>
+        Parse(batches, platform) is { } identity && Drops(batches, identity, platform);
+
+    internal static bool Drops(IReadOnlyList<string> batches, ModuleScriptIdentity identity, Platform platform)
     {
-        var identity = Parse(batches, platform);
-        if (identity == null) return false;
         var basePlatform = platform.GetBasePlatform();
         var pattern = basePlatform switch
         {

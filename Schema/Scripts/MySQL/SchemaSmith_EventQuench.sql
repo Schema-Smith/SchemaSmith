@@ -45,6 +45,8 @@ BEGIN
     DECLARE v_comment_kept INT;
     -- The name a changed event's new definition is tried under. SchemaTongs passes it over.
     DECLARE v_trial VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'SchemaSmith_EventCheck';
+    -- An event of that name is the deploy's own only while the ownership table says so; another is the user's and stays.
+    DECLARE v_trial_live, v_trial_ours TINYINT DEFAULT 0;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Events;
     -- No ENGINE=MEMORY: it cannot hold BLOB/TEXT, and three of these columns are TEXT.
@@ -147,12 +149,20 @@ BEGIN
       JOIN _SchemaSmith_LiveEvents ie
         ON ie.EVENT_NAME = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
        SET e.IsLive = 1;
+    SELECT COUNT(*) INTO v_trial_live FROM _SchemaSmith_LiveEvents WHERE EVENT_NAME = v_trial COLLATE utf8mb4_general_ci;
+    -- A preview's account need not read the ownership table.
+    IF p_WhatIf = 0 OR v_trial_live = 1 THEN
+        SELECT COUNT(*) INTO v_trial_ours FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'EVENT CHECK';
+    END IF;
     -- A deploy stopped during a trial leaves its event, switched off.
-    IF p_WhatIf = 0 AND EXISTS (SELECT 1 FROM _SchemaSmith_LiveEvents WHERE EVENT_NAME = v_trial COLLATE utf8mb4_general_ci) THEN
+    IF p_WhatIf = 0 AND v_trial_live = 1 AND v_trial_ours > 0 THEN
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT 1, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, '`');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT('  Drop event `', v_trial, '` (left by a stopped deploy)');
+    END IF;
+    IF p_WhatIf = 0 AND v_trial_ours > 0 THEN
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement) VALUES (2, 'DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = ''EVENT CHECK''');
     END IF;
     DROP TEMPORARY TABLE _SchemaSmith_LiveEvents;
     UPDATE _SchemaSmith_Events SET Status = 'ENABLE' WHERE Status IS NULL;
@@ -258,6 +268,11 @@ BEGIN
                                                      (SELECT l.Definition FROM _SchemaSmith_LiveEventBodies l WHERE l.Name = e.Name COLLATE utf8mb4_bin)) = 1 THEN 0 ELSE 1 END;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LiveEventBodies;
 
+    IF v_trial_live = 1 AND v_trial_ours = 0 AND EXISTS (SELECT 1 FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1) THEN
+        SET @ss_msg = CONCAT('No event was changed: `', v_trial, '`, the name a new definition is tried under, is an event no deploy left. Rename it.');
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+    END IF;
+
     -- One line per event the deploy changes, previewed or not: the DDL runs from the caller, which logs nothing per event.
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(),
@@ -309,15 +324,22 @@ BEGIN
 
         -- The server reads the new definition here, before the event it replaces is dropped: refused, the deploy stops
         -- with that one as it was. Created switched off, so it never runs. Its row carries the event's name for the caller.
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT Id * 100 + 19, CONCAT('INSERT INTO SchemaSmith_ProductOwnership (ObjectType, ObjectSchema, ObjectName, ProductName, TemplateName) ',
+                                         'VALUES (''EVENT CHECK'', DATABASE(), ', QUOTE(v_trial), ', ', QUOTE(p_ProductName), ', ', QUOTE(COALESCE(p_TemplateName, '')), ')')
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement, TrialOf)
-            SELECT Id * 100 + 24, TrialScript, Name
+            SELECT Id * 100 + 25, TrialScript, Name
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
-            SELECT Id * 100 + 25, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, '`')
+            SELECT Id * 100 + 26, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, '`')
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT Id * 100 + 27, 'DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = ''EVENT CHECK'''
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
 
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
-            SELECT Id * 100 + 26, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '`')
+            SELECT Id * 100 + 28, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '`')
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1;
 
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)

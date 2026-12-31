@@ -2564,6 +2564,11 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
             }
             catch (MySqlConnector.MySqlException e) when (trialOf != null)
             {
+                Quietly(() =>
+                {
+                    tableCommand.CommandText = "DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'EVENT CHECK'";
+                    tableCommand.ExecuteNonQuery();
+                });
                 throw new RunFailedException($"The server refused the new definition of event `{trialOf}`: {e.Message.Trim().TrimEnd('.')}. The event is unchanged.", e);
             }
         }
@@ -3371,6 +3376,7 @@ ORDER BY po.ObjectName"
     {
         var lastQuenchCount = 0;
         var held = new HashSet<SqlScript>();
+        if (_product.Platform.GetBasePlatform() == Platform.MySQL && destCmd != null) DefinitionCheck.DropWhatAStoppedDeployLeft(destCmd);
         while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
         {
             lastQuenchCount = templateObjects.Count(s => !s.HasBeenQuenched);
@@ -3409,7 +3415,9 @@ ORDER BY po.ObjectName"
                 var signatures = CaptureModuleSignatures(destCmd, script);
                 // A capture that could not read what the script would take away keeps the script from running at all.
                 if (script.Error is CaptureUnreadableException) continue;
-                QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
+                QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors, checkDefinition: true);
+                if (script.Error != null && _definitionCheck != null && destCmd.Connection is { State: ConnectionState.Open }) _definitionCheck.DropWhatAStoppedDeployLeft(destCmd);
+                if (script.Error != null && showErrors) SayWhatTheScriptTookAway(destCmd, script);
                 if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
                 {
                     QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
@@ -3486,7 +3494,45 @@ ORDER BY po.ObjectName"
         foreach (var warning in warnings) lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {warning}");
     }
 
-    internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true)
+    /// <summary>For a test: called while the check's own object exists, and when the check is over.</summary>
+    internal Action DuringDefinitionCheck { get; set; }
+    internal Action AfterDefinitionCheck { get; set; }
+
+    private NewDefinitionCheck _definitionCheck;
+    private bool _definitionCheckLostTheSession;
+    // Modules that were there when their script first ran, for a script that drops its module and then fails.
+    private readonly Dictionary<SqlScript, ModuleScriptIdentity> _liveBeforeItsScript = new();
+
+    private NewDefinitionCheck DefinitionCheck => _definitionCheck ??= new NewDefinitionCheck(_product.Platform, _databaseName, (command, statement) =>
+    {
+        if (!ScriptStatement.Execute(command, statement, SafeProgressLogWarn)) return;
+        _definitionCheckLostTheSession = true;
+        RenewSession(command);
+        ResetDb(command);
+    }, SafeProgressLog, SafeProgressLogWarn) { During = DuringDefinitionCheck };
+
+    // Returns true when the check left the command on a new session.
+    private bool CheckTheNewDefinition(IDbCommand destCmd, SqlScript script)
+    {
+        if (_product.Platform.GetBasePlatform() != Platform.MySQL) return false;
+        if (!_liveBeforeItsScript.ContainsKey(script) && ModuleScriptIdentity.DropsModule(script.Batches, _product.Platform)
+            && ModuleScriptIdentity.Parse(script.Batches, _product.Platform) is { Kind: not ModuleKind.View } module && NewDefinitionCheck.IsLive(destCmd, module))
+            _liveBeforeItsScript[script] = module;
+        _definitionCheckLostTheSession = false;
+        try { DefinitionCheck.Run(destCmd, script.Batches); }
+        finally { AfterDefinitionCheck?.Invoke(); }
+        return _definitionCheckLostTheSession;
+    }
+
+    private void SayWhatTheScriptTookAway(IDbCommand destCmd, SqlScript script)
+    {
+        if (!_liveBeforeItsScript.TryGetValue(script, out var module) || destCmd.Connection is not { State: ConnectionState.Open }) return;
+        if (NewDefinitionCheck.IsLive(destCmd, module)) return;
+        SafeProgressLogError($"    The {NewDefinitionCheck.Said(module.Kind)} `{module.Name}` is gone from {_databaseName}: {script.LogPath} dropped it, and the server refused the new one. "
+                             + "Correct the script and deploy again.");
+    }
+
+    internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true, bool checkDefinition = false)
     {
         // The script's own file is not resolved SQL: its artifact, when one is written, is reported with the failure.
         _debugFileLocation = "";
@@ -3500,6 +3546,11 @@ ORDER BY po.ObjectName"
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
             WarnOf(script, DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches));
             script.FailedBatchIndex = null;
+            if (checkDefinition && CheckTheNewDefinition(destCmd, script))
+            {
+                newSession = true;
+                lockLost = !RetookDeployLock(destCmd);
+            }
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
