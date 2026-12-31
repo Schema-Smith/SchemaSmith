@@ -605,7 +605,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, disableRules: false, delivery.MergeUpdateDescendents,
                 context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum, content.Encoding, content.Columns ?? delivery.Columns));
         }
-        catch (Exception ex) when (ex is System.Data.Common.DbException or InvalidOperationException or System.Data.DataException)
+        catch (SystemException ex) when (ex is System.Data.Common.DbException or InvalidOperationException or System.Data.DataException)
         {
             if (DeliveredContent.RepeatsAKey(content.Data, string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase), RowNeeds.Columns(keyColumns, platform)))
                 (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: Content file '{delivery.ContentFile}' has two rows with one match key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
