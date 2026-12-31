@@ -3591,6 +3591,7 @@ ORDER BY po.ObjectName"
         var newSession = false;
         var lockLost = false;
         var refused = false;
+        _runningScript = true;
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
@@ -3650,6 +3651,7 @@ ORDER BY po.ObjectName"
         }
         finally
         {
+            _runningScript = false;
             if (newSession && script.Error != null) RenewSession(destCmd);
             if (needDBReset || newSession) ResetDb(destCmd);
         }
@@ -5417,7 +5419,14 @@ ORDER BY po.ObjectName"
                 // Preserve the error number so deadlock detection (1205) keys on the code, not
                 // the locale-dependent message. Errors surfaced here (severity ≤ 16) are never
                 // thrown as SqlException on this connection (FireInfoMessageEventOnUserErrors).
-                _infoMessageException = new SqlServerErrorException(err.Number, err.Message);
+                var error = new SqlServerErrorException(err.Number, err.Message);
+                if (_runningScript && SentinelClassifier.IsShouldNotApply(error))
+                {
+                    // The script calls itself off: not an error to log. One it raised before that still fails it.
+                    _infoMessageException ??= error;
+                    continue;
+                }
+                _infoMessageException = error;
 
                 // Deadlock victims (1205) are recoverable: ExecuteNonQueryHandlingMessages retries
                 // the idempotent convergence proc. Don't hard-log them here — otherwise a deadlock
@@ -5455,6 +5464,9 @@ ORDER BY po.ObjectName"
     }
 
     private bool _quietServerErrors;
+
+    // A package script is running: the one place the sentinel is a skip and not an error.
+    private bool _runningScript;
 
     // Runs a best-effort step with SQL Server's error lines left to the step: unlike muting, the error is still captured,
     // so the step's own handler sees it and says what it means for the run.

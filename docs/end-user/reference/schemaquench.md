@@ -1524,7 +1524,7 @@ MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a
 
 **A trigger's table is locked for the check.** A second trigger on the table would fire too, so the check holds `LOCK TABLES ... WRITE` on it for the moment it takes. If another session holds the table, the deploy waits for it, as it would for the `DROP TRIGGER` itself. With `Target:LockTimeoutSeconds` unset it waits as long as the server lets it, by default a year on MySQL and a day on MariaDB, so a deploy can seem stuck there. Set `Target:LockTimeoutSeconds`: when that time is up the deploy fails, names the script and the setting, and the trigger is still in place.
 
-**The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it the new trigger is tried over the old one instead. MariaDB finds the same errors that way. MySQL finds only errors of syntax, so a trigger that names a column its table does not have is still lost, and the deploy logs a warning, with the grant, before it runs the script.
+**The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it no lock is taken. MariaDB finds the same errors by trying the new trigger over the old one. On MySQL the deploy makes an empty copy of the table, `SchemaSmith_Check`, tries the new trigger on it and drops the copy. If no copy can be made either, for instance because you have a table of that name, MySQL finds only errors of syntax: a trigger that names a column its table does not have is then lost, and the deploy logs a warning, with the grant, before it runs the script.
 
 **What it costs.** One more `CREATE` and `DROP` for each script that runs over an object that is there: about 20 ms a script on our test servers. An [unchanged script](#unchanged-object-scripts) does not run and costs nothing, so give each script folder its `ObjectType`; without one, every script of the folder runs on every deploy.
 
@@ -1988,6 +1988,8 @@ The match is trimmed and case-insensitive. The message must be the entire error 
 ### Batch semantics
 
 The sentinel may appear in any batch of a multi-batch script, not only at the top. When the sentinel fires, SchemaQuench stops processing the remaining batches. Earlier batches that already ran are committed -- the engine does not wrap the script in a transaction. The user owns the partial-work semantics. If the script opened a transaction itself and has not ended it, SchemaQuench rolls that transaction back and logs `Rolled back the transaction that <path> left open`.
+
+On SQL Server a batch can run on after an error. A script that raises an error of its own as well as the sentinel, in either order, has failed: the error is logged and the script is not recorded as done.
 
 ### Tracking behavior
 

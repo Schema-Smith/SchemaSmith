@@ -118,6 +118,10 @@ public class SentinelSkipIntegrationTests
                 _environment.DidNotReceive().Exit(2);
                 _environment.DidNotReceive().Exit(3);
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Skipped (ShouldNotApply)") && s.Contains("dbo.SentinelProc.sql")));
+                // The skip is intended: no line of it is an error or a warning.
+                _progressLog.DidNotReceive().Error(Arg.Any<object>());
+                _errorLog.DidNotReceive().Error(Arg.Any<object>());
+                _progressLog.DidNotReceive().Warn(Arg.Is<object>(m => m.ToString()!.Contains("SHOULD NOT APPLY")));
             }
             finally
             {
@@ -187,6 +191,45 @@ public class SentinelSkipIntegrationTests
 
             LogFactory.Clear();
             FactoryContainer.Unregister<IEnvironment>();
+        }
+    }
+
+    // SQL Server runs on after an error that does not end the batch, so a script can fail and then call itself off, or the
+    // other way round. Its failure is a failure in either order, as on the engines where the first error ends the script.
+    [TestCase("RAISERROR('real failure', 16, 1);\nRAISERROR('SCHEMASMITH: SHOULD NOT APPLY', 16, 1);", "real failure")]
+    [TestCase("DECLARE @t TABLE (id INT PRIMARY KEY); INSERT @t VALUES (1), (1);\nRAISERROR('SCHEMASMITH: SHOULD NOT APPLY', 16, 1);", "duplicate key")]
+    [TestCase("RAISERROR('SCHEMASMITH: SHOULD NOT APPLY', 16, 1);\nRAISERROR('real failure', 16, 1);", "real failure")]
+    public void ARealErrorBesideTheSentinel_IsLoggedAsAnError_AndFailsTheRun(string script, string error)
+    {
+        var product = Path.Join(Path.GetTempPath(), $"SentinelError_{Guid.NewGuid():N}");
+        var source = TestHelper.GetTestProductPath("SqlServer", ProductName);
+        foreach (var file in Directory.GetFiles(source, "*", SearchOption.AllDirectories))
+        {
+            var copy = Path.Join(product, Path.GetRelativePath(source, file));
+            Directory.CreateDirectory(Path.GetDirectoryName(copy)!);
+            File.Copy(file, copy);
+        }
+        File.WriteAllText(Path.Join(product, "Templates", "Main", "MigrationScripts", "Before", "SentinelMigration.sql"), script);
+        lock (FactoryContainer.SharedLockObject)
+        {
+            SetupSharedMocks();
+            CleanupSentinelState();
+            FactoryContainer.Resolve<IConfigurationRoot>()["SchemaPackagePath"] = product;
+            try
+            {
+                RunSchemaQuench();
+
+                _environment.Received(1).Exit(2);
+                _progressLog.Received().Error(Arg.Is<object>(m => m.ToString()!.Contains(error)));
+                _progressLog.DidNotReceive().Info(Arg.Is<object>(m => m.ToString()!.Contains("Skipped (ShouldNotApply)") && m.ToString()!.Contains("SentinelMigration.sql")));
+            }
+            finally
+            {
+                CleanupSentinelState();
+                LogFactory.Clear();
+                FactoryContainer.Unregister<IEnvironment>();
+                Directory.Delete(product, true);
+            }
         }
     }
 

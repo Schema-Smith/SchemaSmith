@@ -162,8 +162,8 @@ public class DeploymentSummarySchemaTests
     {
         var schema = DeploymentSummarySchema.Generate();
 
-        Assert.That(schema.SelectToken("properties.schemaVersion.enum")!.Values<string>(), Is.EqualTo(new[] { "1.4" }));
-        Assert.That(DeploymentSummarySchema.FileName, Is.EqualTo("deployment-summary-1.4.schema.json"));
+        Assert.That(schema.SelectToken("properties.schemaVersion.enum")!.Values<string>(), Is.EqualTo(new[] { "1.5" }));
+        Assert.That(DeploymentSummarySchema.FileName, Is.EqualTo("deployment-summary-1.5.schema.json"));
     }
 
     [Test]

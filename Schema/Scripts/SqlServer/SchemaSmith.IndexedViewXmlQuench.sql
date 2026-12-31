@@ -356,6 +356,14 @@ BEGIN
                 SET @msg = N'Definition changed for indexed view ' + @ivSchema + N'.' + @ivName + N' — dropping for recreation';
                 EXEC [SchemaSmith].[PrintWithNoWait] @msg;
 
+                -- An index the package does not declare does not come back with the view, so the summary names it.
+                INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(i.name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                FROM sys.indexes i
+                WHERE i.object_id = @existingObjectId AND i.type > 0
+                AND NOT EXISTS (SELECT 1 FROM @indexXml.nodes('Indexes') AS Y(idx)
+                                     WHERE [SchemaSmith].[fn_StripBracketWrapping](idx.value('(Name/text())[1]', 'NVARCHAR(500)')) = i.name COLLATE DATABASE_DEFAULT);
+
                 SELECT @ncDropSql = STUFF((SELECT '; ' + 'DROP INDEX ' + QUOTENAME(i.name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName)
                 FROM sys.indexes i WHERE i.object_id = @existingObjectId AND i.type > 1
                 FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '');
@@ -547,6 +555,12 @@ BEGIN
                     EXEC [SchemaSmith].[PrintWithNoWait] @msg;
                     SET @ivIndexesChanged = 1;
 
+                    -- Only the declared ones are created again.
+                    INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                    SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                    FROM @ExistingIdx e
+                    WHERE NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+
                     SET @ncDropSql = NULL;
                     SELECT @ncDropSql = STUFF((SELECT '; ' + 'DROP INDEX ' + QUOTENAME(i.name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName)
                     FROM sys.indexes i WHERE i.object_id = @existingObjectId AND i.type > 1
@@ -608,6 +622,10 @@ BEGIN
                     BEGIN
                         SET @msg = N'Dropping removed nonclustered indexes on ' + @ivSchema + N'.' + @ivName;
                         EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+                        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+                        SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                        FROM @ExistingIdx e
+                        WHERE NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
                         SET @ivIndexesChanged = 1;
                         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @dropSql ELSE EXEC sp_executesql @dropSql;
                     END;

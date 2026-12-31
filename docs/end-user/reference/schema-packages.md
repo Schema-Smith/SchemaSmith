@@ -406,7 +406,7 @@ When `Template.json` does not declare its own `ScriptFolders`, SchemaSmith fills
 | `Table Data/` | TableData | — |
 | `After Scripts/` | After | — |
 
-MariaDB has a native `SEQUENCE` object and so gets a `Sequences/` folder; MySQL has no equivalent at any version, which is why its default set has none -- a `Sequences/` folder in a MySQL package is simply not read. `Packages/` is MariaDB's too (10.3+), and a template declares it only once a package has been extracted into it.
+MariaDB has a native `SEQUENCE` object and so gets a `Sequences/` folder; MySQL has no equivalent at any version, which is why its default set has none -- a `Sequences/` folder in a MySQL package is not read, and is [warned about](#folders-nothing-reads). `Packages/` is MariaDB's too (10.3+), and a template declares it only once a package has been extracted into it.
 
 Tables are always loaded from `Tables/` regardless of platform. SQL Server adds `Indexed Views/`; PostgreSQL adds `Materialized Views/`. These are not script folders -- they hold structured JSON object definitions, not `.sql` files.
 
@@ -609,6 +609,19 @@ Table JSON files are named `schema.tablename.json` (e.g., `dbo.Customer.json`, `
 ### File naming
 
 **Case.** A folder or file is found whatever its case, so a package means the same on Windows, Linux and macOS and in a `.zip`: `tables/` is read as `Tables/`. Two folders that differ only in case, which Linux allows, are both read. The deploy logs each one it finds under another spelling, and [`--Validate`](validate.md#file-naming) warns about it (`SS-FILE-NAME-004`). The folders above the package keep the operating system's own rule.
+
+#### Folders nothing reads
+
+A folder in a template that holds `.sql` or `.json` files and is neither one of the folders above nor declared in `ScriptFolders` is read by nothing. The deploy logs a WARNING that names it, and [`--Validate`](validate.md#file-naming) reports it as `SS-FILE-NAME-005`, with the name it probably meant where one is close (`Event/`: did you mean `Events`?). Under `--ExitNonZeroOnWarning` that changes an exit code of `0` to `1`. Left alone:
+
+- anything below a folder that is read,
+- a folder with a file the package names: a data delivery's `ContentFile`, or a file token,
+- a folder that holds no `.sql` or `.json` file,
+- the engine's own default folders, also where the template's `ScriptFolders` leaves them out,
+- `Logs/`, which SchemaTongs writes, and `Docs/`, `Doc/` and `Documentation/`,
+- a folder whose name starts with `.` or `_`. Rename a folder that way to keep it in the template without a warning.
+
+#### Table files
 
 How you name table JSON files depends on whether the template is a regular template or a schema template.
 

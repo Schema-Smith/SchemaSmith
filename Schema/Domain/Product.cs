@@ -161,6 +161,9 @@ namespace Schema.Domain
         [JsonIgnore]
         public List<LoadNotice> SpellingNotices { get; private set; } = [];
 
+        /// <summary>The files its file tokens name, relative to the package.</summary>
+        internal IReadOnlyList<string> TokenFiles { get; private set; } = [];
+
         /// <summary>The script token overrides whose name matches no token in Product.json; none of them is used.</summary>
         [JsonIgnore]
         public List<string> UnusedTokenOverrides { get; } = [];
@@ -213,6 +216,7 @@ namespace Schema.Domain
             product.FilePath = productFilePath;
             OverrideProductScriptTokens(config, product);
             var tokenFiles = TokenHelper.FilesNamedBy(product.ScriptTokens.Values).ToList();
+            product.TokenFiles = tokenFiles;
             var tokenErrors = TokenHelper.ResolveFileTokens(product.ScriptTokens, schemaPackagePath, product.Platform, tolerateFileTokenErrors);
             foreach (var tokenError in tokenErrors)
                 product.FileTokenErrors.Add(new FileTokenError(product.FilePath, tokenError));

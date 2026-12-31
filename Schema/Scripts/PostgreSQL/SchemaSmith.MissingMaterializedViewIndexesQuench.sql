@@ -164,7 +164,11 @@ BEGIN
       JOIN pg_class i ON i.oid = idx.indexrelid
       JOIN pg_namespace n ON n.oid = i.relnamespace
      WHERE NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
-                        WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname);
+                        WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname)
+       -- Under WhatIf an index that goes with its changed view is still there, and already listed.
+       AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'index'
+                          AND a."ObjectName" = n.nspname || '.' || c.relname || '.' || i.relname);
   END IF;
   SELECT STRING_AGG('RAISE NOTICE ''  Dropping removed materialized view index %.%'', ''' || REPLACE((n.nspname)::TEXT, '''', '''''') || ''', ''' || REPLACE((i.relname)::TEXT, '''', '''''') || ''';' || CHR(10) ||
                     'DROP INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(n.nspname) || '.' || "SchemaSmith"."QuoteName"(i.relname) || ';' || CHR(10) ||
@@ -179,7 +183,10 @@ BEGIN
     JOIN pg_namespace n ON n.oid = i.relnamespace
     WHERE p_DropIndexesRemovedFromProduct
       AND NOT EXISTS (SELECT 1 FROM temp_mv_indexes t
-                       WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname);
+                       WHERE t."ViewSchema" = tv."Schema" AND t."ViewName" = tv."Name" AND t."Name" = i.relname)
+      AND NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                       WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'index'
+                         AND a."ObjectName" = n.nspname || '.' || c.relname || '.' || i.relname);
   CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 

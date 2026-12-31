@@ -281,6 +281,38 @@ public class DeploymentSummaryAssemblerTests
             Is.EquivalentTo(new[] { "wouldCreate", "wouldCreate", "wouldModify", "wouldDrop", "wouldDrop", "wouldDrop" }));
     }
 
+    // A type with no count of its own must not leave the counts at zero beside a list that shows the drop.
+    [Test]
+    public void Assemble_ObjectChanges_ADropOfATypeWithNoCountOfItsOwn_IsCountedAsOther([Values] bool preview)
+    {
+        var cap = new ChangeAuditCapture();
+        var drop = preview ? "wouldDrop" : "dropped";
+        cap.Record("event", "shop.nightly", drop);
+        cap.Record("event", "shop.nightly", drop);
+        cap.Record("event", "shop.weekly", drop);
+        cap.Record("indexedView", "dbo.v", drop);
+        cap.Record("index", "dbo.t.ix", drop);
+        cap.Record("event", "shop.new", "created");
+        cap.Record("view", "dbo.kept", "dropSuppressed");
+        cap.MarkInstrumented();
+
+        var summary = AssembleWith(mode: preview ? RunMode.WhatIf : RunMode.Quench, changeAudit: cap);
+
+        Assert.That(summary.ObjectChanges.Dropped, Is.EqualTo(new DroppedCounts(0, 0, 1, 0, 0, Other: 3)));
+        Assert.That(DeploymentSummaryText.Render(summary), Does.Contain("- Dropped: tables=0, columns=0, indexes=1, constraints=0, foreignKeys=0, other=3"));
+    }
+
+    // PostgreSQL cannot remove an enum value, so a real run records the drop as one it would make.
+    [Test]
+    public void Assemble_ObjectChanges_ADropARealRunCouldNotMake_IsNotCounted()
+    {
+        var cap = new ChangeAuditCapture();
+        cap.Record("enum value", "public.mood.sad", "wouldDrop");
+        cap.MarkInstrumented();
+
+        Assert.That(AssembleWith(mode: RunMode.Quench, changeAudit: cap).ObjectChanges.Dropped.Other, Is.Zero);
+    }
+
     [Test]
     public void Assemble_PreventDrop_EmptyManifest_WhenProtectionOnButNothingSuppressed()
     {
@@ -419,7 +451,7 @@ public class DeploymentSummaryAssemblerTests
 
         // Pinned deliberately: the version is the contract's own statement that its shape changed,
         // so a field added without bumping it should redden here rather than ship silently.
-        Assert.That(summary.SchemaVersion, Is.EqualTo("1.4"));
+        Assert.That(summary.SchemaVersion, Is.EqualTo("1.5"));
         Assert.That(summary.Tool, Is.EqualTo("SchemaQuench"));
         Assert.That(summary.ToolVersion, Is.EqualTo("2.3.0"));
 

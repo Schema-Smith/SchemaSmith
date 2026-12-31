@@ -201,6 +201,17 @@ BEGIN
     SELECT d.schemaname, d.matviewname, "SchemaSmith"."CapturePermissions"(d.schemaname, d.matviewname, 'MATERIALIZED VIEW') AS script
       FROM temp_mv_to_drop d;
 
+  -- An index the package does not declare does not come back with its view, so the summary names it.
+  INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+  SELECT pg_backend_pid(), 'index', d.schemaname || '.' || d.matviewname || '.' || i.relname, CASE WHEN p_WhatIf THEN 'wouldDrop' ELSE 'dropped' END
+    FROM temp_mv_to_drop d
+    JOIN temp_materialized_views t ON t."Schema" = d.schemaname AND t."Name" = d.matviewname
+    JOIN pg_namespace n ON n.nspname = d.schemaname
+    JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = d.matviewname AND c.relkind = 'm'
+    JOIN pg_index idx ON idx.indrelid = c.oid
+    JOIN pg_class i ON i.oid = idx.indexrelid
+   WHERE NOT EXISTS (SELECT 1 FROM temp_mv_indexes x WHERE x."ViewSchema" = d.schemaname AND x."ViewName" = d.matviewname AND x."Name" = i.relname);
+
   sql_script = '';
   SELECT STRING_AGG('DROP INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(n.nspname) || '.' || "SchemaSmith"."QuoteName"(i.relname) || ';', CHR(10))
     INTO sql_script

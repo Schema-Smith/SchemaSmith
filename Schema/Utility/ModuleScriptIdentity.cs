@@ -33,7 +33,7 @@ public sealed class ModuleScriptIdentity
 
     private const string SqlServerToken = @"(\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+""|[\w$#@]+)";
     private const string PostgreSqlToken = @"(""(?:[^""]|"""")+""|[\w$]+)";
-    private const string MySqlToken = @"(`(?:[^`]|``)+`|""(?:[^""]|"""")+""|[\w$]+)";
+    internal const string MySqlToken = @"(`(?:[^`]|``)+`|""(?:[^""]|"""")+""|[\w$]+)";
 
     private static readonly Regex SqlServerCreate = new(
         $@"(?<!\w)(?:CREATE\s+(?:OR\s+ALTER\s+)?|ALTER\s+)(?<kind>PROC|PROCEDURE|FUNCTION|VIEW|TRIGGER)\s+(?<name>{SqlServerToken}(\s*\.\s*{SqlServerToken})?)(?<rest>[\s\S]*)",

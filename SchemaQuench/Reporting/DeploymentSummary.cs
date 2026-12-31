@@ -181,7 +181,8 @@ public sealed record CreatedCounts(
 
 public sealed record ModifiedCounts(int Tables, int Columns);
 
-public sealed record DroppedCounts(int Tables, int Columns, int Indexes, int Constraints, int ForeignKeys);
+// Other: dropped objects of every type without a count of its own (an event, a view, a statistic).
+public sealed record DroppedCounts(int Tables, int Columns, int Indexes, int Constraints, int ForeignKeys, int Other = 0);
 
 // Mode is left out of the report when null, so a deploy without OnlineApply reports exactly what it did before. Server,
 // Database and Schema name where the change was made: a fleet run makes the same change in many places.
