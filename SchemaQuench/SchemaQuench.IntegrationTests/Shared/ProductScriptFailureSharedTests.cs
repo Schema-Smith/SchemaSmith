@@ -154,6 +154,43 @@ public abstract class ProductScriptFailureSharedTests
         }
     }
 
+    [Test]
+    public void AScriptThatLeavesATransactionOpen_LosesNoOtherScriptsWork_OrFailsTheRunByName([Values] bool skips)
+    {
+        var mark = $"qk_{Guid.NewGuid():N}"[..16];
+        var (begin, next, skip) = Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => ("BEGIN TRANSACTION;", "\nGO\n", "RAISERROR('SCHEMASMITH: SHOULD NOT APPLY', 16, 1);"),
+            Platform.PostgreSQL => ("BEGIN;", "\n", "DO $$ BEGIN RAISE EXCEPTION 'SCHEMASMITH: SHOULD NOT APPLY'; END $$;"),
+            _ => ("START TRANSACTION;", "\n", "SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'SCHEMASMITH: SHOULD NOT APPLY';")
+        };
+        // A product script runs in the server's own database, so on PostgreSQL what it leaves is a role, which is not in one.
+        var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
+        var table = Platform.GetBasePlatform() == Platform.SqlServer ? $"[{MainDb}].dbo.{mark}" : $"`{MainDb}`.{mark}";
+        string Write(int n) => postgres ? $"CREATE ROLE {mark}_{n};" : $"INSERT INTO {table} (id) VALUES ({n});";
+        long Written(int n) => AdminScalar(postgres ? $"SELECT COUNT(*) FROM pg_roles WHERE rolname = '{mark}_{n}'" : $"SELECT COUNT(*) FROM {table} WHERE id = {n}");
+        if (!postgres) AdminExec($"CREATE TABLE {table} (id INT NOT NULL)");
+        File.WriteAllText(Path.Join(_package, "Before", "07_opens.sql"), $"{begin}{next}{Write(1)}{(skips ? next + skip : "")}");
+        File.WriteAllText(Path.Join(_package, "Before", "08_later.sql"), Write(2));
+        try
+        {
+            // SQL Server's run logs the sentinel's own text as an error line, skipped or not.
+            var log = string.Join(" | ", Run(new Dictionary<string, string>()));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(_exitCode ?? 0, Is.EqualTo(skips ? 0 : 2), log);
+                if (!skips) Assert.That(log, Does.Contain("07_opens.sql left a transaction open").And.Contain("08_later.sql"));
+                Assert.That((Written(1), Written(2)), Is.EqualTo(skips ? (0L, 1L) : (0L, 0L)), log);
+            });
+        }
+        finally
+        {
+            if (postgres) foreach (var n in new[] { 1, 2 }) AdminExec($"DROP ROLE IF EXISTS {mark}_{n}");
+            else AdminExec($"DROP TABLE {table}");
+        }
+    }
+
     // The progress log's ERROR lines from one whole run.
     private List<string> Run(IReadOnlyDictionary<string, string> settings)
     {

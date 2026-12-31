@@ -150,6 +150,14 @@ public class FileCheckpointManager : ICheckpointing
             throw new ArgumentException("Checkpoints are kept per database: the scope names no database.", nameof(scope));
     }
 
+    public void ForgetScript(TrackingScope scope, string slot, string scriptPath)
+    {
+        if (!IsDatabaseScope(scope)) throw new ArgumentException("Checkpoints are kept per database: the scope names no database.", nameof(scope));
+        if (!Enum.TryParse<DatabaseScriptSlot>(slot, true, out var scriptSlot)) return;
+        var checkpoint = GetOrLoadDatabaseCheckpoint(scope);
+        if (checkpoint.RemoveCompletedScript(scriptSlot, scriptPath)) SaveDatabaseCheckpoint(checkpoint);
+    }
+
     public DatabaseCheckpointSummary GetDatabaseCheckpointSummary(TrackingScope scope)
     {
         if (!IsDatabaseScope(scope)) return DatabaseCheckpointSummary.Empty;

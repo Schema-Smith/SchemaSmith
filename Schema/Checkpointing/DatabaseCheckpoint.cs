@@ -45,6 +45,9 @@ internal class DatabaseCheckpoint
             CompletedScripts[slot].Add(normalizedPath);
     }
 
+    public bool RemoveCompletedScript(DatabaseScriptSlot slot, string scriptPath) =>
+        CompletedScripts.TryGetValue(slot, out var scripts) && scripts.Remove(NormalizePath(scriptPath));
+
     public bool HasCompletedScript(DatabaseScriptSlot slot, string scriptPath)
     {
         if (!CompletedScripts.TryGetValue(slot, out var scripts)) return false;

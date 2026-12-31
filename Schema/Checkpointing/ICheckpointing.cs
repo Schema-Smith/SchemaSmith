@@ -56,6 +56,12 @@ public interface ICheckpointing
     void MarkScriptCompleted(TrackingScope scope, string slot, string scriptPath);
 
     /// <summary>
+    /// Removes a script from the record, for a failed run whose server rolled back what the script did: the resumed run then
+    /// runs it again. Nothing is written when the script was not recorded.
+    /// </summary>
+    void ForgetScript(TrackingScope scope, string slot, string scriptPath);
+
+    /// <summary>
     /// Clean up checkpoint files after a successful deployment.
     /// </summary>
     void DeleteCheckpoints(string productName);

@@ -3376,6 +3376,7 @@ ORDER BY po.ObjectName"
     {
         var lastQuenchCount = 0;
         var held = new HashSet<SqlScript>();
+        FollowTransactionsOf(slot);
         if (_product.Platform.GetBasePlatform() == Platform.MySQL && destCmd != null) DefinitionCheck.DropWhatAStoppedDeployLeft(destCmd);
         while (lastQuenchCount != templateObjects.Count(s => !s.HasBeenQuenched) && templateObjects.Any(s => !s.HasBeenQuenched))
         {
@@ -3420,8 +3421,10 @@ ORDER BY po.ObjectName"
                 if (script.Error != null && showErrors) SayWhatTheScriptTookAway(destCmd, script);
                 if (script.Error != null && TryClearSchemaBoundDependents(destCmd, script, out var droppedModuleScripts, out var policyGuard))
                 {
+                    _inTheRunsOwnTransaction = policyGuard != null;
                     QuenchOneScript(destCmd, script, _runScriptsTwice, showErrors);
                     if (script.Error == null) RecreateDroppedModules(destCmd, droppedModuleScripts, showErrors);
+                    _inTheRunsOwnTransaction = false;
                     if (policyGuard != null) EndPolicyGuard(destCmd, script, droppedModuleScripts, policyGuard);
                 }
                 if (captured != null && script.HasBeenQuenched && script.Error == null && script.Outcome == ScriptOutcome.Applied)
@@ -3439,6 +3442,7 @@ ORDER BY po.ObjectName"
             }
         }
 
+        RefuseATransactionLeftOpen(destCmd, slot);
         _debugFileLocation = "";
         if (showErrors) LogScriptErrors(templateObjects);
     }
@@ -3532,6 +3536,28 @@ ORDER BY po.ObjectName"
                              + "Correct the script and deploy again.");
     }
 
+    private OpenTransaction _openTransaction;
+    private DatabaseScriptSlot _scriptSlot;
+    // The run's own, around a change that takes a security policy off its table for a moment.
+    private bool _inTheRunsOwnTransaction;
+
+    private void FollowTransactionsOf(DatabaseScriptSlot slot) => (_openTransaction, _scriptSlot) = (new OpenTransaction(_product.Platform), slot);
+
+    // Called at the end of each list of scripts, while the next step has not yet run in the transaction or waited for it.
+    private void RefuseATransactionLeftOpen(IDbCommand destCmd, DatabaseScriptSlot slot)
+    {
+        if (_openTransaction.IsLeftOpen(destCmd)) RefuseTheOpenTransaction(destCmd, slot);
+    }
+
+    private void RefuseTheOpenTransaction(IDbCommand destCmd, DatabaseScriptSlot slot, SqlScript failedInIt = null)
+    {
+        var culprit = _openTransaction.Refuse(destCmd);
+        // Which of them did its work in the transaction is not known, and running one again is what a resumed run may do.
+        foreach (var ran in _openTransaction.Ran) _checkpointing.ForgetScript(DbScope, slot.ToString(), ran.LogPath);
+        _debugFileLocation = "";
+        LogScriptErrors(failedInIt?.Error == null ? [culprit] : [culprit, failedInIt]);
+    }
+
     internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true, bool checkDefinition = false)
     {
         // The script's own file is not resolved SQL: its artifact, when one is written, is reported with the failure.
@@ -3541,6 +3567,7 @@ ORDER BY po.ObjectName"
         var needDBReset = false;
         var newSession = false;
         var lockLost = false;
+        var refused = false;
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
@@ -3574,6 +3601,7 @@ ORDER BY po.ObjectName"
                 script.HasBeenQuenched = true;
                 script.Error = null;
                 if (!showErrors) SafeProgressLog($"    Quenched {script.LogPath}");
+                if (!_inTheRunsOwnTransaction) _openTransaction?.AfterApplied(destCmd, script);
             }
         }
         catch (Exception ex) when (SentinelClassifier.IsShouldNotApply(ex))
@@ -3583,6 +3611,7 @@ ORDER BY po.ObjectName"
             script.Outcome = ScriptOutcome.Skipped;
             DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
             SafeProgressLog($"    Skipped (ShouldNotApply): {script.LogPath}");
+            refused = StoppedInATransaction(destCmd, script, skipped: true);
         }
         catch (Exception ex)
         {
@@ -3594,12 +3623,14 @@ ORDER BY po.ObjectName"
             // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
             else if (ex is ScriptTimeoutException) newSession = true;
             else DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
+            refused = StoppedInATransaction(destCmd, script, skipped: false);
         }
         finally
         {
             if (newSession && script.Error != null) RenewSession(destCmd);
             if (needDBReset || newSession) ResetDb(destCmd);
         }
+        if (refused) RefuseTheOpenTransaction(destCmd, _scriptSlot, script);
         // Outside the try, so a lock another deploy took in the gap stops the target rather than becoming this script's error.
         if (lockLost || (newSession && script.Error != null && !RetookDeployLock(destCmd)))
             throw new DeployLockedException(script.Error is ScriptTimeoutException { StoppedAtTheClientOnly: true }
@@ -3608,6 +3639,9 @@ ORDER BY po.ObjectName"
                   + $"'{script.LogPath}', which the client stopped waiting for at the limit (Target:CommandTimeoutSeconds). Wait for that session to end, then re-run with --ResumeQuench."
                 : LockLostMidRunMessage(destCmd, script));
     }
+
+    private bool StoppedInATransaction(IDbCommand destCmd, SqlScript script, bool skipped) =>
+        !_inTheRunsOwnTransaction && _openTransaction?.AfterStopped(destCmd, script, skipped, SafeProgressLog) == true;
 
     // On MySQL and MariaDB the deploy lock belongs to the one session the deploy runs on, so a new session has none: the
     // target goes on only once it holds the lock again, and stops if another deploy took it in the gap.
@@ -4768,6 +4802,7 @@ ORDER BY po.ObjectName"
 
     private void QuenchTemplateScriptsWithCheckpoint(IDbCommand destCmd, string slot, List<SqlScript> scripts, DatabaseScriptSlot checkpointSlot)
     {
+        FollowTransactionsOf(checkpointSlot);
         var history = _trackRunOnceMigrations ? GetCompletedEntriesBySlot(destCmd, slot) : RunOnceHistory.Empty;
         var heldBack = ScriptsRecordedForAnother(slot, scripts.Where(s => !s.HasBeenQuenched), history);
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
@@ -4807,6 +4842,7 @@ ORDER BY po.ObjectName"
             }
         }
 
+        RefuseATransactionLeftOpen(destCmd, checkpointSlot);
         if (_trackRunOnceMigrations && _pruneObsoleteMigrationTracking)
             RemoveObsoleteCompletedScriptEntries(destCmd, slot, scripts, history.Mine);
 
@@ -4928,6 +4964,7 @@ ORDER BY po.ObjectName"
     // failure and reports that script alone -- the scripts after it did not run, and did not fail.
     private void QuenchSetupScripts(IDbCommand destCmd, IDbCommand silentCmd, List<SqlScript> scripts)
     {
+        FollowTransactionsOf(DatabaseScriptSlot.Setup);
         foreach (var script in scripts.Where(s => !s.HasBeenQuenched))
         {
             if (_checkpointing.HasCompletedScript(DbScope, DatabaseScriptSlot.Setup.ToString(), script.LogPath))
@@ -4948,6 +4985,7 @@ ORDER BY po.ObjectName"
             MigrationScripts?.Record(_server, _databaseName, _schemaName ?? "", _template.Name, DatabaseScriptSlot.Setup.ToString(),
                 GetRelativeScriptPath(script.LogPath), script.Outcome == ScriptOutcome.Skipped ? "Skipped" : "Ran");
         }
+        RefuseATransactionLeftOpen(destCmd, DatabaseScriptSlot.Setup);
     }
 
     internal void WhatIfLogSetupScripts(IDbCommand destCmd, List<SqlScript> scripts)

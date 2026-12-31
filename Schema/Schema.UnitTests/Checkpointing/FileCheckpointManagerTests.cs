@@ -91,6 +91,33 @@ public class FileCheckpointManagerTests
         });
     }
 
+    // The same for a script whose work the server rolled back.
+    [Test]
+    public void AForgottenScript_RunsAgainInTheResumedRun_AndTheOthersDoNot()
+    {
+        var stopped = new FileCheckpointManager(_tempDir);
+        stopped.MarkScriptCompleted(DbScope(), "Before", "a.sql");
+        stopped.MarkScriptCompleted(DbScope(), "Before", "b.sql");
+
+        stopped.ForgetScript(DbScope(), "Before", "a.sql");
+
+        var resumed = new FileCheckpointManager(_tempDir, adoptExisting: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(resumed.HasCompletedScript(DbScope(), "Before", "a.sql"), Is.False);
+            Assert.That(resumed.HasCompletedScript(DbScope(), "Before", "b.sql"), Is.True);
+            Assert.Throws<ArgumentException>(() => stopped.ForgetScript(ProductScope(), "Before", "a.sql"));
+        });
+    }
+
+    [Test]
+    public void ForgettingAScriptThatNeverRan_WritesNoCheckpoint()
+    {
+        new FileCheckpointManager(_tempDir).ForgetScript(DbScope(), "Before", "a.sql");
+
+        Assert.That(Directory.GetFiles(_tempDir), Is.Empty);
+    }
+
     [Test]
     public void ForgettingAStepThatNeverFinished_WritesNoCheckpoint()
     {

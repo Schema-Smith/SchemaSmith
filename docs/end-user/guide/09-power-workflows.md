@@ -287,7 +287,7 @@ SchemaQuench recognizes the exact message `SCHEMASMITH: SHOULD NOT APPLY` (trimm
 
 > **Warning:** SQL Server severity matters. `RAISERROR` at severity ≤ 10 is an informational message, not an error -- SchemaQuench never sees it and the script continues executing. **Use severity ≥ 11** (16 is the conventional choice) so the raise is an abort-level error that SchemaQuench can catch.
 
-**Any batch may carry the sentinel** -- not just the top of the script. Earlier batches that already ran are committed (the engine does not wrap the script in a transaction). The sentinel stops the rest of the script; the work those earlier batches did is preserved. "Do real setup in early batches, then decide later batches shouldn't apply" is fully supported -- you own the partial-work semantics.
+**Any batch may carry the sentinel** -- not just the top of the script. Earlier batches that already ran are committed (the engine does not wrap the script in a transaction). The sentinel stops the rest of the script; the work those earlier batches did is preserved. "Do real setup in early batches, then decide later batches shouldn't apply" is fully supported -- you own the partial-work semantics. A transaction the script itself opened and has not ended is [rolled back](../reference/schemaquench.md#transactions-in-scripts).
 
 **Run-once scripts record a sentinel skip as completed.** A migration script that raises the sentinel is recorded in `CompletedMigrationScripts` just like a script that ran normally -- it will not be retried on the next deployment. The skip decision is per-database, so a database with different state re-evaluates independently.
 

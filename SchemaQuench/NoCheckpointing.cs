@@ -30,6 +30,8 @@ internal sealed class NoCheckpointing : ICheckpointing
 
     public void MarkScriptCompleted(TrackingScope scope, string slot, string scriptPath) { }
 
+    public void ForgetScript(TrackingScope scope, string slot, string scriptPath) { }
+
     public void DeleteCheckpoints(string productName) { }
 
     public void DeleteCheckpointsOfThisRun(string productName) { }

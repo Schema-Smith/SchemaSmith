@@ -48,6 +48,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A script that leaves a transaction open fails the deploy",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a package's scripts read a backslash in an ordinary string as a backslash",
       "packageFormat": false
     },
