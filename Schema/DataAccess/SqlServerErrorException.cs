@@ -2,7 +2,7 @@
 
 using System.Data.Common;
 
-namespace SchemaQuench;
+namespace Schema.DataAccess;
 
 /// <summary>
 /// Carries the originating SQL Server error number for an error surfaced through the

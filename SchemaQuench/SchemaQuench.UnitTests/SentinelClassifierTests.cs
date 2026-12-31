@@ -3,6 +3,7 @@
 using System;
 using Npgsql;
 using NUnit.Framework;
+using Schema.DataAccess;
 using SchemaQuench;
 
 namespace SchemaQuench.UnitTests;

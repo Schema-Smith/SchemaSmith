@@ -7,6 +7,7 @@ using System.Linq;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using SchemaQuench.Reporting;

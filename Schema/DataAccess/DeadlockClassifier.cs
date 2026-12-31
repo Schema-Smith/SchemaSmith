@@ -6,7 +6,7 @@ using Microsoft.Data.SqlClient;
 using MySqlConnector;
 using Npgsql;
 
-namespace SchemaQuench;
+namespace Schema.DataAccess;
 
 /// <summary>
 /// Classifies whether an exception represents a database deadlock — the engine's
@@ -15,7 +15,7 @@ namespace SchemaQuench;
 /// for a deadlock that reaches us through a wrapper that lost the client's exception type. Walks the
 /// inner-exception chain.
 ///
-/// <para>Used by <see cref="DatabaseQuench"/> to retry idempotent convergence procs that lose a
+/// <para>Used by SchemaQuench to retry idempotent convergence procs that lose a
 /// transient deadlock race under parallel iteration — defense-in-depth alongside the SQL-level
 /// prevention in the PostgreSQL convergence procs.</para>
 /// </summary>

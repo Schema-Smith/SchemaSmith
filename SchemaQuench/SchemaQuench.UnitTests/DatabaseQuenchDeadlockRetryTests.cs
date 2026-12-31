@@ -5,6 +5,7 @@ using System.Data;
 using Npgsql;
 using NSubstitute;
 using NUnit.Framework;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 
