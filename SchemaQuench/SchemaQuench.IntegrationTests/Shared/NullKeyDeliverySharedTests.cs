@@ -420,9 +420,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     [Test]
     public void ManyRowsWhoseKeyIsNull_AreDeliveredWithinTheReferencesTime()
     {
-        // MySQL 8.0.11, 8.0.12 and 8.0.16 take many minutes for thousands of rows of one key, as the reference says: 650 seconds for 2,000 on 8.0.11.
-        var takesMinutes = Platform == Platform.MySQL && Count("SELECT SUBSTRING_INDEX(VERSION(), '-', 1) IN ('8.0.11', '8.0.12', '8.0.16')") == 1;
-        var number = takesMinutes ? 200 : 2000;
+        const int number = 2000;
         _uniqueW = false;
         DeployTheTable();
         var rows = "[" + string.Join(",", Enumerable.Range(1, number).Select(n => $"{{\"id\":null,\"w\":{n},\"x\":{n}}}")) + "]";

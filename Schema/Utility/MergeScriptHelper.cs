@@ -3892,13 +3892,15 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
     {
         var isMariaDb = IsMariaDbVersionNum(versionNum);
         var hasJsonTable = MySqlFamilyHasJsonTable(versionNum);
+        // The LIMIT makes the rows a table of their own. Without it each comparison takes its value out of the JSON again.
+        const string once = "LIMIT 18446744073709551615";
         if (hasJsonTable && jsonTableMisreadsScalars)
         {
             var names = JsonValueNamesMySql(columns);
             var jsonColumns = string.Join(",\n        ", names.Select(n => $"{MyQuote(n)} JSON PATH '$.{MyJsonPathMember(n)}'"));
             return "(\n    SELECT\n      " + JsonReadScalarsMySql(columns, names, isMariaDb: false) +
                    "\n    FROM JSON_TABLE(\n      @json_data,\n      '$[*]' COLUMNS (\n        " +
-                   jsonColumns + "\n      )\n    ) AS _ss_jt\n  ) AS jt";
+                   jsonColumns + $"\n      )\n    ) AS _ss_jt\n    {once}\n  ) AS jt";
         }
         if (hasJsonTable)
             return "JSON_TABLE(\n    @json_data,\n    '$[*]' COLUMNS (\n      " +
@@ -3919,7 +3921,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
                "      " + RowSequenceMySql + "\n" +
                $"      SELECT\n        _ss_seq.i AS {ChunkRow},\n        " + extractions + "\n" +
                "      FROM _ss_seq WHERE _ss_seq.i < JSON_LENGTH(@json_data)\n" +
-               "    ) AS _ss_jt\n  ) AS jt";
+               $"    ) AS _ss_jt\n    {once}\n  ) AS jt";
     }
 
     private static string BuildJsonTableColumnsMySql(List<MySqlColumnInfo> columns, bool withTextTwins = false)
