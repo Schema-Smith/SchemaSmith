@@ -436,7 +436,8 @@ public class QuenchStepOrderTests
         const string drop = "DROP EVENT IF EXISTS `db`.`x`";
         var statements = new DataTable();
         statements.Columns.Add("Statement");
-        statements.Rows.Add(drop);
+        statements.Columns.Add("TrialOf");
+        statements.Rows.Add(drop, null);
         var refused = (MySqlConnector.MySqlException)Activator.CreateInstance(typeof(MySqlConnector.MySqlException),
             System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic, null,
             [(MySqlConnector.MySqlErrorCode)1227, "Access denied; you need (at least one of) the SYSTEM_USER privilege(s) for this operation"], null);

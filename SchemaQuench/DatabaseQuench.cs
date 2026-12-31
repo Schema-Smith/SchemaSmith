@@ -2542,14 +2542,14 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
 
         // Read the whole list BEFORE executing any of it: the reader holds the connection, and the
         // statements below run on that same connection.
-        var statements = new List<string>();
+        var statements = new List<(string Statement, string TrialOf)>();
         using (var reader = tableCommand.ExecuteReader())
         {
             while (reader.Read())
-                if (!reader.IsDBNull(0)) statements.Add(reader.GetString(0));
+                if (!reader.IsDBNull(0)) statements.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1)));
         }
 
-        foreach (var statement in statements)
+        foreach (var (statement, trialOf) in statements)
         {
             tableCommand.CommandText = statement;
             try
@@ -2561,6 +2561,10 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
                 throw new RunFailedException($"The server refused {statement}: {e.Message.Trim().TrimEnd('.')}. MySQL lets only an account with SYSTEM_USER "
                                              + "drop an event whose definer holds it. The event is unchanged. Deploy with an account that holds SYSTEM_USER, "
                                              + "or drop the event with one and deploy again.", e);
+            }
+            catch (MySqlConnector.MySqlException e) when (trialOf != null)
+            {
+                throw new RunFailedException($"The server refused the new definition of event `{trialOf}`: {e.Message.Trim().TrimEnd('.')}. The event is unchanged.", e);
             }
         }
         _debugFileLocation = "";
