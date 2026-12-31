@@ -2463,7 +2463,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // An UPDATE takes any one of the delivered rows that match a row; the other engines' MERGE refuses to change it twice.
         // The CAST is an error in an UPDATE under strict mode, and the server's message quotes the text. Without strict mode it
         // is a warning, and the subquery's second row is the error.
-        private const string OnlyRowOfItsKey = "IF(jt.`_ss_same_key` > 1, " + SameKeyError + "jt.`_ss_same_key` UNION ALL SELECT 0), 1)";
+        // The match is part of it: where no index serves it, MariaDB 10.2 evaluates the WHERE for pairs of rows that do not match.
+        private static string OnlyRowOfItsKey(string match) => $"IF(jt.`_ss_same_key` > 1 AND {match}, " + SameKeyError + "jt.`_ss_same_key` UNION ALL SELECT 0), 1)";
         private const string SameKeyError = "CAST('two rows of the data have the same key' AS DECIMAL) + (SELECT ";
 
         private List<MySqlColumnInfo> Updatable => _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -2493,7 +2494,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
             return count + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
-                   $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey});\n";
+                   $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey(match)});\n";
         }
 
         // JSON_EXTRACT(x, '$') normalises a document, so one that differs only in form keeps the stored text. It works on

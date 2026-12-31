@@ -847,4 +847,32 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(TriggerStates(), Is.EqualTo(before));
         Assert.That(before, Does.Contain("rfd_on").And.Contain("rfd_off"));
     }
+
+    // Rows of one key that match no row of the table are all new. Without an index on the key, MariaDB 10.2 looked at the refusal before the match.
+    [Test]
+    public void TwoRowsOfOneKeyThatIsNotInTheTable_AreBothDelivered()
+    {
+        DeployWithOneRow();
+        WriteFile("Tables", "loose.json", $$"""
+            { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ] }
+            """);
+        Deploy();
+        try
+        {
+            Exec($"INSERT INTO {Table("loose")} (a, b) VALUES (1, 1)");
+            WriteFile("Tables", "loose.json", $$"""
+                { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ],
+                  "DataDelivery": { "ContentFile": "loose.tabledata", "MergeType": "Insert/Update", "MatchColumns": "a" } }
+                """);
+            WriteFile("", "loose.tabledata", "[{\"a\":1,\"b\":2},{\"a\":5,\"b\":5},{\"a\":5,\"b\":6}]");
+
+            Deploy(deliverData: true, updateTables: false);
+
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("loose")} WHERE (a = 1 AND b = 2) OR (a = 5 AND b IN (5, 6))"), Is.EqualTo(3));
+        }
+        finally
+        {
+            Exec($"DROP TABLE {Table("loose")}");
+        }
+    }
 }
