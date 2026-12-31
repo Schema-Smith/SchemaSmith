@@ -22,8 +22,11 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string PrimaryKey(string name) => $"nkd_{name}_pkey";
     protected override string Table(string name) => $"public.\"{Prefix}{name}\"";
 
-    protected override string ComparedWithEquals(string script) => script.Replace("ARRAY[\"Source\".\"id\"] = ARRAY[\"Target\".\"id\"]", "\"Source\".\"id\" = \"Target\".\"id\"")
-        .Replace("ARRAY[\"DeleteSource\".\"id\"] = ARRAY[\"Target\".\"id\"]", "\"DeleteSource\".\"id\" = \"Target\".\"id\"");
+    protected override string ComparedWithEquals(string script)
+    {
+        var edited = script.Edited("ARRAY[\"Source\".\"id\"] = ARRAY[\"Target\".\"id\"]", "\"Source\".\"id\" = \"Target\".\"id\"");
+        return script.Contains("DELETE FROM") ? edited.Edited("ARRAY[\"DeleteSource\".\"id\"] = ARRAY[\"Target\".\"id\"]", "\"DeleteSource\".\"id\" = \"Target\".\"id\"") : edited;
+    }
 
     protected override void LogWritesToTheRowWithoutAKey()
     {
@@ -68,7 +71,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Run(rows);
         Assert.That(Versions(), Is.EqualTo(stored), "no row is written when nothing differs");
 
-        Run(rows.Replace("\"w\":2", "\"w\":3"));
+        Run(rows.Edited("\"w\":2", "\"w\":3"));
         Assert.That(Scalar($"SELECT string_agg(w::text, ',' ORDER BY w) FROM {Table("t")}"), Is.EqualTo("1,3"));
     }
 

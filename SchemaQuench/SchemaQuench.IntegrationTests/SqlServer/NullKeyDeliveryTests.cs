@@ -26,7 +26,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string DropSql(string name) => $"IF OBJECT_ID(N'{Table(name)}', N'U') IS NOT NULL DROP TABLE {Table(name)}";
 
     protected override string ComparedWithEquals(string script) =>
-        script.Replace("(Source.[id] = Target.[id] OR (Source.[id] IS NULL AND Target.[id] IS NULL))", "Source.[id] = Target.[id]");
+        script.Edited("(Source.[id] = Target.[id] OR (Source.[id] IS NULL AND Target.[id] IS NULL))", "Source.[id] = Target.[id]");
 
     [Test]
     public void APreview_TurnsNoTriggerOff_AndWritesNothing([Values] bool byScript, [Values("8", "9")] string x) => APreviewLeavesTheTableAlone(byScript, x, () =>

@@ -27,6 +27,7 @@
 	<ItemGroup>
 		<Using Include="NUnit.Framework" />
 		<Compile Include="..\..\SchemaShears\SchemaShears.UnitTests\SwitchThatIsNotReadRunTests.cs" Link="SwitchThatIsNotReadRunTests.cs" />
+		<Compile Include="..\SchemaQuench.IntegrationTests\Shared\TextEdits.cs" Link="TextEdits.cs" />
 	</ItemGroup>
 
 </Project>

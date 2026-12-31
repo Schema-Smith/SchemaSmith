@@ -108,7 +108,7 @@ public class OlderReleaseDataScriptTests : ObjectScriptDeployFixture
     {
         if (TruncatesBigints()) Assert.Ignore($"Refused for its BIGINT; this server is {_version}.");
         var script = Path.Join(TemplateDir, "Table Data", "Populate dt.sql");
-        File.WriteAllText(script, File.ReadAllText(script).Replace("\"t\":\"a\"", "\"t\":null"));
+        File.WriteAllText(script, File.ReadAllText(script).Edited("\"t\":\"a\"", "\"t\":null"));
         var misread = MergeScriptHelper.JsonTableMisreadsScalarsMySql(_version);
 
         var run = RunDrift(switches);

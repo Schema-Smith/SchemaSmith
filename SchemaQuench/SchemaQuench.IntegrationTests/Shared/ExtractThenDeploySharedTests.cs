@@ -85,7 +85,7 @@ public abstract class ExtractThenDeploySharedTests : ObjectScriptDeployFixture
         var file = Directory.GetFiles(Path.Join(TemplateDir, path == "inline" ? "Populate" : "Data")).Single();
         var written = File.ReadAllText(file);
         // A script for MySQL or MariaDB holds its rows as Json, whatever the encoding.
-        var respelled = written.Replace("\"n\":", "\"N\":").Replace("<c n=\"n\">", "<c n=\"N\">");
+        var respelled = written.EditedByPattern("(?<=\"|<c n=\")n(?=\":|\">)", "N");
         Assert.That(respelled, Is.Not.EqualTo(written), "setup: the key was not found in " + written);
         File.WriteAllText(file, respelled);
 
@@ -308,7 +308,7 @@ public abstract class ExtractThenDeploySharedTests : ObjectScriptDeployFixture
         ChangeTheTarget("one");
         var file = Directory.GetFiles(Path.Join(TemplateDir, path == "inline" ? "Populate" : "Data")).Single();
         var written = File.ReadAllText(file);
-        var doubled = Regex.Replace(written, "(\"id\": ?\"?)2", "${1}1");
+        var doubled = written.EditedByPattern("(\"id\": ?\"?)2", "${1}1");
         Assert.That(doubled, Is.Not.EqualTo(written), "setup: the second row was not found in " + written);
         File.WriteAllText(file, doubled);
         WriteFile("Populate", "A mode.sql", "SET SESSION sql_mode = ''");

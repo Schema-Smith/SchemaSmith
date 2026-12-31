@@ -160,7 +160,7 @@ internal static class GeneratedScriptContent
     {
         [Platform.SqlServer] = (FilledBy(@"\[(?<~>([^\]]|\]\])+)\]"), Pattern(@"\bSource\.\[(?<name>([^\]]|\]\])+)\]( AS \w+\))? = Target\.\[")),
         [Platform.PostgreSQL] = (FilledBy(@"""(?<~>([^""]|"""")+)"""), Pattern(@"""(Delete)?Source""\.""(?<name>([^""]|"""")+)""\]? = (ARRAY\[)?""Target""\.""")),
-        [Platform.MySQL] = (FilledBy("`(?<~>([^`]|``)+)`"), Pattern(@"\b(WHERE|AND|ON)\s+\(?(CONVERT\()?Target\.`(?<name>([^`]|``)+)`[^`=<>\r\n]* = (CONVERT\()?(jt|K)\.`")),
+        [Platform.MySQL] = (FilledBy("`(?<~>([^`]|``)+)`"), Pattern(@"\b(WHERE|AND|ON)\s+\(?(CONVERT\(|IFNULL\()?Target\.`(?<name>([^`]|``)+)`[^`=<>\r\n]* = (CONVERT\()?(jt|K)\.`")),
     };
 
     private static Regex FilledBy(string name) =>

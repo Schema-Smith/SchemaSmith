@@ -220,7 +220,7 @@ public abstract class TableDataDeliverySharedTests
             Assert.That(UpdatesLogged(command, table), Is.EqualTo(0), "redelivering identical rows must not touch them");
             Assert.That(Count(command, table), Is.EqualTo(2));
 
-            Deliver(command, table, data.Replace(@"""name"":""same""", @"""name"":""changed"""), mergeDelete);
+            Deliver(command, table, data.Edited(@"""name"":""same""", @"""name"":""changed"""), mergeDelete);
             Assert.That(UpdatesLogged(command, table), Is.EqualTo(1), "a changed row is still updated");
         }
         finally
@@ -1238,7 +1238,7 @@ public abstract class TableDataDeliverySharedTests
                 Assert.That(Deploy(), Is.True);
                 Assert.That(UpdatesLogged(), Is.EqualTo(0), "redelivering unchanged data must not touch the rows");
 
-                File.WriteAllText(Path.Join(tempDir, "emp.tabledata"), data.Replace(@"""boss_id"":2", @"""boss_id"":1"));
+                File.WriteAllText(Path.Join(tempDir, "emp.tabledata"), data.Edited(@"""boss_id"":2", @"""boss_id"":1"));
                 Assert.That(Deploy(), Is.True);
                 Assert.That(Bosses(), Is.EqualTo("1:-,2:1,3:1"));
                 Assert.That(UpdatesLogged(), Is.EqualTo(1), "only the changed row is updated");

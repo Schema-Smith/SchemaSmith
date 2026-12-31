@@ -25,7 +25,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
             Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it.");
     }
 
-    protected override string ComparedWithEquals(string script) => script.Replace("Target.`id` <=> ", "Target.`id` = ");
+    protected override string ComparedWithEquals(string script) => script.Edited("Target.`id` <=> ", "Target.`id` = ");
 
     [Test]
     public void AVectorMatchColumn_FindsItsRow([Values] bool byScript, [Values] bool uniqueIndexOnU)
@@ -33,6 +33,22 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         if (Count("SELECT CAST(SUBSTRING_INDEX(VERSION(), '.', 1) AS UNSIGNED)") < 9) Assert.Ignore("VECTOR arrived in MySQL 9.0.");
         DeliverByAVector(byScript, uniqueIndexOnU);
     }
+
+    [Test]
+    public void TheStatementsForThisServer_AreTheOnesOfItsLine() => TheStatementsForThisServer_AreThoseOfItsLine();
+
+    [Test]
+    public void ARowUnderAPrefixIndex_IsFound_AndNotStoredAgain([Values] bool byScript, [Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values("c", "a,c")] string key) =>
+        ARowUnderAPrefixIndex_IsFound(byScript, mergeType, key);
+
+    [TestCase(true, 1)]
+    [TestCase(false, 5)]
+    public void ASmallFileForALargeTable_IsDeliveredFast(bool indexOnTheKey, double seconds) => ASmallFile_IntoALargeTable(indexOnTheKey, seconds);
+
+    // The server is told to use the index, and must still compare the whole key. A hidden index cannot be named.
+    [Test]
+    public void AnIndexOfThisKind_ChangesNoRowThatIsFound([Values("", "(c)", "(c(3))", "(c DESC, x)", "FULLTEXT", "invisible")] string kind, [Values] bool byScript) =>
+        DeliverUnderAnIndex(kind switch { "" => "", "FULLTEXT" => $"CREATE FULLTEXT INDEX ix_nkd_c ON {Table("t")} (c)", "invisible" => $"CREATE INDEX ix_nkd_c ON {Table("t")} (c) INVISIBLE", _ => $"CREATE INDEX ix_nkd_c ON {Table("t")} {kind}" }, byScript);
 
     protected override void LogWritesToTheRowWithoutAKey()
     {

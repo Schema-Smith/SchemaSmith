@@ -260,7 +260,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     public void AGeneratedScriptWhoseDataSpellsAKeyInAnotherCase_IsRefusedBeforeAnyRowChanges([Values] bool tokenized, [Values] bool isXml)
     {
         var refused = DeployGeneratedScript(tokenized, isXml, TwoRows, expectSuccess: false,
-            text => new Regex("(?<=\"|<c n=\")u(?=\":|\">)").Replace(text, "U", 1));   // one row: two NULLs would break the unique index
+            text => text.EditedByPattern("(?<=\"|<c n=\")u(?=\":|\">)", "U", 1));   // one row: two NULLs would break the unique index
 
         var error = refused.Log.FirstOrDefault(l => l != null && l.Contains("has the key 'U'"));
         Assert.Multiple(() =>
@@ -328,14 +328,9 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     public void AGeneratedScriptWithARowWithoutItsKey_IsRefused_AndTheTableKeepsItsRow([Values] bool tokenized, [Values] bool ofAnEarlierRelease,
         [Values("[{},{}]", "[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]")] string data)
     {
-        var refused = DeployGeneratedScript(tokenized, isXml: false, TwoRows, expectSuccess: false, text =>
-            {
-                // MariaDB before 10.6 is given the numbers as strings.
-                var edited = Regex.Replace(text, @"\[\{""id"".*?\}\]", data);
-                Assert.That(edited, Is.Not.EqualTo(text), "setup: the script holds the rows");
-                return edited;
-            },
-            editScript: script => ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script);
+        var refused = DeployGeneratedScript(tokenized, isXml: false, TwoRows, expectSuccess: false,
+            text => text.EditedByPattern(@"\[\{""id"".*?\}\]", data),   // MariaDB before 10.6 is given the numbers as strings
+            editScript: script => ofAnEarlierRelease ? script.EditedByPattern(@"/\*ss-content-keys:[^*]+\*/", "") : script);
         var afterDeploy = RowsStored();
         var preview = Deploy(whatIf: true, expectSuccess: false);
 
@@ -352,7 +347,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     public void APreviewOfAScript_ForATableTheDatabaseLacks_GoesByItsFile_AndWarnsWithoutOne()
     {
         DeployGeneratedScript(tokenized: false, isXml: false, TwoRows, expectSuccess: false,
-            text => Regex.Replace(text, @"\[\{""id"".*?\}\]", "[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]"));
+            text => text.EditedByPattern(@"\[\{""id"".*?\}\]", "[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]"));
         DropTables();
         var declared = Deploy(whatIf: true, expectSuccess: false);
         File.Delete(Path.Join(TemplateDir, "Tables", "row.json"));
@@ -522,8 +517,8 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     {
         var rows = ("[{\"id\":1,\"u\":5,\"n\":9,\"b\":\"AQIDBA==\"}]", "<rows><row><c n=\"id\">1</c><c n=\"u\">5</c><c n=\"n\">9</c><c n=\"b\">AQIDBA==</c></row></rows>");
 
-        var refused = DeployGeneratedScript(tokenized: false, isXml, rows, expectSuccess: false, text => text.Replace("AQIDBA==", "0x1234"),
-            editScript: script => ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script);
+        var refused = DeployGeneratedScript(tokenized: false, isXml, rows, expectSuccess: false, text => text.Edited("AQIDBA==", "0x1234"),
+            editScript: script => ofAnEarlierRelease ? script.EditedByPattern(@"/\*ss-content-keys:[^*]+\*/", "") : script);
 
         Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
         Assert.That(refused.Log, Has.Some.Contains("Populate row.sql has a value for the binary column 'b' that is not Base64"), string.Join("\n", refused.Log));
@@ -557,7 +552,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         var refused = DeployGeneratedScript(tokenized: true, isXml: false, TwoRows, expectSuccess: false, _ => data, editScript: script =>
         {
             Assert.That(script, Does.Contain("/*ss-content-keys:"), "setup: this release's script has the comment");
-            return ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script;
+            return ofAnEarlierRelease ? script.EditedByPattern(@"/\*ss-content-keys:[^*]+\*/", "") : script;
         });
         var preview = Deploy(whatIf: true, expectSuccess: false);
 
@@ -648,7 +643,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         DeployGeneratedScript(tokenized: true, isXml: false, (rows, null), expectSuccess: true, text => text, writtenOnMySqlVersion: 1004, script =>
         {
             Assert.That(script, Does.Contain(now), "the row source under test");
-            return writtenByAnEarlierRelease ? script.Replace(now, before) : script;
+            return writtenByAnEarlierRelease ? script.Edited(now, before) : script;
         });
 
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = n"), Is.EqualTo(1100));

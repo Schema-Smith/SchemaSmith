@@ -34,6 +34,7 @@
 
 	<ItemGroup>
 		<Using Include="NUnit.Framework" />
+		<Compile Include="..\..\SchemaQuench\SchemaQuench.IntegrationTests\Shared\MySqlDeliveryLines.cs" Link="MySqlDeliveryLines.cs" />
 	</ItemGroup>
 
 </Project>

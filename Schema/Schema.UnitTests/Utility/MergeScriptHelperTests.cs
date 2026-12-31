@@ -238,7 +238,7 @@ public class MergeScriptHelperTests
     }
 
     [Test]
-    public void BuildChunkedMergeMySql_EmitsOneStatementPerChunk_AndExactlyOneDelete()
+    public void BuildChunkedMergeMySql_EmitsOneStatementPerChunk_AndDeletesOnceAfterThem([Values] bool nullable)
     {
         // The load-bearing invariant: the full-sync DELETE is a NOT EXISTS over the payload, so running it
         // per chunk would delete every row that lives in another chunk. It must run ONCE, against a key
@@ -249,7 +249,7 @@ public class MergeScriptHelperTests
         var rows = MergeScriptHelper.SplitJsonArrayRows(BuildPayload(rowCount));
         var columns = new List<MergeScriptHelper.MySqlColumnInfo>
         {
-            new() { Name = "Id", DataType = "int" }, new() { Name = "Name", DataType = "varchar" }
+            new() { Name = "Id", DataType = "int", IsNullable = nullable }, new() { Name = "Name", DataType = "varchar" }
         };
         var sql = MergeScriptHelper.BuildChunkedMergeMySql(MergeOf(columns), mergeUpdate: true, mergeDelete: true, rows, null);
 
@@ -261,7 +261,7 @@ public class MergeScriptHelperTests
                 "What the table held of each key is noted before a row changes.");
             Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(expectedChunks), "One insert per chunk.");
             Assert.That(CountOf(sql, "STRAIGHT_JOIN `db`.`t`"), Is.EqualTo(expectedChunks), "One update per chunk.");
-            Assert.That(CountOf(sql, "DELETE Target"), Is.EqualTo(1), "The delete must run exactly once.");
+            Assert.That(CountOf(sql, "DELETE Target"), Is.EqualTo(nullable ? 2 : 1), "The delete must run once, in two statements where the key can be NULL.");
             Assert.That(CountOf(sql, "CREATE TEMPORARY TABLE `_ss_merge_keys`"), Is.EqualTo(1));
             Assert.That(CountOf(sql, "DROP TEMPORARY TABLE `_ss_merge_keys`"), Is.EqualTo(1));
             Assert.That(CountOf(sql, "INSERT INTO `_ss_merge_keys`"), Is.EqualTo(expectedChunks), "Every chunk contributes its keys.");
@@ -2845,6 +2845,111 @@ public class MergeScriptHelperTests
         Assert.That(script, Does.Not.Match(@"[^(]Target\.`k` (=|<=>)"));
     }
 
+    // Looked up in the table, each delivered row reads all of it, and no UPDATE hashes on MySQL.
+    [Test]
+    public void WithoutAnIndexOnTheKey_AnUpdateReadsTheTableOnce([Values(Platform.MySQL, Platform.MariaDb)] Platform platform, [Values] bool indexed, [Values] bool nullable)
+    {
+        var command = CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null, Nullable: nullable), new("a", "int", null, 10L, 0L, null, "int", "", null)]);
+        command.ExecuteScalar().Returns(indexed ? "`ix`" : "");
+
+        var script = MergeScriptHelper.BuildMergeScript(platform, command, "db", "t", "[{\"k\":1,\"a\":1}]", "k", mergeUpdate: true, mergeDelete: false, disableTriggers: false,
+            tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: platform == Platform.MySQL ? 804 : 1006);
+
+        Assert.That(CountOf(script, "UPDATE "), Is.EqualTo(1));
+        Assert.That(CountOf(script, "Target FORCE INDEX (`ix`)"), Is.EqualTo(indexed ? 4 : 0), "statistics from before a large insert make a server pass over the index: the update, the insert and two rows of one key");
+        Assert.That(script, indexed ? Does.Match(@"UPDATE \(") : Does.Match(@"UPDATE (/\*\+ NO_BNL\(jt\) \*/ )?`db`\.`t` Target\nSTRAIGHT_JOIN \("));
+    }
+
+    private static IEnumerable<TestCaseData> DeliveryLines() => SchemaQuench.IntegrationTests.Shared.MySqlDeliveryLines.All.Select(l => new TestCaseData(l).SetArgDisplayNames(l.Version));
+
+    // The server decides which words it knows and which catalog columns it has, whatever reads the file there.
+    [TestCaseSource(nameof(DeliveryLines))]
+    public void ADelivery_SendsTheStatementsOfItsServersLine(object of)
+    {
+        var line = (SchemaQuench.IntegrationTests.Shared.MySqlDeliveryLines.Line)of;
+        var rows = "[" + string.Join(",", Enumerable.Range(1, 300).Select(i => $"{{\"k\":{i},\"a\":1}}")) + "]";
+        var asked = "";
+        IDbCommand Command()
+        {
+            var command = CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null), new("a", "int", null, 10L, 0L, null, "int", "", null)]);
+            command.ExecuteScalar().Returns(_ =>
+            {
+                if (command.CommandText.Contains("s.INDEX_TYPE NOT IN")) asked = command.CommandText;
+                return command.CommandText switch { "SELECT VERSION()" => line.Version, "SELECT SchemaSmith_ServerVersionNum()" => line.Comparable, var asks when asks.Contains("CHECK_CONSTRAINTS") => 0, _ => "" };
+            });
+            return command;
+        }
+        var platform = line.MariaDb ? Platform.MariaDb : Platform.MySQL;
+
+        string Script() => MergeScriptHelper.BuildMergeScript(platform, Command(), "db", "t", rows, "k", mergeUpdate: true, mergeDelete: true,
+            disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: line.Comparable);
+        if (line.Refused)
+        {
+            Assert.That(Script, Throws.InstanceOf<NotSupportedException>().With.Message.Contains("unavailable on MySQL 5.7"));
+            return;
+        }
+
+        SchemaQuench.IntegrationTests.Shared.MySqlDeliveryLines.Hold(line, Script(), asked);
+        asked = "";
+        DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(platform), Command(), nameof(Platform.MySQL), "db", "t", rows, "k", disableTriggers: false, deferredColumns: ["a"]);
+        foreach (var column in new[] { "IS_VISIBLE", "IGNORED" })
+            Assert.That(asked.Contains(column), Is.EqualTo(column == line.HiddenIndex), $"{line}, a table that references itself: asks {column}");
+    }
+
+    // MySQL 8.0.11 to 8.0.15 find nothing when a computed text is compared through an index on the start of a column, whether the
+    // statement names it or the server picks it, so no lookup leaves the choice open.
+    [Test]
+    public void WithoutAWholeIndexOnTheKey_NoLookupInTheTableCanUseOne([Values(800, 804)] int version, [Values] bool script)
+    {
+        var command = CreateMySqlMockCommand([new("k", "varchar", 20L, null, null, null, "varchar(20)", "", null, CharacterSet: "utf8mb4", Collation: "utf8mb4_0900_ai_ci"), new("a", "int", null, 10L, 0L, null, "int", "", null)]);
+        var asked = "";
+        command.ExecuteScalar().Returns(_ =>
+        {
+            if (command.CommandText.Contains("s.INDEX_TYPE NOT IN")) asked = command.CommandText;
+            return command.CommandText == "SELECT VERSION()" ? "8.0.22" : "";
+        });
+
+        var written = MergeScriptHelper.BuildMergeScript(Platform.MySQL, command, "db", "t", "[{\"k\":\"abcd1\",\"a\":1}]", "k", mergeUpdate: true, mergeDelete: true, disableTriggers: false,
+            tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: version, contentFileToken: script ? "t.tabledata" : null);
+
+        Assert.That(asked, Does.Contain("SUB_PART IS NOT NULL"), "an index with only the start of a column is none");
+        var lookups = System.Text.RegularExpressions.Regex.Matches(written, @"EXISTS \(SELECT 1 FROM `db`\.`t` Target WHERE (?<compared>[^\n]*)").Select(m => m.Groups["compared"].Value).ToList();
+        Assert.That(lookups, Is.Not.Empty.And.All.Contains("IFNULL(Target.`k`, NULL)"));
+    }
+
+    // It runs later, and maybe on a server that lacks the index, where naming one is an error.
+    [Test]
+    public void AScriptDataTongsWrites_NamesNoIndex([Values] bool tokenized, [Values(Platform.MySQL, Platform.MariaDb)] Platform platform, [Values(1005, 1006)] int mariaDb)
+    {
+        var command = CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null), new("a", "int", null, 10L, 0L, null, "int", "", null)]);
+        command.ExecuteScalar().Returns("`ix`");
+        string Script(string token) => MergeScriptHelper.BuildMergeScript(platform, command, "db", "t", "[{\"k\":1,\"a\":1}]", "k", mergeUpdate: true, mergeDelete: true, disableTriggers: false,
+            tokenizeScripts: tokenized && token != null, mergeFilter: null, mySqlServerVersionNum: platform == Platform.MySQL ? 804 : mariaDb, contentFileToken: token);
+
+        Assert.That(Script(null), Does.Contain("FORCE INDEX (`ix`)"), "the delivery does");
+        Assert.That(Script("t.tabledata"), Does.Not.Contain("FORCE INDEX"));
+    }
+
+    [TestCase("[{\"k\":1},{\"k\":\"-20\"},{\"k\":null},{}]", true)]
+    [TestCase("[{\"k\":1},{\"k\":\"10e1\"}]", false)]
+    [TestCase("[{\"k\":1.5}]", false)]
+    [TestCase("[{\"k\":true}]", false)]
+    [TestCase("[{\"k\":\"1\\n\"}]", false)]
+    [TestCase("[{\"k\":12345678901234567}]", false)]
+    public void OnlyPlainWholeNumbers_AreLookedUpAsNumbers(string data, bool expected) =>
+        Assert.That(MergeScriptHelper.WholeNumbersMySql(data, [new() { Name = "k", DataType = "int" }, new() { Name = "t", DataType = "varchar" }]).Contains("k"), Is.EqualTo(expected));
+
+    // With <=> alone, each delivered row could read all of the table.
+    [Test]
+    public void OnlyRowsWhoseKeyIsNull_AreComparedNullSafely([Values(Platform.MySQL, Platform.MariaDb)] Platform platform, [Values] bool inTheData, [Values("int", "varchar")] string type)
+    {
+        var script = ScriptMatchingBy(platform, "k", nullable: true, data: inTheData ? "[{\"k\":null,\"v\":1},{\"k\":1,\"v\":1}]" : "[{\"k\":1,\"v\":1}]", type: type);
+
+        var changes = script.Split(";\n").Where(s => System.Text.RegularExpressions.Regex.IsMatch(s, @"(^|\n)(UPDATE|INSERT|DELETE) ")).ToList();
+        Assert.That(changes, Has.Count.EqualTo(inTheData ? 5 : 4), "updates, insert and deletes");
+        Assert.That(changes.Count(s => System.Text.RegularExpressions.Regex.IsMatch(s, @"<=> (H|Target|LEFT|CONVERT|jt)?[^\n]*`k`") && s.Contains("IS NULL")), Is.EqualTo(inTheData ? 3 : 0), "those that look for a NULL");
+    }
+
     [Test]
     public void AMatchColumnThatCanBeNull_IsComparedNullSafely_MarkedOrNot(
         [Values(Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL, Platform.MariaDb)] Platform platform, [Values(14, 16, 17)] int postgres)
@@ -3373,7 +3478,7 @@ public class MergeScriptHelperTests
     [Test]
     public void RowMergeMySql_OnMariaDb_ComparesTheTextOfTwoDocuments_NeverTheDocuments()
     {
-        var update = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "j", DataType = "longtext", IsJson = true }], isMariaDb: true).Update();
+        var update = MergeOf([new() { Name = "Id", DataType = "int", IsNullable = false }, new() { Name = "j", DataType = "longtext", IsJson = true }], isMariaDb: true).Update();
         const string same = "CAST(CONVERT(JSON_EXTRACT(Target.`j`, '$') USING utf8mb4) AS BINARY) <=> CAST(CONVERT(JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
         Assert.Multiple(() =>
         {
@@ -3387,7 +3492,7 @@ public class MergeScriptHelperTests
     [Test]
     public void RowMergeMySql_OnMariaDb_LeavesAndCountsAValueTheFileHoldsAsText_OnlyInTheColumnsThatHoldOne()
     {
-        var update = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "j", DataType = "longtext", IsJson = true },
+        var update = MergeOf([new() { Name = "Id", DataType = "int", IsNullable = false }, new() { Name = "j", DataType = "longtext", IsJson = true },
             new() { Name = "k", DataType = "longtext", IsJson = true }], isMariaDb: true, heldAsText: "j").Update();
         const string held = " = CAST(CONVERT(JSON_VALUE(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
         Assert.Multiple(() =>

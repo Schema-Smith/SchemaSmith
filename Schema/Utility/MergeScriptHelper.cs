@@ -2416,9 +2416,12 @@ END {tag} LANGUAGE plpgsql;
         var isMariaDb = IsMariaDbVersionNum(mySqlServerVersionNum);
         var heldAsText = !isMariaDb || !mergeUpdate ? new HashSet<string>() : JsonHeldAsText(tokenizeScripts ? null : tableData, columns);
         var start = tokenizeScripts || heldAsText.Count == 0 ? "" : $"SET {HeldAsTextRows} = 0;\n";
-        var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource,
-            KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns),
-            portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText);
+        var keysInData = KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns);
+        var merge = new RowMergeMySql(databaseName, tableName, columns, jsonSource, keysInData,
+            portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText,
+            IndexesOnMySql(cmd, databaseName, tableName, keysInData, columns, mySqlServerVersionNum, forAnotherServer: tokenizeScripts || contentFileToken != null),
+            sendsNullKeys: tokenizeScripts || contentFileToken != null || LacksAKey(tableData, keysInData),
+            wholeNumbers: chunked ? WholeNumbersMySql(tableData, columns) : null);
         if (mergeDelete && !merge.HasKey)
             throw new InvalidOperationException($"The rows of {MyObjectName(databaseName, tableName)} that the data does not hold cannot be deleted: neither the table nor " +
                                                 "the data has a key to match them by. Set MatchColumns (KeyColumns in DataTongs), or leave Delete out.");
@@ -2479,6 +2482,62 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         return index == null ? "" : string.Join(",", index.Select(p => (p.Nullable ? "*" : "") + MyQuote(p.Column)));
     }
 
+    // The integer columns whose every value, NULL apart, CAST AS SIGNED reads as the comparison with the column does: not 10e1, nor 1.5.
+    internal static HashSet<string> WholeNumbersMySql(string tableData, List<MySqlColumnInfo> columns)
+    {
+        var rows = JsonText.ParseArray(tableData).OfType<JObject>().ToList();
+        return columns.Where(c => c.DataType?.ToLowerInvariant() is "tinyint" or "smallint" or "mediumint" or "int" or "bigint")
+            .Where(c => rows.TrueForAll(r => r[c.Name] is null or { Type: JTokenType.Null } || PlainWholeNumber.IsMatch(r[c.Name]!.ToString()))).Select(c => c.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+    }
+
+    private static readonly Regex PlainWholeNumber = new(@"^-?[0-9]{1,15}\z", RegexOptions.CultureInvariant);
+
+    // Whether a row has no value, or a null, for one of the columns.
+    internal static bool LacksAKey(string tableData, string keyColumns) =>
+        string.IsNullOrWhiteSpace(tableData) || JsonText.ParseArray(tableData).OfType<JObject>()
+            .Any(row => ParseKeyColumnsMySql(keyColumns).Exists(k => row.GetValue(k, StringComparison.OrdinalIgnoreCase) is null or { Type: JTokenType.Null }));
+
+    // The indexes that find a row by the key, as FORCE INDEX names them: without that, statistics from before a large insert make the
+    // server read all of the table for each delivered row. They are read just before the statements run, because one that is gone is
+    // an error. Empty when there is none, null when none is to be named. A script DataTongs writes runs later and elsewhere, so it
+    // names none, and there only a unique index without NULLs counts, which no server passes over. A hidden, full-text or spatial one
+    // does not serve, nor one on an expression or on the start of a column: MySQL 8.0.11 to 8.0.15 find nothing by that when the
+    // delivered text is computed. A vector is compared by its bytes, which no index holds.
+    // The version is the server's own: the one the row source goes by can say that a column the catalog has is not there.
+    internal static string IndexesOnMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, List<MySqlColumnInfo> columns, int serverVersionNum, bool forAnotherServer = false)
+    {
+        var keys = ParseKeyColumnsMySql(keyColumns);
+        if (keys.Count == 0) return null;
+        var comparable = keys.Where(k => !columns.Exists(c => string.Equals(c.Name, k, StringComparison.OrdinalIgnoreCase) && "vector".Equals(c.DataType, StringComparison.OrdinalIgnoreCase))).ToList();
+        if (comparable.Count == 0) return "";
+        BindIdentifierParameters(cmd, [("@db", databaseName), ("@table", tableName), .. comparable.Select((k, i) => ($"@key{i}", k))]);
+        var isKey = $"IN ({string.Join(", ", comparable.Select((_, i) => $"@key{i}"))})";
+        var isUsed = !MySqlFamilyHasJsonTable(serverVersionNum) ? "" : IsMariaDbVersionNum(serverVersionNum) ? "\n   AND s.IGNORED = 'NO'" : "\n   AND s.IS_VISIBLE = 'YES'";
+        var isCertain = !forAnotherServer ? "" : $"""
+
+   AND s.NON_UNIQUE = 0
+   AND NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.STATISTICS o
+                    WHERE o.TABLE_SCHEMA = s.TABLE_SCHEMA AND o.TABLE_NAME = s.TABLE_NAME AND o.INDEX_NAME = s.INDEX_NAME
+                      AND (o.NULLABLE = 'YES' OR o.COLUMN_NAME IS NULL OR o.COLUMN_NAME NOT {isKey}))
+""";
+        var inFull = $"""
+
+   AND s.INDEX_NAME NOT IN (SELECT o.INDEX_NAME FROM INFORMATION_SCHEMA.STATISTICS o
+                             WHERE {MySqlNameMatch.Folded("o.TABLE_SCHEMA", "@db")} AND {MySqlNameMatch.Folded("o.TABLE_NAME", "@table")} AND o.SUB_PART IS NOT NULL)
+""";
+        cmd.CommandText = $"""
+SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') ORDER BY s.NON_UNIQUE, s.INDEX_NAME SEPARATOR '\u0001'), '\u0001', 4), '')
+  FROM INFORMATION_SCHEMA.STATISTICS s
+ WHERE s.SEQ_IN_INDEX = 1
+   AND s.INDEX_TYPE NOT IN ('FULLTEXT', 'SPATIAL')
+   AND {MySqlNameMatch.Folded("s.TABLE_SCHEMA", "@db")}
+   AND {MySqlNameMatch.Folded("s.TABLE_NAME", "@table")}
+   AND s.COLUMN_NAME {isKey}{inFull}{isUsed}{isCertain};
+""";
+        var names = cmd.ExecuteScalar() as string;
+        return forAnotherServer && names != "" ? null : names?.Replace("\u0001", ", ", StringComparison.Ordinal);
+    }
+
     /// <summary>The key columns a delivery of <paramref name="tableData"/> will match its rows by. What is wrong with the data or the key is for the delivery to report.</summary>
     internal static string KeysMatchedByMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, string tableData, bool isXml, string declaredColumns)
     {
@@ -2527,6 +2586,10 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private readonly bool _hasTextTwins;
         private readonly bool _isMariaDb;
         private readonly ISet<string> _heldAsText;
+        private readonly bool _tableFirst;
+        private readonly string _byIndex;
+        private readonly bool _sendsNullKeys;
+        private readonly ISet<string> _wholeNumbers;
 
         /// <param name="databaseName">The table's database.</param>
         /// <param name="tableName">The table.</param>
@@ -2537,9 +2600,16 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         /// <param name="hasTextTwins">The row source is MariaDB's JSON_TABLE, which carries each typed value as text too.</param>
         /// <param name="isMariaDb">The target is MariaDB, which compares two JSON documents as <see cref="SameDocumentMySql"/> says.</param>
         /// <param name="heldAsText">The JSON columns in which a delivered string that is the stored value's own text leaves the value.</param>
+        /// <param name="indexes">The indexes that find a row by the key. Where it is empty, an update reads the table once and looks its rows up among the delivered ones.</param>
+        /// <param name="wholeNumbers">For a row source that reads numbers as text: the integer columns in which every delivered value is a plain whole number.</param>
+        /// <param name="sendsNullKeys">Whether a delivered row can have a NULL in a key column.</param>
         public RowMergeMySql(string databaseName, string tableName, List<MySqlColumnInfo> columns, string source, string keyColumns,
-            bool portableCollation, bool hasTextTwins, bool isMariaDb, ISet<string> heldAsText = null)
+            bool portableCollation, bool hasTextTwins, bool isMariaDb, ISet<string> heldAsText = null, string indexes = null, bool sendsNullKeys = true, ISet<string> wholeNumbers = null)
         {
+            _tableFirst = indexes == "";
+            _byIndex = _tableFirst || indexes == null || portableCollation ? "" : $" FORCE INDEX ({indexes})";
+            _sendsNullKeys = sendsNullKeys;
+            _wholeNumbers = wholeNumbers ?? new HashSet<string>();
             _table = MyObjectName(databaseName, tableName);
             _source = source;
             _columns = columns;
@@ -2557,13 +2627,68 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
 
         private string Match(string source, string target = "Target", bool readsWholeTable = false) =>
             string.Join(" AND ", _keys.Select(k => KeyPartOf(k, source, target) is var part
-                ? $"{(readsWholeTable ? part.Scanned : part.Target)} {(_nullSafe.Contains(k) ? "<=>" : "=")} {part.Delivered}{part.Also}" : ""));
+                ? $"{(readsWholeTable ? part.Scanned : LookedFor(k, part.Target))} {(_nullSafe.Contains(k) ? "<=>" : "=")} {part.Delivered}{part.Also}" : ""));
+
+        // Where the table has no index to name, no server is left to pick one on the start of the column by itself, which on MySQL
+        // 8.0.11 to 8.0.15 finds nothing: an index is not used for an expression.
+        private string LookedFor(string key, string target) =>
+            _tableFirst && target.EndsWith('`') && (MySqlCharacterTypes.Contains(Column(key).DataType) || IsBinaryTypeMySql(Column(key).DataType)) ? $"IFNULL({target}, NULL)" : target;
 
         private KeyPart KeyPartOf(string key, string source, string target = "Target")
         {
             var part = KeyPartMySql(Column(key), source, target, _portableCollation);
             return _hasTextTwins && source == "jt" ? part with { Also = part.Also + AndReadWhole(Column(key)) } : part;
         }
+
+        // Asked for rows that are equal or both NULL, neither server can be relied on to use an index or a hash: right after a large
+        // insert MySQL 8.4 read all of the table for each delivered row, with an index too, and 20,000 rows took minutes. So the
+        // delivered rows that have a value in every key column are found with =, and only those with a NULL there the other way.
+        // The delivered side comes first: a script that finds its rows with "Target.x = " is one of an earlier release, and is
+        // refused where the data has a NULL there.
+        private List<string> NullableKeys => _keys.Where(_nullSafe.Contains).ToList();
+        private string MatchWithoutNulls(string source = "jt", bool readsWholeTable = false) => NullableKeys.Count == 0
+            ? Match(source, readsWholeTable: readsWholeTable)
+            : string.Join(" AND ", _keys.Select(k => KeyPartOf(k, source) is var part ? $"{part.Delivered} = {(readsWholeTable ? part.Scanned : part.Target)}{part.Also}" : ""));
+        private string HasNoKey(Func<string, string> column) => $"({string.Join(" OR ", NullableKeys.Select(k => $"{column(k)} IS NULL"))})";
+        private bool LooksForNulls => _sendsNullKeys && NullableKeys.Count > 0;
+
+        // The table is read once, and each of its rows is looked up among the delivered ones. Both servers index a derived table by
+        // the columns it is joined on, which have to be columns of it, not expressions.
+        private string DeliveredKeys => string.Concat(_keys.Select((k, i) => $", {LookedUp(k)} AS `_ss_key_{i}`"));
+        // MariaDB before 10.6 reads a number as text, and no index of a derived table finds a number by its text.
+        private string LookedUp(string key) => _wholeNumbers.Contains(key) ? $"CAST({KeyPartOf(key, "jt").Delivered} AS SIGNED)" : KeyPartOf(key, "jt").Delivered;
+        private string MatchTableFirst => string.Join(" AND ", _keys.Select((k, i) => KeyPartOf(k, "jt") is var part ? $"jt.`_ss_key_{i}` {(_nullSafe.Contains(k) ? "<=>" : "=")} {part.Scanned}{part.Also}" : ""));
+        private string MatchOfNulls => $"{MatchTableFirst}\n   AND {HasNoKey(k => KeyPartOf(k, "jt").Target)} AND {HasNoKey(k => $"jt.`_ss_key_{_keys.IndexOf(k)}`")}";
+        // No UPDATE hashes on MySQL, so without an index every row is found this way.
+        private List<(string Hint, string Rows, string Match)> Joins(string delivered, string match, string deliveredWithKeys)
+        {
+            var tableFirst = $"{_table} Target\nSTRAIGHT_JOIN {deliveredWithKeys}";
+            if (_tableFirst) return [(Hint, tableFirst, MatchTableFirst)];
+            var joins = new List<(string, string, string)> { ("", $"{delivered}\nSTRAIGHT_JOIN {_table} Target{_byIndex}", match) };
+            if (LooksForNulls) joins.Add((Hint, tableFirst, MatchOfNulls));
+            return joins;
+        }
+        // MySQL takes the rows of JSON_TABLE to be two, and would rather read them all for each row than use that index.
+        private string Hint => _isMariaDb ? "" : "/*+ NO_BNL(jt) */ ";
+
+        // The keys the table holds, or those of them that have a NULL.
+        private string WithStoredKeys(bool onlyNulls) =>
+            $"LEFT JOIN (\n  SELECT DISTINCT {string.Join(", ", _keys.Select((k, i) => $"{KeyPartOf(k, "jt").Scanned} AS `_ss_key_{i}`"))}, 1 AS `_ss_held` FROM {_table} Target" +
+            $"{(onlyNulls ? $"\n  WHERE {HasNoKey(k => KeyPartOf(k, "jt").Target)}" : "")}) AS H\n" +
+            $"  ON {string.Join(" AND ", _keys.Select((k, i) => KeyPartOf(k, "jt") is var part ? $"H.`_ss_key_{i}` {(_nullSafe.Contains(k) ? "<=>" : "=")} {LookedUp(k)}{part.Also}" : ""))}";
+
+        // Which rows of the part the table holds, and whether one of them as this says.
+        private string WithTheRowsOfAPart(string held) =>
+            $"LEFT JOIN (\n  SELECT jt.{ChunkRow} AS `_ss_row`, MAX({held}) AS `_ss_held`\n  FROM {_table} Target\n" +
+            $"  STRAIGHT_JOIN (SELECT jt.*{DeliveredKeys} FROM {_source}\n  LIMIT 18446744073709551615) AS jt\n    ON {MatchTableFirst}\n  GROUP BY jt.{ChunkRow}) AS H\n  ON H.`_ss_row` = jt.{ChunkRow}";
+
+        /// <summary>The rows of a part of the file. Where each part reads the whole table, that costs more than reading a larger part.</summary>
+        public int RowsOfAPart => _tableFirst ? 4 * MariaDbShredChunkRows : MariaDbShredChunkRows;
+
+        // The delivered rows whose key the table does not hold.
+        private string NewRows => _tableFirst ? $"{_source}\n{WithStoredKeys(onlyNulls: false)}\nWHERE H.`_ss_held` IS NULL" :
+            $"{_source}\n{(LooksForNulls ? $"{WithStoredKeys(onlyNulls: true)}\n" : "")}WHERE NOT EXISTS (SELECT 1 FROM {_table} Target{(_keys.Count > 0 ? _byIndex : "")} WHERE " +
+            $"{(_keys.Count > 0 ? MatchWithoutNulls() : string.Join(" AND ", _columns.Select(Unchanged)))}){(LooksForNulls ? "\n  AND H.`_ss_held` IS NULL" : "")}";
 
         private string PairedKey(string key, string alias) =>
             Column(key).DataType?.Equals("vector", StringComparison.OrdinalIgnoreCase) == true ? $"HEX({alias}.{MyQuote(key)})" : $"{alias}.{MyQuote(key)}";
@@ -2579,8 +2704,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private static string OnlyRowOfItsKey(string match) => $"IF(jt.`_ss_same_key` > 1 AND {match}, IF({KeysToRefuse} = 0, 0, {SameKeyError}jt.`_ss_same_key` UNION ALL SELECT 0)), 1)";
         internal const string KeysToRefuse = "@_ss_same_key";
 
-        private string Known(string source) => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match(source)})";
-        private string HeldAsDelivered => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")} AND {string.Join("\n      AND ", Updatable.Select(Unchanged))})";
+        private string Known(string source) => $"EXISTS (SELECT 1 FROM {_table} Target{_byIndex} WHERE {Match(source)})";
+        private string HeldAsDelivered => $"EXISTS (SELECT 1 FROM {_table} Target{_byIndex} WHERE {Match("jt")} AND {string.Join("\n      AND ", Updatable.Select(Unchanged))})";
         private const string SameKey = "two rows of the data have the same key";
         private const string SameKeyError = $"CAST('{SameKey}' AS DECIMAL) + (SELECT ";
 
@@ -2599,23 +2724,26 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             // How many delivered rows have the row's key, counted from both ends. COUNT(*) OVER gives the same number, but MySQL
             // 8.0.11 and 8.0.12 (fixed in 8.0.13) then repeat rows that hold long text and lose as many at the end.
             var key = string.Join(", ", _keys.Select(k => KeyPartOf(k, "jt").Delivered));
-            var source = $"(\n  SELECT jt.*, ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row`) + ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row` DESC) - 1 AS `_ss_same_key`\n" +
+            string Source(string keysToo = "") => $"(\n  SELECT jt.*, ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row`) + ROW_NUMBER() OVER (PARTITION BY {key} ORDER BY jt.`_ss_row` DESC) - 1 AS `_ss_same_key`{keysToo}\n" +
                          $"  FROM (SELECT jt.*, ROW_NUMBER() OVER (ORDER BY {key}) AS `_ss_row` FROM {_source}) AS jt) AS jt";
             // STRAIGHT_JOIN reads the delivered rows first and finds each by its key. A script for another server compares a
             // text key under a collation that server's column may not have, which no index answers and an UPDATE cannot hash,
             // so its delivered rows are paired with the stored keys first; the LIMIT keeps the pairing a step of its own.
+            var source = Source();
             var paired = _portableCollation && _keys.Any(k => MySqlCharacterTypes.Contains(Column(k).DataType));
+            var pairs = string.Join(" AND ", _keys.Select(k => KeyPartOf(k, "jt", "K") is var part ? $"{part.Target} = {part.Delivered}{part.Also}" : ""));
             var rows = !paired
                 ? source
                 : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"{PairedKey(k, "K")} AS `_ss_key_{i}`"))}\n  FROM {source}\n" +
-                  $"  JOIN {_table} K ON {Match("jt", "K")}\n  LIMIT 18446744073709551615) AS jt";
-            var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"{PairedKey(k, "Target")} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
+                  $"  JOIN {_table} K ON {pairs}\n  LIMIT 18446744073709551615) AS jt";
+            var match = !paired ? MatchWithoutNulls() : string.Join(" AND ", _keys.Select((k, i) => NullableKeys.Count == 0 ? $"{PairedKey(k, "Target")} = jt.`_ss_key_{i}`" : $"jt.`_ss_key_{i}` = {PairedKey(k, "Target")}"));
+            var joins = Joins(rows, match, Source(DeliveredKeys));
             var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
-            var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
-            var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE jt.`_ss_same_key` > 1 AND {Known("jt")}\n   AND NOT {HeldAsDelivered});\n-- {RowsChecked}\n";
-            return count + refuse + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
+            var count = held.Count == 0 ? "" : string.Concat(joins.Select(j => $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {j.Rows}\n  ON {j.Match}\n WHERE {string.Join(" OR ", held)});\n"));
+            var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE IF(jt.`_ss_same_key` > 1, {Known("jt")}\n   AND NOT {HeldAsDelivered}, 0));\n-- {RowsChecked}\n";
+            return count + refuse + string.Concat(joins.Select(j => $"UPDATE {j.Hint}{j.Rows}\n  ON {j.Match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
-                   $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey(match)});\n";
+                   $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey(j.Match)});\n"));
         }
 
         // JSON_EXTRACT(x, '$') normalises a document, so one that differs only in form keeps the stored text. It works on
@@ -2637,13 +2765,13 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         public string UpdateChunk()
         {
             if (!Updates) return "";
-            var source = $"(\n  SELECT jt.*, IF({KeysTwice} = 0, 1, (SELECT COUNT(*) FROM `{MySqlDeleteKeyTable}` K WHERE {SameDelivered})) AS `_ss_same_key`\n  FROM {_source}\n  LIMIT 18446744073709551615) AS jt";
-            return $"UPDATE {source}\nSTRAIGHT_JOIN {_table} Target\n  ON {Match("jt")}\n " +
+            var source = $"(\n  SELECT jt.*, IF({KeysTwice} = 0, 1, (SELECT COUNT(*) FROM `{MySqlDeleteKeyTable}` K WHERE {SameDelivered})) AS `_ss_same_key`{(_tableFirst ? DeliveredKeys : "")}\n  FROM {_source}\n  LIMIT 18446744073709551615) AS jt";
+            return (_tableFirst ? $"UPDATE {Hint}{_table} Target\nSTRAIGHT_JOIN {source}\n  ON {MatchTableFirst}\n " : $"UPDATE {source}\nSTRAIGHT_JOIN {_table} Target{_byIndex}\n  ON {Match("jt")}\n ") +
                    $"SET {string.Join(",\n    ", Updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
                    $"WHERE IF({string.Join("\n      AND ", Updatable.Select(Unchanged))}, 0, jt.`_ss_same_key` = 1);\n";
         }
 
-        public string InsertChunk() => Insert(isNew: $"IF({KeysTwice} = 0, NOT {Known("jt")}, NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K WHERE K.{KnownColumn} = 1 AND {SameDelivered}))");
+        public string InsertChunk() => Insert(isNew: $"{(_tableFirst ? $"{WithStoredKeys(onlyNulls: false)}\n" : "")}WHERE IF({KeysTwice} = 0, {(_tableFirst ? "H.`_ss_held` IS NULL" : $"NOT {Known("jt")}")}, NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K WHERE K.{KnownColumn} = 1 AND {SameDelivered}))");
 
         private const string KeysTwice = "@_ss_keys_twice";
         private string SameDelivered => string.Join(" AND ", _keys.Select(k => $"{KeyPartOf(k, "K").Delivered} <=> {KeyPartOf(k, "jt").Delivered}"));
@@ -2652,22 +2780,31 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         public string Insert(ISet<string> asNull = null, string isNew = null)
         {
             var values = _columns.Select(c => asNull?.Contains(c.Name) == true ? "NULL" : Value(c));
-            var held = _keys.Count > 0 ? Match("jt") : string.Join(" AND ", _columns.Select(Unchanged));
             var names = string.Join(", ", _columns.Select(c => MyQuote(c.Name)));
-            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {_source}\nWHERE {isNew ?? $"NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {held})"};\n";
+            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {(isNew == null ? NewRows : $"{_source}\n{isNew}")};\n";
         }
 
         /// <summary>Deletes the rows whose key the data does not hold.</summary>
         public string Delete(string mergeFilter) =>
-            $"DELETE Target FROM {_table} Target\nWHERE {NotIn(_source, "jt", readByMariaDb: _hasTextTwins)}" + Filter(mergeFilter);
+            Delete(_source, "jt", readByMariaDb: _hasTextTwins, mergeFilter);
+
+        // In two statements, for the reason given at MatchWithoutNulls. Where no delivered row has a NULL, neither is one compared.
+        private string Delete(string source, string alias, bool readByMariaDb, string mergeFilter)
+        {
+            var delete = $"DELETE Target FROM {_table} Target\nWHERE ";
+            if (NullableKeys.Count == 0) return $"{delete}{NotIn(source, alias, readByMariaDb)}{Filter(mergeFilter)}";
+            var noKey = HasNoKey(k => KeyPartOf(k, alias).Target);
+            return $"{delete}{string.Join(" AND ", NullableKeys.Select(k => $"{KeyPartOf(k, alias).Target} IS NOT NULL"))} AND {NotIn(source, alias, readByMariaDb)}{Filter(mergeFilter)}" +
+                   $"{delete}{noKey}" + (!LooksForNulls ? "" : $" AND NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {HasNoKey(k => KeyPartOf(k, alias).Delivered)} AND {Match(alias, readsWholeTable: true)})") + Filter(mergeFilter);
+        }
 
         // MariaDB reads the whole source again for each row of the table under NOT EXISTS (5,000 text keys took 45 seconds), and
-        // once under NOT IN. NOT IN is no substitute where a key column can be NULL, and MySQL does the opposite.
+        // once under NOT IN. MySQL does the opposite.
         private string NotIn(string source, string alias, bool readByMariaDb)
         {
-            if (!readByMariaDb || _keys.Exists(_nullSafe.Contains))
-                return $"NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {Match(alias, readsWholeTable: true)})";
             var parts = _keys.Select(k => KeyPartOf(k, alias)).ToList();
+            if (!readByMariaDb)
+                return $"NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {MatchWithoutNulls(alias, readsWholeTable: true)})";
             return $"({string.Join(", ", parts.Select(p => p.Scanned))}) NOT IN (\n  SELECT {string.Join(", ", parts.Select(p => p.Delivered))}\n  FROM {source}\n" +
                    $"  WHERE {string.Join(" AND ", parts.Select(p => $"{p.Delivered} IS NOT NULL{p.Also}"))})";
         }
@@ -2681,16 +2818,18 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // An insert-only delivery's two passes (DeferredMergeBuilder): the keys the first is about to add, then those rows only.
         public string KeepNewKeys(string name) =>
             $"INSERT INTO `{name}` ({string.Join(", ", _keys.Select(MyQuote))})\n SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}\n " +
-            $"FROM {_source}\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")});\n";
+            $"FROM {NewRows};\n";
 
         /// <summary>For a delivery in parts: the rows whose key was noted as new before the first part was inserted.</summary>
-        public string InsertNoted(ISet<string> asNull, string name) => Insert(asNull, $"EXISTS (SELECT 1 FROM `{name}` K WHERE {SameDelivered})");
+        public string InsertNoted(ISet<string> asNull, string name) => Insert(asNull, $"WHERE EXISTS (SELECT 1 FROM `{name}` K WHERE {SameDelivered})");
 
         public string FillAdded(ISet<string> deferred, string name)
         {
             var columns = _columns.Where(c => deferred.Contains(c.Name)).ToList();
-            return $"UPDATE {_source}\nSTRAIGHT_JOIN {_table} Target\n  ON {Match("jt")}\n SET {string.Join(", ", columns.Select(c => $"Target.{MyQuote(c.Name)} = {Value(c)}"))}\n " +
-                   $"WHERE ({string.Join(" OR ", columns.Select(c => $"{Value(c)} IS NOT NULL"))})\n   AND {IsAdded(name)};\n";
+            var update = $"SET {string.Join(", ", columns.Select(c => $"Target.{MyQuote(c.Name)} = {Value(c)}"))}\n " +
+                         $"WHERE ({string.Join(" OR ", columns.Select(c => $"{Value(c)} IS NOT NULL"))})\n   AND {IsAdded(name)};\n";
+            return string.Concat(Joins(_source, MatchWithoutNulls(), $"(\n  SELECT jt.*{DeliveredKeys} FROM {_source}\n  LIMIT 18446744073709551615) AS jt")
+                .Select(j => $"UPDATE {j.Hint}{j.Rows}\n  ON {j.Match}\n {update}"));
         }
 
         public string ClearAdded(IEnumerable<string> deferred, string name) =>
@@ -2702,8 +2841,11 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
 
         /// <summary>Notes the chunk's keys, whether the table has each, and, where rows are <paramref name="updated"/>, whether it holds the row as delivered.</summary>
         public string KeepKeys(bool updated) =>
-            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))}, {KnownColumn}, {HeldColumn})\n " +
-            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))},\n  {Known("jt")},\n  {(updated ? HeldAsDelivered : "1")}\nFROM {_source};\n";
+            // As NO_BNL on MySQL: MariaDB takes the rows of the part to be two, and compares each pair instead of using the index.
+            (_tableFirst && _isMariaDb ? "SET STATEMENT join_cache_level = 0 FOR " : "") + $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))}, {KnownColumn}, {HeldColumn})\n " +
+            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))},\n  " + (_tableFirst
+                ? $"H.`_ss_row` IS NOT NULL,\n  IFNULL(H.`_ss_held`, 0)\nFROM {_source}\n{WithTheRowsOfAPart(updated ? string.Join("\n      AND ", Updatable.Select(Unchanged)) : "1")};\n"
+                : $"{Known("jt")},\n  {(updated ? HeldAsDelivered : "1")}\nFROM {_source};\n");
 
         public string RefuseOrCountKeysTwice()
         {
@@ -2716,7 +2858,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         public static string DropKeyTable() => $"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;\n";
 
         public string DeleteByKeyTable(string mergeFilter) =>
-            $"DELETE Target FROM {_table} Target\nWHERE {NotIn($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true)}" + Filter(mergeFilter);
+            Delete($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true, mergeFilter);
 
         private static string Filter(string mergeFilter) =>
             (string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"\nAND ({mergeFilter})") + ";\n";
@@ -3096,6 +3238,8 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // the payload, so it CANNOT be chunked -- run per chunk it would delete every row living in a
     // different chunk. Instead every chunk appends its keys here and one DELETE runs against the
     // completed set at the end. That also stops the delete re-evaluating the shred per target row.
+    // The row's place in its part of the file, from the row source of MariaDB before 10.6.
+    private const string ChunkRow = "`_ss_i`";
     private const string MySqlDeleteKeyTable = "_ss_merge_keys";
     private const string MySqlChunkTable = "_ss_merge_chunks";
 
@@ -3375,7 +3519,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         IReadOnlyList<string> payloadRows, string mergeFilter, string mark = "")
     {
         var sb = new StringBuilder();
-        sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:\n");
+        sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)merge.RowsOfAPart)} chunks of up to {merge.RowsOfAPart} rows:\n");
         sb.Append("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.\n");
         var updates = mergeUpdate && merge.Updates;
         if (merge.HasKey)
@@ -3383,9 +3527,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                 .Append(CultureInfo.InvariantCulture, $"DROP TEMPORARY TABLE IF EXISTS `{MySqlChunkTable}`;\nCREATE TEMPORARY TABLE `{MySqlChunkTable}` (n INT NOT NULL PRIMARY KEY, rows_json LONGTEXT CHARACTER SET utf8mb4);\n\n");
 
         var chunks = 0;
-        for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
+        for (var offset = 0; offset < payloadRows.Count; offset += merge.RowsOfAPart)
         {
-            var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
+            var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(merge.RowsOfAPart));
             sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {DataLiteral($"{mark}'{EscapeMySqlPayload(chunk)}'", "", mark.Length > 0)};\n");
             if (merge.HasKey) sb.Append(CultureInfo.InvariantCulture, $"INSERT INTO `{MySqlChunkTable}` VALUES ({++chunks}, @json_data);\n").Append(merge.KeepKeys(updates));
             else sb.Append(merge.Insert());
@@ -3727,9 +3871,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         var cteNames = JsonValueNamesMySql(columns);
         var extractions = string.Join(",\n        ", cteNames.Select(n =>
             $"JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].{MyJsonPathMember(n)}')) AS {MyQuote(n)}"));
-        return "(\n    SELECT\n      " + JsonReadScalarsMySql(columns, cteNames, isMariaDb: true) + "\n    FROM (\n" +
+        return "(\n    SELECT\n      " + JsonReadScalarsMySql(columns, cteNames, isMariaDb: true) + $",\n      _ss_jt.{ChunkRow}\n    FROM (\n" +
                "      " + RowSequenceMySql + "\n" +
-               "      SELECT\n        " + extractions + "\n" +
+               $"      SELECT\n        _ss_seq.i AS {ChunkRow},\n        " + extractions + "\n" +
                "      FROM _ss_seq WHERE _ss_seq.i < JSON_LENGTH(@json_data)\n" +
                "    ) AS _ss_jt\n  ) AS jt";
     }

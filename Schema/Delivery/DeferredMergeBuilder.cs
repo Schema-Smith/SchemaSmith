@@ -515,9 +515,10 @@ internal static class DeferredMergeBuilder
             MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
 
         // Pass 1 only adds the rows the table lacks; pass 2 merges every row, this time with the deferred columns.
-        var merge = new MergeScriptHelper.RowMergeMySql(db, table, columns, jsonSource,
-            MergeScriptHelper.KeysInDataMySql(cmd, db, table, keyColumns, columns), portableCollation: false,
-            hasTextTwins: MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum) && MergeScriptHelper.IsMariaDbVersionNum(serverVersionNum), isMariaDb: MergeScriptHelper.IsMariaDbVersionNum(serverVersionNum));
+        var keysInData = MergeScriptHelper.KeysInDataMySql(cmd, db, table, keyColumns, columns);
+        var merge = new MergeScriptHelper.RowMergeMySql(db, table, columns, jsonSource, keysInData, portableCollation: false,
+            hasTextTwins: MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum) && MergeScriptHelper.IsMariaDbVersionNum(serverVersionNum), isMariaDb: MergeScriptHelper.IsMariaDbVersionNum(serverVersionNum),
+            indexes: MergeScriptHelper.IndexesOnMySql(cmd, db, table, keysInData, columns, serverVersionNum), sendsNullKeys: MergeScriptHelper.LacksAKey(tableData, keysInData));
         if (addedRows != null && !merge.HasKey)
             throw new InvalidOperationException($"`{db}`.`{table}` references rows that are delivered with it, so its rows are added first and the references " +
                                                 "filled after, which needs a key to find them by, and neither the table nor the data has one. Set MatchColumns.");
