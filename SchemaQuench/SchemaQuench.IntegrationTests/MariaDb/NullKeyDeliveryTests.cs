@@ -41,6 +41,10 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         ASmallFile_IntoALargeTable(indexOnTheKey, seconds, statisticsOfAnEmptyTable);
 
     [Test]
+    public void AScriptWrittenUnderAWholeIndex_FindsItsRowsUnderAPrefixIndex([Values] bool tokenized, [Values] bool manyRows) =>
+        AScriptWrittenUnderAWholeIndex_FindsItsRowsUnderAPrefixIndex(tokenized, manyRows, null);
+
+    [Test]
     public void APreviewThatCannotCompareAScriptsRows_WarnsOfIt([Values(0, 60)] int others) => APreviewThatCannotCheckAScript_SaysSo(others);
 
     // The server is told to use the index, and must still compare the whole key. A hidden index cannot be named.

@@ -3744,17 +3744,68 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         return rewritten;
     }
 
+    /// <summary>
+    /// Keeps the indexes on the start of a column out of the lookups of a merge script, on the servers that find no row by one. MySQL
+    /// 8.0.11 to 8.0.15 find nothing when a computed text is compared through it, and 8.0.22 is the first patch after them that is
+    /// known to be right. The script goes by the indexes of the server it was written on, and its own delivery names the ones to use.
+    /// </summary>
+    internal static string IgnorePrefixIndexesForTargetMySql(IDbCommand cmd, string sql)
+    {
+        if (!sql.Contains("@json_data", StringComparison.Ordinal) || !MissesRowsByAPrefixIndexMySql(ServerVersionMySql(cmd))) return sql;
+        cmd.CommandText = "SELECT DATABASE()";
+        var database = DatabaseUsedMySql(sql) ?? cmd.ExecuteScalar()?.ToString() ?? "";
+        var indexes = new Dictionary<string, string>(StringComparer.Ordinal);
+        return LookupMySql.Replace(sql, m =>
+        {
+            if (!m.Groups["alias"].Success) return m.Value;
+            var schema = m.Groups["schema"] is { Success: true, Value: var named } ? Identifier.Unwrap(named, Platform.MySQL) : database;
+            var table = m.Groups["table"].Value;
+            if (!indexes.TryGetValue($"{schema}.{table}", out var ignored))
+                indexes[$"{schema}.{table}"] = ignored = PrefixIndexesMySql(cmd, schema, Identifier.Unwrap(table, Platform.MySQL));
+            return ignored.Length == 0 ? m.Value : $"{m.Value} IGNORE INDEX ({ignored})";
+        });
+    }
+
+    private static string PrefixIndexesMySql(IDbCommand cmd, string database, string table)
+    {
+        BindIdentifierParameters(cmd, ("@db", database), ("@table", table));
+        cmd.CommandText = $"""
+SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') SEPARATOR ', ')
+  FROM INFORMATION_SCHEMA.STATISTICS s
+ WHERE {MySqlNameMatch.Folded("s.TABLE_SCHEMA", "@db")}
+   AND {MySqlNameMatch.Folded("s.TABLE_NAME", "@table")}
+   AND s.SUB_PART IS NOT NULL;
+""";
+        var indexes = cmd.ExecuteScalar() as string;
+        cmd.Parameters.Clear();
+        return indexes ?? "";
+    }
+
+    private static bool MissesRowsByAPrefixIndexMySql(string serverVersion) =>
+        serverVersion != null && !serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
+        && VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is >= 80000 and < 80022;
+
+    // The text without what its strings hold and without its comments.
+    private static string StatementsMySql(string sql) =>
+        CommentOrStringMySql.Replace(sql, m => m.Value[0] is '\'' or '"' ? "''" : m.Value[0] == '`' ? m.Value : " ");
+
     // A script of the product runs in the server's initial database, and says USE before its statements, in the same batch.
     private static string DatabaseUsedMySql(string sql)
     {
-        var statements = CommentOrStringMySql.Replace(sql, m => m.Value[0] is '\'' or '"' ? "''" : m.Value[0] == '`' ? m.Value : " ");
-        if (UseStatementMySql.Matches(statements).LastOrDefault() is not { } use) return null;
+        if (UseStatementMySql.Matches(StatementsMySql(sql)).LastOrDefault() is not { } use) return null;
         return use.Groups["quoted"] is { Success: true } quoted ? quoted.Value.Replace("``", "`") : use.Groups["bare"].Value;
     }
 
-    private static readonly Regex CommentOrStringMySql = new(
-        @"'(?>([^'\\]+|\\.|'')*)'|""(?>([^""\\]+|\\.|"""")*)""|`(?>([^`]+|``)*)`|/\*.*?\*/|--(?=\s|$)[^\n]*|\#[^\n]*",
-        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Singleline, TimeSpan.FromSeconds(10));
+    private const string CommentOrStringPatternMySql =
+        @"'(?>([^'\\]+|\\.|'')*)'|""(?>([^""\\]+|\\.|"""")*)""|`(?>([^`]+|``)*)`|/\*.*?\*/|--(?=\s|$)[^\n]*|\#[^\n]*";
+    private const RegexOptions CommentOrStringOptionsMySql = RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Singleline;
+
+    // A table a merge script looks rows up in, by the names it gives it; what only looks like one is in a string or a comment.
+    private static readonly Regex LookupMySql = new(
+        $@"((?<schema>`(?>([^`]+|``)*)`)\.)?(?<table>`(?>([^`]+|``)*)`) (?<alias>Target|K)(?=\s)|{CommentOrStringPatternMySql}",
+        CommentOrStringOptionsMySql, TimeSpan.FromSeconds(10));
+
+    private static readonly Regex CommentOrStringMySql = new(CommentOrStringPatternMySql, CommentOrStringOptionsMySql, TimeSpan.FromSeconds(10));
 
     private static readonly Regex UseStatementMySql = new(@"(^|;)\s*USE(\s*`(?<quoted>([^`]|``)+)`|\s+(?<bare>[^\s;`]+))\s*(?=;|$)",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.IgnoreCase, TimeSpan.FromSeconds(10));

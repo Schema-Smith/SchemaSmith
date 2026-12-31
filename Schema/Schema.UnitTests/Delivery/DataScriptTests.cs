@@ -19,12 +19,12 @@ public class DataScriptTests
 {
     private const string JsonTable = "INSERT INTO t SELECT * FROM JSON_TABLE(@j, '$[*]' COLUMNS (b BIGINT PATH '$.b')) jt;";
 
-    private static IDbCommand On(string serverVersion, ConnectionState state = ConnectionState.Open, int postgreSql = 0)
+    private static IDbCommand On(string serverVersion, ConnectionState state = ConnectionState.Open, int postgreSql = 0, System.Func<object> other = null)
     {
         var command = Substitute.For<IDbCommand>();
         command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
         command.Connection!.State.Returns(state);
-        command.ExecuteScalar().Returns(_ => command.CommandText switch { "SELECT VERSION()" => serverVersion, "SELECT DATABASE()" => "current", "SHOW server_version_num" => $"{postgreSql}", _ => null });
+        command.ExecuteScalar().Returns(_ => command.CommandText switch { "SELECT VERSION()" => serverVersion, "SELECT DATABASE()" => "current", "SHOW server_version_num" => $"{postgreSql}", _ => other?.Invoke() });
         return command;
     }
 
@@ -184,6 +184,32 @@ public class DataScriptTests
             Assert.That(DataScript.BatchFor(On("8.0.15"), Platform.MySQL, Marked), Is.EqualTo(Marked), "elsewhere the server names the missing table");
             Assert.That(DataScript.BatchFor(On("8.4.0"), Platform.MySQL, Marked), Is.EqualTo(Marked), "a server that reads the clause rightly gets it as written");
         });
+    }
+
+    // Those servers find no row by an index on the start of a column. A script can fill several tables, and the data and the comments may hold the same words.
+    [TestCase("8.0.15", "`i``x`", true)]
+    [TestCase("8.0.21", "`i``x`", true)]
+    [TestCase("8.0.15", null, false)]
+    [TestCase("8.0.22", "`i``x`", false)]
+    [TestCase("9.7.4", "`i``x`", false)]
+    [TestCase("10.6.28-MariaDB", "`i``x`", false)]
+    public void BatchFor_KeepsAnIndexOnTheStartOfAColumnOutOfTheLookups_WhereItFindsNothing(string version, string indexes, bool kept)
+    {
+        var asked = new System.Collections.Generic.List<object>();
+        var command = On(version, other: () => asked[^1] is "none" ? null : indexes);
+        command.CreateParameter().Returns(_ =>
+        {
+            var parameter = Substitute.For<IDbDataParameter>();
+            parameter.When(p => p.Value = Arg.Any<object>()).Do(ci => asked.Add(ci[0]));
+            return parameter;
+        });
+        const string held = "SET @json_data = 'INSERT INTO `other` '; SET @j = 'it''s FROM `t` Target '; -- don't read `t` Target here\n";
+        const string lookups = "UPDATE x STRAIGHT_JOIN `t` Target{0}\n ON 1; SELECT (SELECT 1 FROM `d`.`t` Target{0} WHERE 1), 2 FROM `my``t` Target{0} WHERE 1; SELECT 3 FROM `none` Target WHERE 1; UPDATE x JOIN `t` K{0} ON 1; INSERT INTO `t` (`b`) ";
+
+        var batch = DataScript.BatchFor(command, Platform.MySQL, held + string.Format(lookups, "") + Marked);
+
+        if (kept) Assert.That(asked.Take(8), Is.EqualTo(new[] { "current", "t", "d", "t", "current", "my`t", "current", "none" }), "each table once, in its own database");
+        Assert.That(batch, Is.EqualTo(held + string.Format(lookups, kept ? " IGNORE INDEX (`i``x`)" : "") + Marked));
     }
 
     private const string Marked = $"SELECT * FROM {MergeScriptHelper.TypedRowSourceOpenMySql}dA==*/JSON_TABLE(@j, '$[*]' COLUMNS (`b` BIGINT PATH '$.b')) AS jt{MergeScriptHelper.TypedRowSourceCloseMySql}";

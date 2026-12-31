@@ -77,7 +77,8 @@ public static class DataScript
     /// <param name="batch">The batch, with its tokens replaced.</param>
     public static string BatchFor(IDbCommand command, Platform platform, string batch) =>
         platform.GetBasePlatform() != Platform.MySQL ? batch
-            : MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(command, MergeScriptHelper.ReplaceOneStepRowSequenceMySql(batch));
+            : MergeScriptHelper.RewriteTypedRowSourcesForTargetMySql(command,
+                MergeScriptHelper.IgnorePrefixIndexesForTargetMySql(command, MergeScriptHelper.ReplaceOneStepRowSequenceMySql(batch)));
 
     /// <summary>
     /// Ends what a script that stopped part-way left open in its session: the transaction, whose rows are rolled back, and the time zone. Throws

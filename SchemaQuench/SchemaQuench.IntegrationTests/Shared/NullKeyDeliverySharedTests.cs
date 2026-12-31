@@ -517,6 +517,40 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     }
 
     /// <summary>
+    /// A DataTongs script written where a unique index holds the whole match column, run where only its first characters are indexed.
+    /// MySQL 8.0.11 to 8.0.15 then found no row, and each deploy stored every delivered one again.
+    /// </summary>
+    protected void AScriptWrittenUnderAWholeIndex_FindsItsRowsUnderAPrefixIndex(bool tokenized, bool manyRows, string collation = null)
+    {
+        const string token = "t.tabledata";
+        var delivered = new[] { "{\"c\":\"abcd1\",\"x\":1}", "{\"c\":\"abcd2\",\"x\":20}", "{\"c\":\"abcd3\",\"x\":30}" };
+        var data = "[" + string.Join(",", delivered.Concat(Enumerable.Range(1000, manyRows ? 260 : 0).Select(n => $"{{\"c\":\"f{n}\",\"x\":3}}"))) + "]";
+        WritePackageWith($", \"ScriptTokens\": {{ \"{token}\": \"<*File*>{token}\" }}", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteFile("", token, data);
+        WriteFile("Tables", "t.json", $$"""
+            { {{Identity("t")}}, "Columns": [ { "Name": "c", "DataType": "VARCHAR(20)", "Nullable": false{{(collation == null ? "" : $", \"Collation\": \"{collation}\"")}} }, { "Name": "x", "DataType": "INT", "Nullable": true } ] }
+            """);
+        Deploy();
+        Exec($"CREATE UNIQUE INDEX ux_nkd_c ON {Table("t")} (c)");
+        using (var cmd = Connection.CreateCommand())
+            WriteFile("After Scripts", "Populate t [ALWAYS].sql", MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", data, "c", mergeUpdate: true, mergeDelete: false,
+                disableTriggers: false, tokenizeScripts: tokenized, mergeFilter: null, contentFileToken: token, mySqlServerVersionNum: ServerVersionNum));
+        Exec($"DROP INDEX ux_nkd_c ON {Table("t")}");
+        Exec($"INSERT INTO {Table("t")} (c, x) VALUES ('abcd1', 1), ('abcd2', 2), {string.Join(", ", Enumerable.Range(1000, 1000).Select(n => $"('zz{n}', {n})"))}");
+        Exec($"CREATE INDEX ix_nkd_c ON {Table("t")} (c(3))");
+        Exec($"ANALYZE TABLE {Table("t")}");
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy();
+
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (c = 'abcd1' AND x = 1) OR (c = 'abcd2' AND x = 20) OR (c = 'abcd3' AND x = 30)"), Is.EqualTo(3), $"deploy {deploy}: the file's first rows, as delivered");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE c NOT LIKE 'zz%'"), Is.EqualTo(manyRows ? 263 : 3), $"deploy {deploy}: the file's rows, once each");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE c LIKE 'zz%'"), Is.EqualTo(1000), $"deploy {deploy}: the others");
+        }
+    }
+
+    /// <summary>
     /// The statements of a delivery of 20 rows into a table of 100,000, timed without the rest of the deploy. Under statistics taken while
     /// the table was empty the server reads all of it for each delivered row, unless it is told to use the index: 200 rows show it.
     /// </summary>
