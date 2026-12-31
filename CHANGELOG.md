@@ -116,6 +116,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 ### Added
 
 - **`DropViewsRemovedFromProduct` (SQL Server and PostgreSQL).** It decides whether a deploy drops an indexed view (SQL Server) or materialized view (PostgreSQL) its template deployed and no longer declares. Set it in the settings, the product or the template; it defaults to `true`, which drops as before. With it `false` the view stays, with its indexes and the permissions on it, and the log names it. SchemaShears sets it `false` in a patch unless `--AllowDrops` names the new `Views` category, and `PreventDrop` turns it off.
+- **A project that references the `SchemaSmith.Schema` package can make two of SchemaQuench's checks on scripts it runs itself.** `Schema.Delivery.NewDefinitionCheck.Check` gives MySQL or MariaDB a trigger's or routine's new definition before the script drops the old one, and throws if the server refuses it. `Schema.DataAccess.SessionTransaction` tells whether a script left a transaction open, and rolls it back.
 - **SchemaTongs says when the source server refuses the scripts it is about to write.** Extracting from a SQL Server older than 2016 SP1 with `ShouldCast:ModuleSyntax` at its default writes `CREATE OR ALTER`, which that server cannot run. One line now says so and names the `Legacy` setting; the exit code does not change.
 
 ### Changed

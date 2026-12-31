@@ -7,6 +7,7 @@ using System.Data.Common;
 using System.Linq;
 using NSubstitute;
 using NSubstitute.ExceptionExtensions;
+using Schema.DataAccess;
 using Schema.Domain.Settings;
 using Schema.Settings;
 using SchemaQuench.Settings;

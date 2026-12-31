@@ -6,8 +6,9 @@ using System.Net.Sockets;
 using MySqlConnector;
 using Npgsql;
 using NUnit.Framework;
+using Schema.DataAccess;
 
-namespace SchemaQuench.UnitTests;
+namespace Schema.UnitTests.DataAccess;
 
 [TestFixture]
 public class ConnectionLostClassifierTests

@@ -7,12 +7,12 @@ using Microsoft.Data.SqlClient;
 using MySqlConnector;
 using Npgsql;
 
-namespace SchemaQuench;
+namespace Schema.DataAccess;
 
 /// <summary>
 /// Classifies whether an exception means the target server went away mid-deploy — restarted,
 /// crashed, or was OOM-killed — as opposed to a schema/script error or an initial connect
-/// failure (the latter is caught up-front by <see cref="ProductQuench"/>'s connection test).
+/// failure (the latter is caught up-front by SchemaQuench's connection test).
 /// Recognised across the three engines by transport/shutdown signals, with an inner
 /// <see cref="SocketException"/>/<see cref="IOException"/> fallback — the literal
 /// "SocketException: Success" surface seen when SQL Server is torn down mid-command

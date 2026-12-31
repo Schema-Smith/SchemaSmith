@@ -3,6 +3,7 @@
 using System;
 using System.IO;
 using Microsoft.Extensions.Configuration;
+using Schema.DataAccess;
 using Schema.Checkpointing;
 using Schema.Domain;
 using Schema.Isolators;

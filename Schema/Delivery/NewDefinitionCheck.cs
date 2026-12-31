@@ -7,19 +7,55 @@ using System.Data.Common;
 using System.Globalization;
 using System.Linq;
 using MySqlConnector;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
 
-namespace SchemaQuench;
+namespace Schema.Delivery;
 
 /// <summary>
 /// MySQL and MariaDB have no CREATE OR REPLACE that keeps a refused trigger or routine, so a script drops the old one first.
 /// Before it does, the server is given the new definition under a name of the check's own, which is then dropped: refused
 /// there, the script is not run. A trigger's check holds the table's write lock, or a row written meanwhile would fire both.
 /// </summary>
-/// <param name="execute">Runs a statement within the deploy's time limit, and takes the session up again if that cost it.</param>
-internal sealed class NewDefinitionCheck(Platform platform, string databaseName, Action<IDbCommand, string> execute, Action<string> log, Action<string> warn)
+public sealed class NewDefinitionCheck
 {
+    private readonly Platform _platform;
+    private readonly string _databaseName;
+    private readonly Action<IDbCommand, string> _execute;
+    private readonly Action<string> _log;
+    private readonly Action<string> _warn;
+
+    /// <param name="execute">Runs a statement within the deploy's time limit, and takes the session up again if that cost it.</param>
+    internal NewDefinitionCheck(Platform platform, string databaseName, Action<IDbCommand, string> execute, Action<string> log, Action<string> warn) =>
+        (_platform, _databaseName, _execute, _log, _warn) = (platform, databaseName, execute, log, warn);
+
+    /// <summary>
+    /// Checks one object script before it is run on the command's connection. Does nothing on SQL Server and PostgreSQL, for a
+    /// script that does not drop and create one trigger, routine or package, and where the object is not there yet. It costs a
+    /// CREATE and a DROP, so a caller that knows the script is unchanged leaves it out.
+    /// </summary>
+    /// <param name="databaseName">The connection's current database.</param>
+    /// <param name="log">Told when what a stopped check left is dropped.</param>
+    /// <param name="warn">Told when the account cannot have the definition checked in full.</param>
+    /// <returns>True when the check left the command on a new session, in the same database: the caller sets anything else its
+    /// session held again.</returns>
+    /// <exception cref="DataException">The server refused the new definition. The object is as it was; do not run the script.</exception>
+    public static bool Check(IDbCommand command, Platform platform, string databaseName, IReadOnlyList<string> batches, Action<string> log, Action<string> warn)
+    {
+        if (platform.GetBasePlatform() != Platform.MySQL) return false;
+        var newSession = false;
+        var check = new NewDefinitionCheck(platform, databaseName, (c, statement) =>
+        {
+            if (!ScriptStatement.Execute(c, statement, warn)) return;
+            newSession = true;
+            c.Connection!.ChangeDatabase(databaseName);
+        }, log, warn);
+        try { check.Run(command, batches); }
+        finally { check.Finish(command); }
+        return newSession;
+    }
+
     private const int AlreadyExistsRoutine = 1304, AlreadyExistsTrigger = 1359, AlreadyExistsEvent = 1537, BodyLacksADeclaredRoutine = 4095, NoSuchTable = 1146,
         ReferencedTriggerMissing = 4031;
     private const string Marks = "SchemaSmith_ScriptStamp";
@@ -32,13 +68,13 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
 
     internal Action During { get; set; }
 
-    public static bool IsLive(IDbCommand command, ModuleScriptIdentity module) => Exists(command, module.Kind, module.Schema, module.Name);
+    internal static bool IsLive(IDbCommand command, ModuleScriptIdentity module) => Exists(command, module.Kind, module.Schema, module.Name);
 
     /// <summary>
     /// Whether the module is there, before its script first runs. On a new database nothing is, and asking for each script
     /// was a tenth of the deploy: one read per kind says which names cannot be. What it lists is asked for by itself.
     /// </summary>
-    public bool WasLive(IDbCommand command, ModuleScriptIdentity module)
+    internal bool WasLive(IDbCommand command, ModuleScriptIdentity module)
     {
         // The server compares names by its own collation, where an accent may count for nothing.
         if (module.Schema != null || !System.Text.Ascii.IsValid(module.Name)) return IsLive(command, module);
@@ -59,7 +95,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     }
 
     /// <summary>Drops what a stopped deploy left of its check, which on a table is a trigger that still fires.</summary>
-    public void DropWhatAStoppedDeployLeft(IDbCommand command)
+    internal void DropWhatAStoppedDeployLeft(IDbCommand command)
     {
         if (_notOurs != null) return;
         _marked.Clear();
@@ -67,13 +103,13 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
         var notOurs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var kind in new[] { ModuleKind.Trigger, ModuleKind.Procedure, ModuleKind.Function, ModuleKind.Package })
         {
-            if (kind == ModuleKind.Package && platform != Platform.MariaDb) continue;
+            if (kind == ModuleKind.Package && _platform != Platform.MariaDb) continue;
             var there = Exists(command, kind, null, ModuleTrial.Name);
             if (there && !marked.Contains(Mark(kind))) notOurs.Add(Word(kind));
             else if (there)
             {
                 Drop(command, kind);
-                log($"    Dropped {Said(kind)} `{ModuleTrial.Name}`, left by a stopped deploy");
+                _log($"    Dropped {Said(kind)} `{ModuleTrial.Name}`, left by a stopped deploy");
             }
             if (marked.Contains(Mark(kind)) && !notOurs.Contains(Word(kind))) Unmark(command, kind);
         }
@@ -81,7 +117,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     }
 
     /// <summary>Gives the check's name back to the user, after the last script of a list.</summary>
-    public void Finish(IDbCommand command)
+    internal void Finish(IDbCommand command)
     {
         _thereAtTheStart.Clear();
         if (command.Connection is { State: not ConnectionState.Open }) return;
@@ -91,16 +127,16 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
 
     /// <param name="live">Whether the module is there, when the caller has just asked.</param>
     /// <exception cref="DataException">The server refused the new definition; the module is as it was.</exception>
-    public void Run(IDbCommand command, IReadOnlyList<string> batches, bool? live = null)
+    internal void Run(IDbCommand command, IReadOnlyList<string> batches, bool? live = null)
     {
-        if (live == false || ModuleTrial.Of(batches, platform) is not { } trial || !(live ?? IsLive(command, trial.Module))) return;
+        if (live == false || ModuleTrial.Of(batches, _platform) is not { } trial || !(live ?? IsLive(command, trial.Module))) return;
         DropWhatAStoppedDeployLeft(command);
 
         var module = trial.Module;
-        var here = module.Schema == null || string.Equals(module.Schema, databaseName, StringComparison.OrdinalIgnoreCase);
+        var here = module.Schema == null || string.Equals(module.Schema, _databaseName, StringComparison.OrdinalIgnoreCase);
         var renamed = trial.CanBeRenamed && here && (module.Kind == ModuleKind.Trigger || (_creatorMayDropARoutine ??= CreatorMayDropARoutine(command)));
         if (renamed && _notOurs.Contains(Word(module.Kind)))
-            throw new DataException($"The deploy checks a new definition under the name `{ModuleTrial.Name}`, and a {Said(module.Kind)} `{ModuleTrial.Name}` is in {databaseName} "
+            throw new DataException($"The deploy checks a new definition under the name `{ModuleTrial.Name}`, and a {Said(module.Kind)} `{ModuleTrial.Name}` is in {_databaseName} "
                                     + $"that no deploy left there. The script was not run and {Said(module.Kind)} `{module.Name}` is unchanged. Rename or drop `{ModuleTrial.Name}`.");
 
         var locked = false;
@@ -135,10 +171,10 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
             for (; next < trial.Steps.Count; next++)
             {
                 var step = trial.Steps[next];
-                if (step.Creates == null) execute(command, step.Text);
+                if (step.Creates == null) _execute(command, step.Text);
                 else if (renamed)
                 {
-                    execute(command, step.Renamed);
+                    _execute(command, step.Renamed);
                     created = true;
                 }
                 else if (Exists(command, step.Creates.Value, module.Schema, module.Name)) TryOver(command, step.Text, trial);
@@ -156,7 +192,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
             {
                 if (created) Drop(command, module.Kind);
                 // The script's own SETs after its CREATE put the session back.
-                foreach (var step in trial.Steps.Skip(next + 1).Where(s => s.Creates == null)) execute(command, step.Text);
+                foreach (var step in trial.Steps.Skip(next + 1).Where(s => s.Creates == null)) _execute(command, step.Text);
             }
             // The next check looks again: the session may have ended with the check's object in place.
             else _notOurs = null;
@@ -166,7 +202,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     // Not a lock it waited for, nor a session that ended. MariaDB's "referenced trigger does not exist" has the number MySQL
     // gives a session it ends.
     private bool IsAnAnswer(MySqlException e) =>
-        (platform == Platform.MariaDb && e.Number == ReferencedTriggerMissing)
+        (_platform == Platform.MariaDb && e.Number == ReferencedTriggerMissing)
         || (!DeadlockClassifier.IsLockTimeout(e) && !DeadlockClassifier.IsDeadlock(e) && !ConnectionLostClassifier.IsConnectionLost(e));
 
     // The server parses the statement, and MariaDB reads its columns, before it says the name is taken.
@@ -174,7 +210,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     {
         try
         {
-            execute(command, create);
+            _execute(command, create);
         }
         catch (MySqlException e) when (e.Number is AlreadyExistsRoutine or AlreadyExistsTrigger or AlreadyExistsEvent)
         {
@@ -195,7 +231,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
         MarkAsOurs(command, module.Kind);
         try
         {
-            execute(command, $"LOCK TABLES {table} WRITE");
+            _execute(command, $"LOCK TABLES {table} WRITE");
             return true;
         }
         catch (MySqlException e) when (e.Number == NoSuchTable)
@@ -205,10 +241,10 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
         catch (MySqlException e) when (IsAnAnswer(e))
         {
             // Once, though a failing script is tried again on every pass.
-            if (platform != Platform.MariaDb && _warned.Add(module.Name))
-                warn($"The new definition of trigger `{module.Name}` cannot be checked in full before the old one is dropped, because this account cannot lock {table} "
+            if (_platform != Platform.MariaDb && _warned.Add(module.Name))
+                _warn($"The new definition of trigger `{module.Name}` cannot be checked in full before the old one is dropped, because this account cannot lock {table} "
                      + $"({e.Message.Trim().TrimEnd('.')}). If the server refuses it, for a column the table does not have for one, the trigger is lost. "
-                     + $"GRANT LOCK TABLES, SELECT ON {Quoted(module.TableSchema ?? databaseName)}.* to the deploy account lets it check first.");
+                     + $"GRANT LOCK TABLES, SELECT ON {Quoted(module.TableSchema ?? _databaseName)}.* to the deploy account lets it check first.");
             return false;
         }
     }
@@ -288,7 +324,7 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
 
     private static string Word(ModuleKind kind) => kind == ModuleKind.PackageBody ? "PACKAGE BODY" : kind.ToString().ToUpperInvariant();
 
-    public static string Said(ModuleKind kind) => Word(kind).ToLowerInvariant();
+    internal static string Said(ModuleKind kind) => Word(kind).ToLowerInvariant();
 
     private static string Quoted(string name) => $"`{name.Replace("`", "``")}`";
 
