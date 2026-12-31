@@ -21,6 +21,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     [SetUp]
     public void RequireDelivery()
     {
+        if (TestContext.CurrentContext.Test.MethodName == nameof(TheStatementsForThisServer_AreTheOnesOfItsLine)) return;   // it asks for the refusal
         if (Count("SELECT CAST(SUBSTRING_INDEX(VERSION(), '.', 1) AS UNSIGNED)") < 8)
             Assert.Ignore("Data delivery requires MySQL 8.0 (JSON_TABLE); this target downgrades it.");
     }

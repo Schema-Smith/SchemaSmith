@@ -32,12 +32,6 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     protected abstract void LogWritesToTheRowWithoutAKey();
 
     [SetUp]
-    public void SkipWhereNoDataIsDelivered()
-    {
-        if (IsRefusedHere && TestContext.CurrentContext.Test.MethodName != RunsWhereDeliveryIsRefused) Assert.Ignore("MySQL 5.7 has no JSON_TABLE, and no data is delivered to it.");
-    }
-
-    [SetUp]
     [TearDown]
     public void DropTables()
     {
@@ -444,9 +438,6 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
             Assert.That(RowsWithoutAKey(), Is.EqualTo(number), $"deploy {deploy}");
         }
     }
-
-    private const string RunsWhereDeliveryIsRefused = "TheStatementsForThisServer_AreTheOnesOfItsLine";
-    private bool IsRefusedHere => Platform == Platform.MySQL && TheServersLine().Refused;
 
     private MySqlDeliveryLines.Line TheServersLine()
     {
