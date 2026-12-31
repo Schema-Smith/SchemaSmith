@@ -172,24 +172,26 @@ public static class MySqlSessionSettings
     public sealed class SqlModeScope : IDisposable
     {
         private readonly IDbCommand _command;
-        private readonly string _original;
         private bool _disposed;
 
         internal SqlModeScope(IDbCommand command, string original, string mode)
         {
             _command = command;
-            _original = original;
+            Original = original;
             Mode = mode;
         }
 
         public string Mode { get; }
 
+        /// <summary>The mode the session had before the scope, and has again after it.</summary>
+        public string Original { get; }
+
         public void Dispose()
         {
             if (_disposed) return;
             _disposed = true;
-            if (Mode != _original)
-                Restore(_command, () => SetSqlMode(_command, _original));
+            if (Mode != Original)
+                Restore(_command, () => SetSqlMode(_command, Original));
         }
     }
 }
