@@ -106,6 +106,36 @@ public class KeyOnAChangingColumnTests : ObjectScriptDeployFixture
         });
     }
 
+    // Full-text statements cannot run in a transaction, so the full-text index waits for the key step; the key it uses does not.
+    [Test]
+    public void AKeyAFullTextIndexUses_IsOnBetweenTheSteps_AndTheFullTextIndexComesBack()
+    {
+        if (Count("SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)") != 1) Assert.Ignore("full-text search is not installed");
+        void Write(string type) => WriteFile("Tables", Table + ".json", $$"""
+            { "Schema": "[dbo]", "Name": "[{{Table}}]",
+              "Columns": [ { "Name": "[code]", "DataType": "{{type}}", "Nullable": false }, { "Name": "[note]", "DataType": "NVARCHAR(50)", "Nullable": true } ],
+              "Indexes": [ { "Name": "[{{Key}}]", {{Index}}, "IndexColumns": "[code]" } ],
+              "FullTextIndex": { "FullTextCatalog": "[FT_Catalog]", "KeyIndex": "[{{Key}}]", "ChangeTracking": "OFF", "Columns": "[note]" } }
+            """);
+        WritePackage(Between, "Between");
+        Write("INT");
+        Deploy();
+        Exec($"INSERT INTO [dbo].[{Table}] (code) VALUES (1)");
+        Write("BIGINT");
+        WriteBetween(Attempt(Duplicate));
+
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Null, "the deploy ends well");
+            Assert.That(TypeOf(Table, "code"), Is.EqualTo("bigint"), "the column is changed");
+            Assert.That(Rows(), Is.EqualTo(1), "the duplicate is refused");
+            Assert.That(Scalar($"SELECT i.name FROM sys.fulltext_indexes f JOIN sys.indexes i ON i.object_id = f.object_id AND i.index_id = f.unique_index_id WHERE f.object_id = OBJECT_ID('dbo.{Table}')"),
+                Is.EqualTo(Key), "the full-text index is there, on its key");
+        });
+    }
+
     [TestCase(Primary)]
     [TestCase(Constraint)]
     [TestCase(Index)]
