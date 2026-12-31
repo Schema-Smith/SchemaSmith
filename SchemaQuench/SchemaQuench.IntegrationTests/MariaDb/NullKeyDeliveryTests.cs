@@ -20,6 +20,13 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
 
     protected override string ComparedWithEquals(string script) => script.Replace("Target.`id` <=> ", "Target.`id` = ");
 
+    [Test]
+    public void AVectorMatchColumn_FindsItsRow([Values] bool byScript, [Values] bool uniqueIndexOnU)
+    {
+        if (Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") < 1107) Assert.Ignore("VECTOR arrived in MariaDB 11.7.");
+        DeliverByAVector(byScript, uniqueIndexOnU);
+    }
+
     protected override void LogWritesToTheRowWithoutAKey()
     {
         Exec($"CREATE TABLE {Table("log")} (w INT)");

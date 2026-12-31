@@ -2827,10 +2827,22 @@ public class MergeScriptHelperTests
         {
             Platform.SqlServer => CreateSqlServerShapeCommand([new("k", type ?? "int", Nullable: nullable), new("v", "int")]),
             Platform.PostgreSQL => CreatePostgreSqlShapeCommand([new("k", type ?? "int4", type ?? "integer", Nullable: nullable), new("v", "int4", "integer")]),
-            _ => CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null, Nullable: nullable), new("v", "int", null, 10L, 0L, null, "int", "", null, Nullable: false)])
+            _ => CreateMySqlMockCommand([new("k", type ?? "int", null, 10L, 0L, null, type ?? "int", "", null, Nullable: nullable), new("v", "int", null, 10L, 0L, null, "int", "", null, Nullable: false)])
         };
         return MergeScriptHelper.BuildMergeScript(platform, cmd, platform == Platform.SqlServer ? "dbo" : "public", "t", data, key, mergeUpdate: true, mergeDelete: true, disableTriggers: false,
             tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: postgres, contentEncoding: isXml ? "Xml" : "Json");
+    }
+
+    // MySQL refuses to compare a VECTOR, also with <=>.
+    [TestCase(Platform.MySQL, true, "<=>")]
+    [TestCase(Platform.MySQL, false, "=")]
+    [TestCase(Platform.MariaDb, true, "<=>")]
+    public void AVectorMatchColumn_IsComparedByItsBytes(Platform platform, bool nullable, string comparison)
+    {
+        var script = ScriptMatchingBy(platform, "k", nullable: nullable, type: "vector");
+
+        Assert.That(script, Does.Contain($"HEX(Target.`k`) {comparison} HEX(FROM_BASE64(jt.`k`))"));
+        Assert.That(script, Does.Not.Match(@"[^(]Target\.`k` (=|<=>)"));
     }
 
     [Test]

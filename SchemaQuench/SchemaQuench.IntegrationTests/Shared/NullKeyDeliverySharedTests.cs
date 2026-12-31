@@ -358,6 +358,34 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(RowsWithoutAKey("((w = 7 AND x = 7) OR (w = 8 AND x = 9))"), Is.EqualTo(2));
     }
 
+    // 2026.12.0 found such a row where another column of the file had a unique index, and added it again where none had. The
+    // third row is not in the file.
+    protected void DeliverByAVector(bool byScript, bool uniqueIndexOnU)
+    {
+        const string rows = """[ { "k": "AACAPwAAAEA=", "u": 1, "x": 2 }, { "k": null, "u": 2, "x": 6 } ]""";
+        var index = uniqueIndexOnU ? "{ \"Name\": \"ux_nkd_u\", \"Unique\": true, \"IndexColumns\": \"u\" }" : "";
+        void Write(string delivery) => WriteFile("Tables", "t.json", $$"""
+            { {{Identity("t")}}, "Columns": [ { "Name": "k", "DataType": "VECTOR(2)", "Nullable": true }, { "Name": "u", "DataType": "INT", "Nullable": false }, { "Name": "x", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ {{index}} ]{{delivery}} }
+            """);
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        Write("");
+        Deploy();
+        Exec($"INSERT INTO {Table("t")} (k, u, x) VALUES (X'0000803F00000040', 1, 1), (NULL, 2, 5), (X'0000404000008040', 3, 9)");
+
+        if (byScript) Deliver(true, "Insert/Update/Delete", "k", rows);
+        else
+        {
+            Write(", \"DataDelivery\": { \"ContentFile\": \"t.tabledata\", \"MergeType\": \"Insert/Update/Delete\", \"MatchColumns\": \"k\" }");
+            WriteFile("", "t.tabledata", rows);
+            Deploy(deliverData: true);
+        }
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(2), "rows in all");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (HEX(k) = '0000803F00000040' AND x = 2) OR (k IS NULL AND x = 6)"), Is.EqualTo(2), "each updated in place");
+    }
+
     // Each of the two would change the one row of the table: which one stays is chance.
     [Test]
     public void TwoRowsWhoseKeyIsNull_AreRefused_WhereOneRowWouldTakeBoth([Values] bool byScript)

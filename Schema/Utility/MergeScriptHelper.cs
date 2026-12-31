@@ -2565,6 +2565,9 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             return _hasTextTwins && source == "jt" ? part with { Also = part.Also + AndReadWhole(Column(key)) } : part;
         }
 
+        private string PairedKey(string key, string alias) =>
+            Column(key).DataType?.Equals("vector", StringComparison.OrdinalIgnoreCase) == true ? $"HEX({alias}.{MyQuote(key)})" : $"{alias}.{MyQuote(key)}";
+
         private static string AndReadWhole(MySqlColumnInfo c) => MisreadMySql(c) is { } misread ? $" AND NOT {misread}" : "";
 
         // An UPDATE takes any one of the delivered rows that match a row; the other engines' MERGE refuses to change it twice.
@@ -2604,9 +2607,9 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var paired = _portableCollation && _keys.Any(k => MySqlCharacterTypes.Contains(Column(k).DataType));
             var rows = !paired
                 ? source
-                : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"K.{MyQuote(k)} AS `_ss_key_{i}`"))}\n  FROM {source}\n" +
+                : $"(\n  SELECT jt.*, {string.Join(", ", _keys.Select((k, i) => $"{PairedKey(k, "K")} AS `_ss_key_{i}`"))}\n  FROM {source}\n" +
                   $"  JOIN {_table} K ON {Match("jt", "K")}\n  LIMIT 18446744073709551615) AS jt";
-            var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
+            var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"{PairedKey(k, "Target")} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
             var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
             var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
             var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE jt.`_ss_same_key` > 1 AND {Known("jt")}\n   AND NOT {HeldAsDelivered});\n-- {RowsChecked}\n";
@@ -2801,6 +2804,9 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var target = $"{targetAlias}.{MyQuote(c.Name)}";
             var delivered = $"{source}.{MyQuote(c.Name)}";
             var bounded = c.CharMaxLength is > 0 and <= 4000;
+            // MySQL refuses to compare a VECTOR (1210), so its bytes are compared. No index of either engine could serve it.
+            if (c.DataType.Equals("vector", StringComparison.OrdinalIgnoreCase))
+                return new KeyPart($"HEX({target})", $"HEX({BuildSingleSelectExpressionMySql(c, source + ".")})");
             if (!MySqlCharacterTypes.Contains(c.DataType))
             {
                 var value = c.IsJson ? delivered : BuildSingleSelectExpressionMySql(c, source + ".");

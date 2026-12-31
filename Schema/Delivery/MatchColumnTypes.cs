@@ -39,6 +39,7 @@ internal static class MatchColumnTypes
         Platform.SqlServer => SqlServer.Contains(type),
         // An array is compared by its elements.
         Platform.PostgreSQL => type == Composite || PostgreSqlLeftOut.Contains(type) || PostgreSqlWithoutEquals.Contains(type.StartsWith('_') ? type[1..] : type),
+        // Every type can be one on MySQL and MariaDB: a vector is compared by its bytes.
         _ => false
     };
 
