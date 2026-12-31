@@ -252,6 +252,25 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         return Deploy(expectSuccess: expectSuccess);
     }
 
+    // Each script of a slot runs on one session: a transaction the failed one leaves open would take the later one's work with it.
+    [Test]
+    public void AfterAGeneratedScriptThatFails_TheNextScriptIsStored_AndNoRowOfTheFailedOne([Values] bool tokenized)
+    {
+        const string changed = "[{\"id\":1,\"u\":5,\"n\":9},{\"id\":2,\"u\":6,\"n\":2}]";
+        var run = DeployGeneratedScript(tokenized, false, (changed, null), false, s => s.Edited("\"n\":2}", "\"n\":null}"), editScript: s =>
+        {
+            WriteFile("After Scripts", "Then another.sql", $"INSERT INTO {Table("row")} (id, u, n) VALUES (40, 40, 40)");
+            return s;
+        });
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure?.Error, Does.Contain("Populate row.sql"), string.Join("\n", run.Log));
+            Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u=1 n=1"));
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 40"), Is.EqualTo(1), "the next script's row");
+        });
+    }
+
     private static readonly (string, string) TwoRows = ("[{\"id\":1,\"u\":5,\"n\":9},{\"id\":2,\"u\":6,\"n\":2}]",
         "<rows><row><c n=\"id\">1</c><c n=\"u\">5</c><c n=\"n\">9</c></row><row><c n=\"id\">2</c><c n=\"u\">6</c><c n=\"n\">2</c></row></rows>");
 
