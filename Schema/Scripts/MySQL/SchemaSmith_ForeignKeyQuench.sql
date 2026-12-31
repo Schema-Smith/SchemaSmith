@@ -111,7 +111,7 @@ BEGIN
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.REFERENCED_COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ',')
       FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-     WHERE kcu.CONSTRAINT_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.CONSTRAINT_SCHEMA) = v_DbKey
+     WHERE kcu.TABLE_SCHEMA = v_DbCi AND kcu.CONSTRAINT_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.CONSTRAINT_SCHEMA) = v_DbKey
        AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
      GROUP BY kcu.TABLE_NAME, kcu.CONSTRAINT_NAME, CAST(kcu.CONSTRAINT_NAME AS BINARY);
 

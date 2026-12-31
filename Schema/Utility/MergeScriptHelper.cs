@@ -3326,6 +3326,36 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // MySQL 8.0.11 and 8.0.12 keep only the low 32 bits of a BIGINT read through a typed JSON_TABLE column, without an error.
     // A script that calls JSON_TABLE with no marker this release can rewrite (an earlier release's, or a hand-written one) is
     // refused there before it runs; finding the BIGINT would mean parsing the script, so any call of JSON_TABLE counts.
+    // Up to 2026.12.0 a script turned rules off and on in lines before and after its DO block, and before 17 deleted in a statement
+    // after both. Those lines are at the start of their own line, which a Json value in the script cannot be.
+    private static readonly Regex RulesOffPostgreSql = new(@"^ALTER TABLE [^\r\n]* DISABLE RULE [^\r\n]*;", RegexOptions.CultureInvariant | RegexOptions.Multiline, TimeSpan.FromSeconds(10));
+    private static readonly Regex GeneratedMergePostgreSql = new(@"^MERGE INTO [^\r\n]* AS ""Target""", RegexOptions.CultureInvariant | RegexOptions.Multiline, TimeSpan.FromSeconds(10));
+    private static readonly Regex DeleteAfterTheBlockPostgreSql = new(
+        @"^END \$\w*\$ LANGUAGE plpgsql;\s*(?<rules>(ALTER TABLE [^\r\n]* ENABLE RULE [^\r\n]*;\s*)+)?DELETE FROM [^\r\n]* AS ""Target""",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture | RegexOptions.Multiline, TimeSpan.FromSeconds(10));
+    private static readonly Regex TriggersBackOnPostgreSql = new(@"^ALTER TABLE [^\r\n]* ENABLE TRIGGER ALL;",
+        RegexOptions.CultureInvariant | RegexOptions.Multiline, TimeSpan.FromSeconds(10));
+    private const string WriteItAgain = " DataTongs 2026.12.0 and earlier wrote it so. Generate the script again with this release's DataTongs.";
+
+    /// <summary>Why a script of an earlier release that turns rules or triggers off cannot deliver on this server, or what it does besides; null for neither.</summary>
+    internal static (string Refusal, string Warning) OlderSwitchesPostgreSql(IDbCommand command, string name, IReadOnlyList<string> batches)
+    {
+        var script = string.Join("\n", batches);
+        if (RulesOffPostgreSql.IsMatch(script) && GeneratedMergePostgreSql.IsMatch(script))
+        {
+            command.Parameters.Clear();
+            command.CommandText = "SHOW server_version_num";
+            if (Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) is >= 150000 and < 170000)
+                return ($"{name} turns the table's rules off for its MERGE. PostgreSQL 15 and 16 refuse MERGE on a table with a rule all the same, and the rules would stay off." + WriteItAgain, null);
+        }
+        if (DeleteAfterTheBlockPostgreSql.Match(script) is not { Success: true } delete) return default;
+        if (delete.Groups["rules"].Success)
+            return ($"{name} deletes rows after it turns the table's rules back on, so a rule can keep a row or do more." + WriteItAgain, null);
+        return TriggersBackOnPostgreSql.IsMatch(script[..delete.Index])
+            ? (null, $"{name} deletes rows after it turns the table's triggers back on, so they fire for those rows." + WriteItAgain)
+            : default;
+    }
+
     internal static string UnmarkedJsonTableRefusalMySql(string serverVersion, string scriptName, IReadOnlyList<string> batches)
     {
         if (serverVersion == null || serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)

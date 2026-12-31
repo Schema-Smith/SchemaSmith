@@ -2069,8 +2069,58 @@ BEGIN
         HAVING MAX(m.IsReplaced = 0 AND (m.NeedsRows = 1 OR m.CheckToDrop IS NOT NULL)) = 1;
     END IF;
 
+    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
+    -- A MODIFY that leaves out a column's own check removes it, which the statement alone does not say. The conditions are
+    -- those of the MODIFY passes below; a table-level check of the column's name stays, so it is not listed.
+    IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1 THEN
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
+        CREATE TEMPORARY TABLE _SchemaSmith_LostColumnChecks (
+            RowId INT AUTO_INCREMENT PRIMARY KEY,
+            TableName VARCHAR(128),
+            ColumnName VARCHAR(128),
+            OldName VARCHAR(128),
+            Clause TEXT
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        INSERT INTO _SchemaSmith_LostColumnChecks (TableName, ColumnName, Clause)
+        SELECT SchemaSmith_StripBacktickWrapping(k.TableName), SchemaSmith_StripBacktickWrapping(k.ColumnName), k.Clause
+          FROM (SELECT c.TableName, c.ColumnName,
+                       SchemaSmith_ColumnLevelCheck(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), SchemaSmith_StripBacktickWrapping(c.ColumnName)) AS Clause
+                  FROM _SchemaSmith_Columns c
+                  JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
+                  LEFT JOIN _SchemaSmith_TableLevelColumnChecks tl ON tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey
+                 WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NULL AND tl.TableKey IS NULL) k
+         WHERE k.Clause IS NOT NULL
+           AND SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(k.TableName),
+                 'CHECK', SchemaSmith_StripBacktickWrapping(k.ColumnName), 'expression', '', SchemaSmith_NormalizeCheckExpression(k.Clause)) = 0
+         ORDER BY k.TableName, k.ColumnName;
+        -- A deploy has renamed its columns by now and a preview has not, so the preview's line is put in the new names. A
+        -- rename is recorded as table.column, new and old.
+        SELECT IF(EXISTS (SELECT 1 FROM _SchemaSmith_LostColumnChecks),
+                  (SELECT MIN(Id) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType IN ('renamed', 'wouldRename')), NULL) INTO @v_lost_id;
+        WHILE @v_lost_id IS NOT NULL DO
+            SELECT ObjectName, Detail INTO @v_lost_new, @v_lost_old FROM SchemaSmith_ChangeAudit WHERE Id = @v_lost_id;
+            UPDATE _SchemaSmith_LostColumnChecks k
+               SET k.Clause = IF(p_WhatIf = 1,
+                                 REPLACE(k.Clause COLLATE utf8mb4_bin,
+                                         CONCAT('`', SchemaSmith_EscapeBackticks(SUBSTRING(@v_lost_old, CHAR_LENGTH(k.TableName) + 2)), '`') COLLATE utf8mb4_bin,
+                                         CONCAT('`', SchemaSmith_EscapeBackticks(SUBSTRING(@v_lost_new, CHAR_LENGTH(k.TableName) + 2)), '`') COLLATE utf8mb4_bin),
+                                 k.Clause),
+                   k.OldName = IF(CAST(IF(p_WhatIf = 1, @v_lost_old, @v_lost_new) AS BINARY) = CAST(CONCAT(k.TableName, '.', k.ColumnName) AS BINARY),
+                                  SUBSTRING(@v_lost_old, CHAR_LENGTH(k.TableName) + 2), k.OldName),
+                   k.ColumnName = IF(p_WhatIf = 1 AND CAST(@v_lost_old AS BINARY) = CAST(CONCAT(k.TableName, '.', k.ColumnName) AS BINARY),
+                                     SUBSTRING(@v_lost_new, CHAR_LENGTH(k.TableName) + 2), k.ColumnName)
+             WHERE CAST(LEFT(@v_lost_new, CHAR_LENGTH(k.TableName) + 1) AS BINARY) = CAST(CONCAT(k.TableName, '.') AS BINARY);
+            SELECT (SELECT MIN(Id) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType IN ('renamed', 'wouldRename') AND Id > @v_lost_id) INTO @v_lost_id;
+        END WHILE;
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  `', SchemaSmith_EscapeBackticks(TableName), '`.`', SchemaSmith_EscapeBackticks(ColumnName), '`',
+                                       IF(OldName IS NULL, '', CONCAT(' (renamed from `', SchemaSmith_EscapeBackticks(OldName), '`)')),
+                                       IF(p_WhatIf = 1, ' would drop', ' drops'), ' its CHECK (', Clause, '), which the package does not declare')
+          FROM _SchemaSmith_LostColumnChecks ORDER BY RowId;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
+    END IF;
+
     IF p_WhatIf = 1 THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
                       ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`')
@@ -2301,7 +2351,6 @@ BEGIN
                            WHERE tl.TableKey = c.TableKey AND tl.ColumnKey = c.ColumnKey))
           );
     ELSE
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Drop check constraint: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName,
                       ' DROP CONSTRAINT `', REPLACE(tl.ConstraintName, '`', '``'), '`', IF(mo.DropChecks IS NULL, '', ', in one statement with the column'))
@@ -2556,6 +2605,38 @@ BEGIN
           )
         GROUP BY c.TableName;
 
+        -- After RENAME COLUMN MariaDB lists the column's own check under the old name, so the lines above do not find it and
+        -- a MODIFY that leaves it out removes it unsaid. What was listed before the statements and is gone after them is logged.
+        SET @ss_reads_checks = VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005 AND EXISTS (SELECT 1 FROM _SchemaSmith_ModifyColStmts WHERE TableName IS NOT NULL);
+        IF @ss_reads_checks = 1 THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColumnChecksSeen;
+            CREATE TEMPORARY TABLE _SchemaSmith_ColumnChecksSeen (
+                RowId INT AUTO_INCREMENT PRIMARY KEY,
+                Seen TINYINT NOT NULL,
+                TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                Clause TEXT COLLATE utf8mb4_bin,
+                ColumnName VARCHAR(260),
+                IsDeclared TINYINT,
+                IsStale TINYINT
+            ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            SET @v_mtDbCi = v_DbCi, @ss_checks_seen = 1;
+            SET @exec_sql = CONCAT(
+                'INSERT INTO _SchemaSmith_ColumnChecksSeen (Seen, TableName, ConstraintName, Clause, ColumnName, IsDeclared, IsStale) ',
+                'SELECT ', @ss_checks_seen, ', CONVERT(cc.TABLE_NAME USING utf8mb4), CONVERT(cc.CONSTRAINT_NAME USING utf8mb4), SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), ',
+                '       col.ColumnName, TRIM(COALESCE(col.CompareCheckExpression, '''')) <> '''', isc.ColumnKey IS NULL ',
+                'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+                'JOIN _SchemaSmith_Columns col ON col.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) ',
+                '                             AND LOCATE(CAST(col.ColumnName AS BINARY), CAST(CONVERT(cc.CHECK_CLAUSE USING utf8mb4) AS BINARY)) > 0 ',
+                'JOIN _SchemaSmith_ModifyColStmts m ON m.TableName = SchemaSmith_StripBacktickWrapping(col.TableName) ',
+                'LEFT JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = col.TableKey AND isc.ColumnKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+                'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+                '  AND cc.LEVEL = ''Column''');
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+        END IF;
+
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ModifyColStmts) INTO @v_modifycol_id;
         WHILE @v_modifycol_id IS NOT NULL DO
             SELECT Stmt, OnlineMode, TableName, CopyRows INTO @exec_sql, @ss_online_mode, @ss_online_table, @ss_copy_rows FROM _SchemaSmith_ModifyColStmts WHERE RowId = @v_modifycol_id;
@@ -2574,6 +2655,41 @@ BEGIN
              WHERE a.TableName = @ss_online_table AND a.IsDroppedCheck = 0;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ModifyColStmts WHERE RowId > @v_modifycol_id) INTO @v_modifycol_id;
         END WHILE;
+        IF @ss_reads_checks = 1 THEN
+            SET @ss_checks_seen = 2;
+            SET @exec_sql = CONCAT(
+                'INSERT INTO _SchemaSmith_ColumnChecksSeen (Seen, TableName, ConstraintName, Clause, ColumnName, IsDeclared, IsStale) ',
+                'SELECT ', @ss_checks_seen, ', CONVERT(cc.TABLE_NAME USING utf8mb4), CONVERT(cc.CONSTRAINT_NAME USING utf8mb4), SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), ',
+                '       col.ColumnName, TRIM(COALESCE(col.CompareCheckExpression, '''')) <> '''', isc.ColumnKey IS NULL ',
+                'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+                'JOIN _SchemaSmith_Columns col ON col.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) ',
+                '                             AND LOCATE(CAST(col.ColumnName AS BINARY), CAST(CONVERT(cc.CHECK_CLAUSE USING utf8mb4) AS BINARY)) > 0 ',
+                'JOIN _SchemaSmith_ModifyColStmts m ON m.TableName = SchemaSmith_StripBacktickWrapping(col.TableName) ',
+                'LEFT JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = col.TableKey AND isc.ColumnKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+                'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+                '  AND cc.LEVEL = ''Column''');
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
+            CREATE TEMPORARY TABLE _SchemaSmith_LostColumnChecks (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci AS
+            SELECT b.TableName, b.ConstraintName, MIN(b.Clause) AS Clause, COUNT(*) AS Candidates, MIN(b.ColumnName) AS ColumnName
+              FROM _SchemaSmith_ColumnChecksSeen b
+             WHERE b.Seen = 1 AND b.IsStale = 1
+               AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ColumnChecksSeen a
+                                WHERE a.Seen = 2 AND a.TableName = b.TableName AND (a.ConstraintName = b.ConstraintName OR a.Clause = b.Clause))
+             GROUP BY b.TableName, b.ConstraintName
+            HAVING COUNT(*) > 1 OR MAX(b.IsDeclared) = 0;
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT('  `', SchemaSmith_EscapeBackticks(TableName), '`', IF(Candidates = 1, CONCAT('.', ColumnName), ''),
+                                           ' drops its CHECK (', Clause, '), which the package does not declare')
+              FROM _SchemaSmith_LostColumnChecks ORDER BY TableName, ConstraintName;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', CONCAT(TableName, '.', ConstraintName), 'dropped'
+              FROM _SchemaSmith_LostColumnChecks ORDER BY TableName, ConstraintName;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColumnChecksSeen;
+        END IF;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColAudit;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ModifyColStmts;
     END IF;
@@ -2820,17 +2936,18 @@ BEGIN
             AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
 
         -- Branch 2: FK referenced (target) columns being dropped
+        -- One in another database has stopped the deploy in SchemaSmith_DestructiveChangeGate (#1106).
         INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName)
         SELECT DISTINCT
             CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+            ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */ AND kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
             AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = ctd.TableKey
             AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = ctd.ColumnKey
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA)
+            ON tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA)
             AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(kcu.TABLE_NAME)
             AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(kcu.CONSTRAINT_NAME)
             AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY';
@@ -4167,6 +4284,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         -- Helper temp table mirrors the column-drop FK pattern above (avoids the MySQL
         -- optimizer bug with INFORMATION_SCHEMA.KEY_COLUMN_USAGE joins), keyed on
         -- (TableName, ConstraintName) like SchemaSmith_ForeignKeyQuench's approach.
+        -- One in another database has stopped the deploy in SchemaSmith_DestructiveChangeGate (#1106).
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_InboundFKsToDrop;
         CREATE TEMPORARY TABLE _SchemaSmith_InboundFKsToDrop (
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
@@ -4180,10 +4298,10 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
         FROM SchemaSmith_ProductOwnership po
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-            ON kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
+            ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */ AND kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
            AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName)
         INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
-            ON tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA)
+            ON tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND tc.TABLE_SCHEMA = kcu.TABLE_SCHEMA AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA)
            AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = SchemaSmith_IdentifierKey(kcu.TABLE_NAME)
            AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(kcu.CONSTRAINT_NAME)
            AND tc.CONSTRAINT_TYPE = 'FOREIGN KEY'

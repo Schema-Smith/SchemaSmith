@@ -2396,6 +2396,7 @@ CALL ""SchemaSmith"".""FixupIndexOwnership""(p_ProductName := '{EscapeSqlLiteral
             OnlineApply = OnlineApply,
             Destructive = _destructive,
             CaptureWouldDrop = CaptureWouldDrop,
+            DriftCheck = IsDrift,
             DropPeriodsRemovedFromProduct = DropPeriodsRemovedFromProduct,
             DropForeignKeysRemovedFromProduct = _dropRemovedForeignKeys,
             SystemVersioningAlterHistory = FactoryContainer.ResolveOrCreate<IConfigurationRoot>()[SettingsKeys.SystemVersioningAlterHistory] ?? "",
@@ -3466,10 +3467,15 @@ ORDER BY po.ObjectName"
     // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
     private bool RefusedInPreview(IDbCommand command, SqlScript script)
     {
-        try { DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true); }
+        try { WarnOf(script, DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true)); }
         catch (DataException ex) { script.Error = ex; }
         catch (InvalidOperationException ex) { script.Error = ex; }
         return script.Error != null;
+    }
+
+    private void WarnOf(SqlScript script, IReadOnlyList<string> warnings)
+    {
+        foreach (var warning in warnings) lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {warning}");
     }
 
     internal void QuenchOneScript(IDbCommand destCmd, SqlScript script, bool runTwice, bool showErrors = true)
@@ -3484,7 +3490,7 @@ ORDER BY po.ObjectName"
         try
         {
             script.CheckForUnresolvedTokens(_databaseName, "", _progressLog.Warn);
-            DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches);
+            WarnOf(script, DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches));
             script.FailedBatchIndex = null;
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)

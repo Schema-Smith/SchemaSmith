@@ -94,6 +94,89 @@ public abstract class DestructiveChangeMySqlFamilyTests : DestructiveChangeShare
         });
     }
 
+    private string Elsewhere => MainDb + "_dcx";
+
+    private const string ReferencesTable = "id INT PRIMARY KEY, x INT, CONSTRAINT dc_fk FOREIGN KEY (x) REFERENCES ";
+
+    // Every foreign key of that name, and the table it references.
+    private string KeysNamedDcFk() => Scalar("SELECT GROUP_CONCAT(CONCAT(TABLE_SCHEMA, '.', TABLE_NAME, ' to ', REFERENCED_TABLE_NAME) ORDER BY TABLE_SCHEMA) "
+        + $"FROM information_schema.KEY_COLUMN_USAGE WHERE CONSTRAINT_NAME = 'dc_fk' AND TABLE_SCHEMA IN ('{MainDb}', '{Elsewhere}')")?.ToString() ?? "";
+
+    private void ReferenceFromAnotherDatabase(string table, string column)
+    {
+        if (table == Kept) Exec($"CREATE UNIQUE INDEX dc_ux ON `{MainDb}`.{Kept} ({column})");
+        Exec($"CREATE DATABASE `{Elsewhere}`");
+        Exec($"CREATE TABLE `{Elsewhere}`.dc_child ({ReferencesTable}`{MainDb}`.{table} ({column})) ENGINE=InnoDB");
+    }
+
+    [TearDown]
+    public void DropTheOtherDatabase()
+    {
+        Exec($"DROP DATABASE IF EXISTS `{Elsewhere}`");
+        Exec($"DROP TABLE IF EXISTS `{MainDb}`.dc_child");
+        Exec($"DROP TABLE IF EXISTS `{MainDb}`.dc_keeper");
+    }
+
+    // The drop named the deploy's own database, so it failed there, or took a key of the same name to an unrelated table. #1106.
+    [Test]
+    public void AKeyInAnotherDatabase_StopsTheDropItWouldPrevent_BeforeAnythingIsDropped([Values(Gone, Kept)] string table, [Values] bool twin, [Values] bool whatIf)
+    {
+        ReferenceFromAnotherDatabase(table, table == Gone ? "id" : "b");
+        if (twin)
+        {
+            Exec($"CREATE TABLE `{MainDb}`.dc_keeper (id INT PRIMARY KEY) ENGINE=InnoDB");
+            Exec($"CREATE TABLE `{MainDb}`.dc_child ({ReferencesTable}dc_keeper (id)) ENGINE=InnoDB");
+        }
+        var keys = KeysNamedDcFk();
+        StopDeclaringColumnBAndTableGone();
+        if (table == Gone) WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a", "b"));
+        else WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+
+        for (var run = 0; run < 2; run++)
+        {
+            var result = Deploy(expectSuccess: false, dropRemovedTables: true, whatIf: whatIf);
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Log.Where(l => l != null), Has.Exactly(1).Contains($"foreign key `dc_fk` on `{Elsewhere}`.`dc_child`, in another database, references it")
+                    .And.Contains(table == Gone ? $"table {Qualified(Gone)} is" : $"column {Qualified(Kept)}.b is"), string.Join("\n", result.Log));
+                Assert.That(result.Log.Where(l => l != null), Has.None.Contains("DROP FOREIGN KEY"));
+                Assert.That(result.Failure?.Error, Does.Contain("A foreign key in another database"));
+                Assert.That(result.Audit.Where(r => r.Action is "destructive" or "dropped" or "wouldDrop"), Is.Empty, result.DescribeAudit());
+                Assert.That(KeysNamedDcFk(), Is.EqualTo(keys), "every key is still there");
+                Assert.That(ColumnExists(Kept, "b"), Is.True);
+                Assert.That(RowCount(Gone), Is.EqualTo(1));
+            });
+        }
+    }
+
+    [Test]
+    public void AKeyInAnotherDatabase_ToAColumnThatStays_StopsNothing()
+    {
+        ReferenceFromAnotherDatabase(Kept, "a");
+        WritePackage("");
+        WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+        WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a"));
+        Deploy(dropRemovedTables: true);
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnExists(Kept, "b"), Is.False);
+            Assert.That(KeysNamedDcFk(), Is.EqualTo($"{Elsewhere}.dc_child to {Kept}"));
+        });
+    }
+
+    [Test]
+    public void ADriftCheck_CountsATableAKeyInAnotherDatabaseReferences()
+    {
+        ReferenceFromAnotherDatabase(Gone, "id");
+        StopDeclaringColumnBAndTableGone();
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["DropTablesRemovedFromProduct"] = "true", ["KindleTheForge"] = "false" });
+        Assert.Multiple(() =>
+        {
+            Assert.That(drift.ExitCode, Is.EqualTo(5), drift.Refusal ?? string.Join("\n", drift.Log));
+            Assert.That(drift.Log.Where(l => l != null), Has.None.Contains("in another database"));
+        });
+    }
+
     private string ValueOfV() => Scalar($"SELECT CAST(v AS CHAR) FROM `{MainDb}`.{Typed}")?.ToString();
 
     private static Dictionary<string, string> Fail => new() { ["Target:DestructiveChangePolicy"] = "fail" };

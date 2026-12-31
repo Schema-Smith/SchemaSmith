@@ -839,6 +839,8 @@ Partition detection is per engine: `sys.partitions` on SQL Server (heap or clust
 
 This is a safety net for the case where a partitioned table was never marked, not the primary mechanism. `PreventDrop` takes precedence and remains the intended way to protect a table from drop-by-absence: a table marked `PreventDrop` never reaches the guard at all -- the drop is skipped, the run succeeds, and the skip is recorded as a line that names the table, says it was `removed from product`, and ends `skipping drop (protected)`.
 
+**MySQL and MariaDB: a foreign key in another database stops the drop.** The server does not drop a table or a column that such a key references, and the key is not SchemaQuench's to remove. When a removed table or column is referenced from another database, the deploy and `--WhatIf` stop with exit code `2` and name the key, its table and its database. The refusal comes before the step drops anything, but the steps before it -- new tables and columns, `Before` scripts -- have run; a re-run converges. Drop that key first, or keep the table or column in the package. A `--Drift` check does not stop: it reports the table or column as drift. A login with no rights on the other database does not see the key: its preview ends with exit code `0`, and its deploy with exit code `2` and the server's own error. The table or column stays.
+
 ---
 
 ## PreventDrop
@@ -994,6 +996,7 @@ guessing:
 
 - It needs roughly **twice the table’s space** while the copy exists.
 - It **holds a lock for the duration of the copy**. On a large table that is not a short operation.
+- **The rebuilt table is without its unique indexes, its check constraints and its own foreign keys until later steps of the same deploy**, on SQL Server and PostgreSQL without its primary key too, and on PostgreSQL without its exclusion constraints. On MariaDB a column's own check (`CheckExpression`) stays in place. A row that breaks one of them is accepted in between, and the deploy then fails because the constraint cannot be created. Stop writes to a table for the whole deploy when it is rebuilt. After a failed deploy that rebuilt a table, check its keys and constraints before writes resume. To repair it, remove the rows that break a key or constraint and deploy again.
 - The old table goes, and everything on it that the deploy cannot make again goes with it: an index, a constraint or a
   trigger the package does not hold. So a rebuild that would lose one is
   [refused](#when-schemaquench-refuses). Declared objects are rebuilt normally, and the scripts that create the table's
@@ -1506,6 +1509,8 @@ A `false` at any tier is sticky — it locks the effective value to `false` for 
 Before this setting existed, the only way to suppress column-drop-by-absence was to disable the entire table-update phase (`UpdateTables: false`), which also prevents column additions, type changes, and everything else the table quench does. `DropColumnsRemovedFromProduct` gives you a narrower knob.
 
 **Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB. The `DropColumnsRemovedFromProduct` column in the parsed-JSON temp tables lets the per-engine `ModifiedTableQuench` procedure apply the table-tier override alongside the resolved env/product/template value — both must permit the drop before SchemaQuench removes a column.
+
+**A foreign key in another database.** On MySQL and MariaDB, a removed column that such a key references stops the deploy, as [a removed table does](#droptablesremovedfromproduct).
 
 **Environment guidance:**
 

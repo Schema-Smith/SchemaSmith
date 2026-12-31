@@ -2744,19 +2744,20 @@ public class ProductQuench
         }
     }
 
-    private void QuenchProductScriptList(IDbCommand destCmd, List<SqlScript> scriptList, string server, bool isBefore)
+    internal void QuenchProductScriptList(IDbCommand destCmd, List<SqlScript> scriptList, string server, bool isBefore)
     {
         var initDb = GetInitDatabase(_product.Platform);
         var serverMsg = string.IsNullOrWhiteSpace(server) ? "" : $"[{server}].";
         var slot = isBefore ? "Before" : "After";
         var failingBatchIndexes = new Dictionary<SqlScript, int>();
+        void WarnOf(IReadOnlyList<string> warnings) { foreach (var warning in warnings) _progressLog.Warn($"{serverMsg}[{initDb}]    {warning}"); }
 
         foreach (var script in scriptList)
         {
             if (IsWhatIfOnly)
             {
                 // The deploy refuses this script and fails; left not done, it is reported below as the deploy reports it.
-                try { if (!IsDrift) DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches, preview: true); }
+                try { if (!IsDrift) WarnOf(DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches, preview: true)); }
                 catch (DataException ex) { script.Error = ex; continue; }
                 catch (InvalidOperationException ex) { script.Error = ex; continue; }
                 _progressLog.Info($"{serverMsg}[{initDb}]    Would Quench {script.LogPath}");
@@ -2771,7 +2772,7 @@ public class ProductQuench
             try
             {
                 script.CheckForUnresolvedTokens(initDb, serverMsg, _progressLog.Warn);
-                DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches);
+                WarnOf(DataScript.Check(destCmd, _product.Platform, script.LogPath, script.Batches));
                 for (var i = 0; i < (_runScriptsTwice ? 2 : 1); i++)
                 {
                     for (var batchIndex = 0; batchIndex < script.Batches.Count; batchIndex++)

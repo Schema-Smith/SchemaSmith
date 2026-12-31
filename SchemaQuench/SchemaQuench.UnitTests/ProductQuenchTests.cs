@@ -2767,6 +2767,20 @@ public class ProductQuenchTests
 
     #endregion
 
+    [TestCase("true")]
+    [TestCase("false")]
+    public void AProductScript_ThatDeletesWithTheTriggersOn_IsWarnedOf(string whatIf) =>
+        WithMinimalSqlServerProductQuench(quench =>
+        {
+            var script = new SqlScript { Name = "Populate t.sql", FilePath = "Populate t.sql" };
+            script.Batches.Add(DatabaseQuenchTests.DeletesWithTheTriggersOn);
+            var command = Substitute.For<System.Data.IDbCommand>();
+
+            quench.QuenchProductScriptList(command, [script], "primary", isBefore: true);
+
+            Assert.That(quench.ProgressLogLines, Has.Exactly(1).Matches<string>(l => l.StartsWith("WARN: ") && l.Contains("turns the table's triggers back on")));
+        }, extraConfig: new Dictionary<string, string> { ["WhatIfONLY"] = whatIf }, platform: Platform.PostgreSQL);
+
     #region Schema-Template Work-Unit Enumeration (Slice 3) — helpers shared with slice 2
 
     /// <summary>
@@ -2779,7 +2793,8 @@ public class ProductQuenchTests
         string secondaryServers = null,
         IReadOnlyDictionary<string, string> extraConfig = null,
         IEnvironment environment = null,
-        string productScriptTokensJson = null)
+        string productScriptTokensJson = null,
+        Platform platform = Platform.SqlServer)
     {
         lock (FactoryContainer.SharedLockObject)
         {
@@ -2794,7 +2809,7 @@ public class ProductQuenchTests
             directory.Exists(schemaPackagePath).Returns(true);
             file.Exists(productPath).Returns(true);
             file.ReadAllText(productPath).Returns(
-                "{ \"Name\": \"TestProduct\", \"Platform\": \"SqlServer\", \"ScriptFolders\": []"
+                "{ \"Name\": \"TestProduct\", \"Platform\": \"" + platform + "\", \"ScriptFolders\": []"
                 + (productScriptTokensJson == null ? "" : ", \"ScriptTokens\": " + productScriptTokensJson)
                 + " }");
 
