@@ -302,6 +302,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: with `OnlineApply` set to `Prefer`, a column change that has to take a key, foreign key or check off runs offline",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: a deploy that changes a column under a schema-bound security policy warns when the template has a memory-optimized table",
       "packageFormat": false
     },

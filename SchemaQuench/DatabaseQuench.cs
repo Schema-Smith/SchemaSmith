@@ -2527,6 +2527,10 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         }
 
         SafeProgressLog("  Quenching scheduled events");
+        // The calls' literals are written for the default reading of a backslash. The events' own statements set the mode each event takes.
+        using var sqlMode = MySqlSessionSettings.UseParseNeutralSqlMode(tableCommand);
+        tableCommand.CommandText = "SET @ss_ev_session_mode = " + (sqlMode.Mode == sqlMode.Original ? "NULL" : $"'{sqlMode.Original}'");
+        tableCommand.ExecuteNonQuery();
         if (DropRemovedEvents) SetEventsDeclaredElsewhere(tableCommand);
         events = MySqlEventBody.Capture(tableCommand, _databaseName, events, gate => GateAllows(tableCommand, gate), SafeProgressLogWarn);
         var whatIf = _whatIfOnly ? 1 : 0;

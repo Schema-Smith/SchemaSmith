@@ -65,6 +65,7 @@ BEGIN
         TimeZone VARCHAR(64),
         SqlMode VARCHAR(1024),
         SqlModeCanonical VARCHAR(2048),
+        SessionMode VARCHAR(2048),
         ShouldApply TINYINT DEFAULT 1,
         Changed TINYINT DEFAULT 0,
         DdlScript LONGTEXT
@@ -117,7 +118,7 @@ BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_LiveEvents (
         RowId INT AUTO_INCREMENT PRIMARY KEY,
         EVENT_NAME VARCHAR(64) NOT NULL,
-        STATUS VARCHAR(20) NOT NULL,
+        STATUS VARCHAR(64) NOT NULL,
         EXECUTE_AT DATETIME NULL,
         LAST_EXECUTED DATETIME NULL
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_general_ci;
@@ -168,27 +169,9 @@ BEGIN
     SELECT CHARACTER_MAXIMUM_LENGTH INTO v_comment_kept FROM INFORMATION_SCHEMA.COLUMNS
      WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'EVENTS' AND COLUMN_NAME = 'EVENT_COMMENT';
 
-    -- Build the CREATE once, so the text that is COMPARED and the text that is EMITTED cannot drift apart.
-    -- Rebuilding the string separately in two places is how an object ends up churning forever.
-    UPDATE _SchemaSmith_Events
-    SET DdlScript = CONCAT(
-        'CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '` ON SCHEDULE ',
-        CASE WHEN ScheduleType = 'AT'
-             THEN CONCAT('AT ''', COALESCE(ExecuteAt, ''), '''')
-             ELSE CONCAT('EVERY ', `Interval`,
-                         CASE WHEN NULLIF(Starts, '') IS NOT NULL THEN CONCAT(' STARTS ''', Starts, '''') ELSE '' END,
-                         CASE WHEN NULLIF(Ends, '') IS NOT NULL THEN CONCAT(' ENDS ''', Ends, '''') ELSE '' END)
-             END,
-        ' ON COMPLETION ', CASE WHEN Preserve = 1 THEN 'PRESERVE' ELSE 'NOT PRESERVE' END,
-        ' ', CASE Status WHEN 'DISABLE' THEN 'DISABLE'
-                         -- MySQL 8.4 deprecates the SLAVE spelling (warning 1287) and 8.0 does not accept REPLICA;
-                         -- MariaDB accepts SLAVE without complaint back to the 10.2 floor.
-                         WHEN 'DISABLE ON SLAVE' THEN IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 804,
-                                                         'DISABLE ON REPLICA', 'DISABLE ON SLAVE')
-                         ELSE 'ENABLE' END,
-        CASE WHEN NULLIF(Comment, '') IS NOT NULL
-             THEN CONCAT(' COMMENT ', QUOTE(LEFT(Comment, COALESCE(v_comment_kept, 2048))), '') ELSE '' END,
-        ' DO ', COALESCE(Definition, ''));
+    -- @ss_ev_session_mode is the mode the caller's session has outside this step, set where that differs from the one the
+    -- step runs under. An event that declares no mode takes it.
+    UPDATE _SchemaSmith_Events SET SessionMode = @ss_ev_session_mode WHERE SqlMode IS NULL;
 
     -- A combination mode (TRADITIONAL, ANSI) is stored as the flags it stands for, so the declared mode is compared as
     -- the server spells it: set on this session, read back, and the session's own put back. Compared as written, an
@@ -211,6 +194,31 @@ BEGIN
             SET v_ModeId = v_ModeNext;
         END LOOP;
     END;
+
+    -- Build the CREATE once, so the text that is COMPARED and the text that is EMITTED cannot drift apart.
+    -- Rebuilding the string separately in two places is how an object ends up churning forever.
+    -- The comment is quoted for the mode the CREATE runs under, which may read a backslash as it is.
+    UPDATE _SchemaSmith_Events
+    SET DdlScript = CONCAT(
+        'CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '` ON SCHEDULE ',
+        CASE WHEN ScheduleType = 'AT'
+             THEN CONCAT('AT ''', COALESCE(ExecuteAt, ''), '''')
+             ELSE CONCAT('EVERY ', `Interval`,
+                         CASE WHEN NULLIF(Starts, '') IS NOT NULL THEN CONCAT(' STARTS ''', Starts, '''') ELSE '' END,
+                         CASE WHEN NULLIF(Ends, '') IS NOT NULL THEN CONCAT(' ENDS ''', Ends, '''') ELSE '' END)
+             END,
+        ' ON COMPLETION ', CASE WHEN Preserve = 1 THEN 'PRESERVE' ELSE 'NOT PRESERVE' END,
+        ' ', CASE Status WHEN 'DISABLE' THEN 'DISABLE'
+                         -- MySQL 8.4 deprecates the SLAVE spelling (warning 1287) and 8.0 does not accept REPLICA;
+                         -- MariaDB accepts SLAVE without complaint back to the 10.2 floor.
+                         WHEN 'DISABLE ON SLAVE' THEN IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 804,
+                                                         'DISABLE ON REPLICA', 'DISABLE ON SLAVE')
+                         ELSE 'ENABLE' END,
+        CASE WHEN NULLIF(Comment, '') IS NOT NULL
+             THEN CONCAT(' COMMENT ', IF(FIND_IN_SET('NO_BACKSLASH_ESCAPES', COALESCE(SqlModeCanonical, SessionMode, '')) > 0,
+                                         CONCAT('''', REPLACE(LEFT(Comment, COALESCE(v_comment_kept, 2048)), '''', ''''''), ''''),
+                                         QUOTE(LEFT(Comment, COALESCE(v_comment_kept, 2048)))), '') ELSE '' END,
+        ' DO ', COALESCE(Definition, ''));
 
     -- The caller fills this from SHOW CREATE EVENT, which a procedure cannot read; an event it does not list is compared
     -- with the catalog's text. Dropped below, so a later call never compares with this call's bodies.
@@ -270,10 +278,10 @@ BEGIN
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND NULLIF(TimeZone, '') IS NOT NULL;
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT Id * 100 + 22, 'SET @ss_saved_sql_mode = @@SESSION.sql_mode'
-              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND SqlMode IS NOT NULL;
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND COALESCE(SqlMode, SessionMode) IS NOT NULL;
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
-            SELECT Id * 100 + 23, CONCAT('SET SESSION sql_mode = ', QUOTE(SqlMode), '')
-              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND SqlMode IS NOT NULL;
+            SELECT Id * 100 + 23, CONCAT('SET SESSION sql_mode = ', QUOTE(COALESCE(SqlMode, SessionMode)), '')
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND COALESCE(SqlMode, SessionMode) IS NOT NULL;
 
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT Id * 100 + 25, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '`')
@@ -288,7 +296,7 @@ BEGIN
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND NULLIF(TimeZone, '') IS NOT NULL;
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
             SELECT Id * 100 + 41, 'SET SESSION sql_mode = @ss_saved_sql_mode'
-              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND SqlMode IS NOT NULL;
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND COALESCE(SqlMode, SessionMode) IS NOT NULL;
 
         -- Ownership AFTER the create, so a failed create never leaves a claim on an event that does not
         -- exist. Recorded for every declared event, not only changed ones, so adopting one that already

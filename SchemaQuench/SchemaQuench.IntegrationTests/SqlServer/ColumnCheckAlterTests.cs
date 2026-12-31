@@ -40,13 +40,13 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
     /// <param name="type">The column's type.</param>
     /// <param name="named">The named check's expression, or null for none.</param>
     /// <param name="column">The check written on the column, or null for none.</param>
-    /// <param name="online">OnlineApply Prefer on the table.</param>
-    private void WriteTable(string type, string named, string column, bool online = false)
+    /// <param name="online">The table's OnlineApply, or null for none.</param>
+    private void WriteTable(string type, string named, string column, string online = null)
     {
         var columnCheck = column == null ? "" : $", \"CheckExpression\": \"{column}\"";
         var checks = named == null ? "" : $", \"CheckConstraints\": [ {{ \"Name\": \"[{Named}]\", \"Expression\": \"{named}\" }} ]";
         WriteFile("Tables", Table + ".json", $$"""
-            { "Schema": "[dbo]", "Name": "[{{Table}}]",{{(online ? " \"OnlineApply\": \"Prefer\"," : "")}}
+            { "Schema": "[dbo]", "Name": "[{{Table}}]",{{(online == null ? "" : $" \"OnlineApply\": \"{online}\",")}}
               "Columns": [ { "Name": "[id]", "DataType": "INT", "Nullable": false },
                            { "Name": "[v]", "DataType": "{{type}}", "Nullable": false{{columnCheck}} } ],
               "Indexes": [ { "Name": "[pk_{{Table}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ]{{checks}} }
@@ -104,34 +104,39 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
         });
     }
 
-    // An online column change runs outside the step's transaction, so the declared check cannot go back in one with it:
-    // rows it refuses must stop the change before anything is dropped.
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Online_AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck(bool named)
+    // Under Require the change runs online, outside a transaction, so rows the declared check refuses must stop it before
+    // anything is dropped. Under Prefer the change and its check are one transaction, which goes back whole.
+    [TestCase(true, "Require")]
+    [TestCase(false, "Require")]
+    [TestCase(true, "Prefer")]
+    [TestCase(false, "Prefer")]
+    public void Online_AColumnChange_WithACheckTheRowsBreak_KeepsTheColumnAndTheOldCheck(bool named, string online)
     {
         DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
-        WriteTable("DECIMAL(12,2)", named ? "[v] > 10" : null, named ? null : "[v] > 10", online: true);
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 10" : null, named ? null : "[v] > 10", online: online);
 
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
             Assert.That(run.Failure, Is.Not.Null, "the row breaks the declared check: " + string.Join(" | ", run.Log));
-            Assert.That(run.Log, Has.Some.Contains((named ? $"Check constraint [dbo].[{Table}].[{Named}]" : $"Check on column [dbo].[{Table}].[v]") +
-                                                   " as declared: 1 row(s) break it"), "the log names the check and the count");
+            if (online == "Require")
+                Assert.That(run.Log, Has.Some.Contains((named ? $"Check constraint [dbo].[{Table}].[{Named}]" : $"Check on column [dbo].[{Table}].[v]") +
+                                                       " as declared: 1 row(s) break it"), "the log names the check and the count");
             Assert.That(Precision(), Is.EqualTo(9), "the column is as it was");
             Assert.That(Checks(), Is.EqualTo("([v]>(0))"), "and so is its check");
             Assert.That(Refused($"INSERT INTO {Qualified} (id, v) VALUES (2, -1)"), Is.True, "which still refuses a row");
         });
     }
 
-    [TestCase(true)]
-    [TestCase(false)]
-    public void Online_AColumnChange_WithACheckTheRowsFit_AltersTheColumnAndPutsTheDeclaredCheckOn(bool named)
+    [TestCase(true, "Require")]
+    [TestCase(false, "Require")]
+    [TestCase(true, "Prefer")]
+    [TestCase(false, "Prefer")]
+    public void Online_AColumnChange_WithACheckTheRowsFit_AltersTheColumnAndPutsTheDeclaredCheckOn(bool named, string online)
     {
         DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
-        WriteTable("DECIMAL(12,2)", named ? "[v] > 1" : null, named ? null : "[v] > 1", online: true);
+        WriteTable("DECIMAL(12,2)", named ? "[v] > 1" : null, named ? null : "[v] > 1", online: online);
 
         Deploy();
 

@@ -391,7 +391,9 @@ public class ForgeKindlerTests
         // +1 on SQL Server = RecordForeignKeysComingOff (the keys a column or index change takes off, put back when the deploy fails).
         // +2 on SQL Server = MirrorSuspendedHistory and ScriptPoliciesOverColumns (each used by two steps that replace columns).
         // +2 on SQL Server and PostgreSQL = KeepUndeclaredProtections and KeepUndeclaredPrimaryKeys (what a package leaves out stays as it is).
-        Assert.That(sqlServer.Length, Is.EqualTo(105));
+        // +4 on SQL Server = fn_ColumnOnlyWidens, ListWhatColumnChangesTakeOff, ScriptLiveIndexes and PutBackAfterColumnChanges (a key a column
+        //   change takes off goes back in one transaction with it).
+        Assert.That(sqlServer.Length, Is.EqualTo(109));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns

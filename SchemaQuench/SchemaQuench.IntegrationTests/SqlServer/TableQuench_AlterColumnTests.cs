@@ -492,7 +492,7 @@ public class TableQuench_AlterColumnTests : BaseTableQuenchTests
                     "Name": "[TypeAndOption]",
                     "Columns": [
                         {"Name": "[Id]", "DataType": "BIGINT IDENTITY(1, 1)", "Nullable": false},
-                        {"Name": "[Email]", "DataType": "VARCHAR(20)", "Nullable": true},
+                        {"Name": "[Email]", "DataType": "VARCHAR(20)", "Nullable": true, "DataMaskFunction": ""},
                         {"Name": "[Rg]", "DataType": "UNIQUEIDENTIFIER ROWGUIDCOL", "Nullable": false},
                         {"Name": "[Note]", "DataType": "VARCHAR(20)", "Nullable": true, "DataMaskFunction": "default()"}
                     ],

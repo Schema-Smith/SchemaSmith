@@ -52,6 +52,8 @@ BEGIN
     SELECT [ChildSchema], [ChildTable], [KeyName], [ParentSchema], [ParentTable], [ChildColumnNames],
            [ReferencedColumnNames], [DeleteAction], [UpdateAction], [NotForReplication], [WasTrusted], [WasEnabled], [Declared], [Declared]
       FROM #ChangeSetAsideKeys
+  IF OBJECT_ID('tempdb..#ColumnPassForeignKeys') IS NOT NULL
+    INSERT #ColumnPassForeignKeys ([ChildSchema], [ChildTable], [KeyName]) SELECT [ChildSchema], [ChildTable], [KeyName] FROM #ChangeSetAsideKeys
   IF OBJECT_ID('tempdb..#SchemaSmithSetAsideThisRun') IS NOT NULL
   BEGIN
     DELETE m FROM #SchemaSmithSetAsideThisRun m

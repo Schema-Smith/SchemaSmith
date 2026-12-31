@@ -1233,11 +1233,20 @@ system-versioned, memory-optimized, has change tracking or merge replication, or
 column change in a deploy that changes a column under a schema-bound security policy, because the policy comes off and
 back in one transaction with them.
 
+A key, unique index, foreign key or check on the column may have to come off for the change too, and the two settings
+differ there:
+
+- **`Prefer` keeps the rule on.** It comes off and goes back in one transaction with the change, so the change runs
+  offline and holds the table. The log line ends `(offline: …)` with the reason. When this happens to one table, the
+  other `Prefer` tables whose columns change in that deploy run offline too.
+- **`Require` keeps the table free.** The change runs online, and the rule is off until the steps after it put it back. A
+  row it refuses can get in meanwhile, and the deploy then fails. The deploy and its preview log a warning that names
+  each rule that is off, which counts under `--ExitNonZeroOnWarning`.
+
 Everything else runs as written, under `Require` too. A check constraint or foreign key added to an existing table
 scans it to check the rows, and SQL Server has no online form for either: its log line ends
-`(not covered by OnlineApply)` and its summary row's `mode` is `notCovered`. A check on a column that changes online is
-dropped before the change and put back after it, outside a transaction, because an online change cannot share one without
-blocking the table. So the deploy first counts the stored rows each declared check on that column would refuse. If any
+`(not covered by OnlineApply)` and its summary row's `mode` is `notCovered`. Before a column changes online, the deploy
+first counts the stored rows each declared check on that column would refuse. If any
 row fails, the deploy stops with exit code `2` before anything is changed, and the log names each check with its count.
 
 ### OnlineApplyMaxDuration

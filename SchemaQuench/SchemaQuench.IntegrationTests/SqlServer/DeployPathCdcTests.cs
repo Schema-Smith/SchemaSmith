@@ -394,17 +394,22 @@ public class DeployPathCdcTests : DeployPathScenarioFixture
     {
         RunScenario("DeployCdcIdxCx", setupDatabase: CdcTestDatabase.EnableWithJobs, (deploy, db, cmd) =>
         {
-            deploy(CdcTable(enableCdc: true, extraColumn: false));
+            // Not a primary key: a clustered one the package leaves out is kept, and refused by a message of its own.
+            cmd.CommandText = """
+                CREATE TABLE dbo.DeployProbe (Id INT NOT NULL, A INT NULL);
+                CREATE UNIQUE CLUSTERED INDEX UX_ByHand ON dbo.DeployProbe (Id);
+                EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'DeployProbe', @role_name = NULL, @index_name = N'UX_ByHand', @supports_net_changes = 1;
+                """;
+            cmd.ExecuteNonQuery();
 
             _nextDeployFails = true;
-            deploy(CdcTable(enableCdc: true, extraColumn: false, primaryKey: false, clusteredIndexColumn: "[A]",
-                            tableExtra: "\"DropIndexesRemovedFromProduct\": false,"));
+            deploy(CdcTable(enableCdc: null, extraColumn: false, primaryKey: false, clusteredIndexColumn: "[A]"));
             var logged = _progressLog.ReceivedCalls().Concat(_errorLog.ReceivedCalls())
                 .Select(c => c.GetArguments().FirstOrDefault()?.ToString() ?? "");
-            Assert.That(logged.Any(m => m.Contains("[PK_DeployProbe] (dropped, named by dbo_DeployProbe)")), Is.True,
+            Assert.That(logged.Any(m => m.Contains("[UX_ByHand] (dropped, named by dbo_DeployProbe)")), Is.True,
                 "refused by its own message before the clustered index is displaced");
-            cmd.CommandText = "SELECT COUNT(*) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.DeployProbe') AND [name] = 'PK_DeployProbe'";
-            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1), "the primary key must still be there");
+            cmd.CommandText = "SELECT COUNT(*) FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.DeployProbe') AND [name] = 'UX_ByHand'";
+            Assert.That(Convert.ToInt32(cmd.ExecuteScalar()), Is.EqualTo(1), "the index must still be there");
         });
     }
 
