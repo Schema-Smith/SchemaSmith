@@ -38,6 +38,22 @@ public class ModuleTrialTests
         });
     }
 
+    [TestCase("CREATE TRIGGER g BEFORE INSERT ON t FOR EACH ROW SET NEW.a = 1", "CREATE TRIGGER `SchemaSmith_Check` BEFORE INSERT ON `SchemaSmith_Check` FOR EACH ROW SET NEW.a = 1", null)]
+    [TestCase("CREATE DEFINER=`o`@`%` TRIGGER `g` AFTER UPDATE ON `d` . `t on` FOR EACH ROW INSERT INTO `t on` VALUES (1)",
+        "CREATE DEFINER=`o`@`%` TRIGGER `SchemaSmith_Check` AFTER UPDATE ON `SchemaSmith_Check` FOR EACH ROW INSERT INTO `t on` VALUES (1)", null)]
+    [TestCase("CREATE TRIGGER g BEFORE INSERT ON t /* ON x */ FOR EACH ROW\nPRECEDES `o``g` SET NEW.a = 1", "CREATE TRIGGER `SchemaSmith_Check` BEFORE INSERT ON `SchemaSmith_Check` /* ON x */ FOR EACH ROW\n SET NEW.a = 1", "o`g")]
+    [TestCase("CREATE TRIGGER g BEFORE INSERT ON t FOR EACH ROW follows o BEGIN SET NEW.a = 1; END", "CREATE TRIGGER `SchemaSmith_Check` BEFORE INSERT ON `SchemaSmith_Check` FOR EACH ROW  BEGIN SET NEW.a = 1; END", "o")]
+    public void ATrigger_CanBeTriedOnACopyOfItsTable_WithoutThePlaceItTakes(string create, string onCopy, string placedBy)
+    {
+        var step = Of(Delimited("TRIGGER", "g", create)).Steps.Single(s => s.Creates != null);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(step.Copied.Text, Is.EqualTo(onCopy));
+            Assert.That(step.Copied.PlacedBy, Is.EqualTo(placedBy));
+        });
+    }
+
     [Test]
     public void AScriptInOneBatch_LeavesOutWhatFollowsTheCreate()
     {

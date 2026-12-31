@@ -19,7 +19,11 @@ public sealed class ModuleTrial
     /// <param name="Text">The statement as the script has it.</param>
     /// <param name="Creates">The kind of module the statement creates; null for a SET.</param>
     /// <param name="Renamed">The CREATE under <see cref="Name"/>; null when its text cannot be told from what follows it.</param>
-    public sealed record Step(string Text, ModuleKind? Creates = null, string Renamed = null);
+    /// <param name="Copied">A trigger's CREATE under <see cref="Name"/> on a table of that name too; null for anything else.</param>
+    public sealed record Step(string Text, ModuleKind? Creates = null, string Renamed = null, CopyTrial Copied = null);
+
+    /// <param name="PlacedBy">The trigger it FOLLOWS or PRECEDES, which is not on the copy and is left out of the CREATE; null for none.</param>
+    public sealed record CopyTrial(string Text, string Timing, string Event, string PlacedBy);
 
     public ModuleScriptIdentity Module { get; private init; }
     public IReadOnlyList<Step> Steps { get; private init; }
@@ -30,6 +34,9 @@ public sealed class ModuleTrial
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex OracleDeclarations = new(@"\b(?:AS|IS|DECLARE)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex OrReplace = new(@"\bOR\s+REPLACE\s+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+    private static readonly Regex TriggerHead = new(
+        $@"\G\s*(?<timing>\w+)\s+(?<event>\w+)\s+ON\s+(?<table>{ModuleScriptIdentity.MySqlToken}(?:\s*\.\s*{ModuleScriptIdentity.MySqlToken})?)\s+FOR\s+EACH\s+ROW\b(?:\s+(?<place>(?:FOLLOWS|PRECEDES)\s+(?<other>{ModuleScriptIdentity.MySqlToken})))?",
+        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
     private static readonly Regex PackageEnd = new(@"\bEND\b[^;]*;?\s*\z", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     /// <summary>
@@ -121,8 +128,21 @@ public sealed class ModuleTrial
             && Regex.Match(scan, $@"\bEND\s+(?:[^\s;]+\s*\.\s*)?(?<name>{quoted})\s*;?\s*\z", options) is { Success: true } last)
             renamed = Splice(renamed, last.Groups["name"].Index, last.Groups["name"].Length);
         renamed = Splice(renamed, create.NameStart, create.NameLength);
-        return new Step(over.Trim(), create.Kind, OrReplace.Replace(renamed[..create.NameStart], "", 1).TrimStart() + renamed[create.NameStart..].TrimEnd());
+        return new Step(over.Trim(), create.Kind, WithoutOrReplace(renamed, create.NameStart),
+            create.Kind == ModuleKind.Trigger && TriggerHead.Match(scan, create.NameStart + create.NameLength) is { Success: true } head ? OnCopy(text, create.NameStart, create.NameLength, head) : null);
     }
+
+    private static string WithoutOrReplace(string text, int nameStart) => OrReplace.Replace(text[..nameStart], "", 1).TrimStart() + text[nameStart..].TrimEnd();
+
+    private static CopyTrial OnCopy(string text, int nameStart, int nameLength, Match head)
+    {
+        var (table, place, other) = (head.Groups["table"], head.Groups["place"], head.Groups["other"]);
+        if (place.Success) text = text.Remove(place.Index, place.Length);
+        text = Splice(Splice(text, table.Index, table.Length), nameStart, nameLength);
+        return new CopyTrial(WithoutOrReplace(text, nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
+    }
+
+    private static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
 
     private static string Splice(string text, int at, int length) => $"{text[..at]}`{Name}`{text[(at + length)..]}";
 }

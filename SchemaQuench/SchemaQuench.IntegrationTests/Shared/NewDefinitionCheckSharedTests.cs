@@ -54,7 +54,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         foreach (var name in new[] { "ndc_p", "ndc_é", Trial }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
         foreach (var name in new[] { "ndc_f", Trial }) Exec($"DROP FUNCTION IF EXISTS `{name}`");
         Exec("DROP EVENT IF EXISTS `ndc_e`");
-        Exec("DROP TABLE IF EXISTS `ndc_t`, `ndc_log`");
+        Exec($"DROP TABLE IF EXISTS `ndc_t`, `ndc_log`, `{Trial}`");
         Exec($"DROP USER IF EXISTS '{Account}'@'%'");
         Exec("DELETE FROM SchemaSmith_ScriptStamp WHERE ScriptPath LIKE '%ndc\\_%' OR ScriptPath LIKE 'SchemaSmith\\_Check%'");
     }
@@ -374,14 +374,16 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
     }
 
     /// <summary>What an account that cannot lock the table gets for a trigger naming a column the table lacks.</summary>
-    protected DeployResult DeployAnUnknownColumnWithoutTheLockRight(out string before)
+    protected DeployResult DeployAnUnknownColumnWithoutTheLockRight(out string before) => DeployWithoutTheLockRight(UnknownColumn, out before);
+
+    protected DeployResult DeployWithoutTheLockRight(string definition, out string before)
     {
         DeclareTrigger(Good);
         Deploy();
         before = Live("TRIGGER", "ndc_g");
         Exec($"GRANT ALL ON `{MainDb}`.* TO '{Account}'@'%'");
         Exec($"REVOKE LOCK TABLES ON `{MainDb}`.* FROM '{Account}'@'%'");
-        DeclareTrigger(UnknownColumn);
+        DeclareTrigger(definition);
         return Deploy(expectSuccess: false, login: (Account, Password));
     }
 
