@@ -199,7 +199,7 @@ BEGIN
             IF v_SaRecorded > 0 AND v_SaChildExists > 0 AND v_SaKeyExists > 0 AND v_SaPutBack > 0 AND v_SaRemoved = 0 THEN
                 -- After a failure the record is left for the next deploy: this one has failed already.
                 IF p_AfterFailure = 0 THEN
-                    CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaRowsBreak, v_SaQuery);
+                    CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, NULL, NULL, NULL, NULL, v_SaRowsBreak, v_SaQuery);
                     SELECT COUNT(*) > 0 INTO v_SaDeclared FROM _SchemaSmith_ForeignKeys f
                      WHERE SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey AND f.TableKey = SchemaSmith_IdentifierKey(v_SaChildTable) AND f.KeyNameKey = SchemaSmith_NameKeyCI(v_SaKeyName);
                     IF v_SaRowsBreak = 0 THEN
@@ -257,6 +257,26 @@ BEGIN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), @exec_sql);
                     INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
                     VALUES (CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'wouldCreate');
+                    -- The deploy adds a declared key with its rows checked, and puts any other back over them. A key the package
+                    -- declares over other columns is not this one, and is left out.
+                    SELECT COUNT(*) INTO v_SaDeclared FROM _SchemaSmith_ForeignKeys f
+                     WHERE SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey AND f.TableKey = SchemaSmith_IdentifierKey(v_SaChildTable) AND f.KeyNameKey = SchemaSmith_NameKeyCI(v_SaKeyName);
+                    IF v_SaDeclared = 0 OR EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                                                    WHERE f.TableKey = SchemaSmith_IdentifierKey(v_SaChildTable) AND f.KeyNameKey = SchemaSmith_NameKeyCI(v_SaKeyName)
+                                                      AND f.RelatedTableKey = SchemaSmith_IdentifierKey(v_SaParentTable)
+                                                      AND LOWER(REPLACE(REPLACE(f.Columns, '`', ''), ' ', '')) = LOWER(REPLACE(REPLACE(v_SaChildColumns, '`', ''), ' ', ''))
+                                                      AND LOWER(REPLACE(REPLACE(f.RelatedColumns, '`', ''), ' ', '')) = LOWER(REPLACE(REPLACE(v_SaRefColumns, '`', ''), ' ', ''))) THEN
+                        CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaChildNames, v_SaRefNames, v_SaRowsBreak, v_SaQuery);
+                        IF v_SaRowsBreak = 1 THEN
+                            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                            VALUES (CONNECTION_ID(), CONCAT('WARNING: ', IF(v_SaDeclared > 0, 'The deploy would fail. Foreign key ', 'The deploy would put back foreign key '), v_SaLabel,
+                                    IF(v_SaDeclared > 0, ' cannot go back over stored rows that have no matching row in ', ' over stored rows that have no matching row in '),
+                                    v_SaParentSchema, '.', v_SaParentTable, '. Correct them. To find them: ', v_SaQuery, ';'));
+                        ELSEIF v_SaRowsBreak = 2 THEN
+                            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                            VALUES (CONNECTION_ID(), CONCAT('WARNING: The stored rows of foreign key ', v_SaLabel, ' could not be read. To find rows it would refuse: ', v_SaQuery, ';'));
+                        END IF;
+                    END IF;
                 ELSE
                     SET v_SaThisFailed = 0;
                     BEGIN
@@ -275,7 +295,7 @@ BEGIN
                         DEALLOCATE PREPARE stmt;
                         SET SESSION foreign_key_checks = v_SavedChecks;
                         -- Looked at with the key in force, when no more such rows can come.
-                        CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaRowsBreak, v_SaQuery);
+                        CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, NULL, NULL, NULL, NULL, v_SaRowsBreak, v_SaQuery);
                         IF v_SaRowsBreak = 0 THEN
                             DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
                         ELSE

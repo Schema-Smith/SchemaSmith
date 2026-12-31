@@ -19,11 +19,12 @@ public sealed class ModuleTrial
     /// <param name="Text">The statement as the script has it.</param>
     /// <param name="Creates">The kind of module the statement creates; null for a SET.</param>
     /// <param name="Renamed">The CREATE under <see cref="Name"/>; null when its text cannot be told from what follows it.</param>
-    /// <param name="Copied">A trigger's CREATE under <see cref="Name"/> on a table of that name too; null for anything else.</param>
+    /// <param name="Copied">A trigger's CREATE under <see cref="Name"/> on a copy of its table; null for anything else.</param>
     public sealed record Step(string Text, ModuleKind? Creates = null, string Renamed = null, CopyTrial Copied = null);
 
+    /// <param name="On">The CREATE on a table of the name given.</param>
     /// <param name="PlacedBy">The trigger it FOLLOWS or PRECEDES, which is not on the copy and is left out of the CREATE; null for none.</param>
-    public sealed record CopyTrial(string Text, string Timing, string Event, string PlacedBy);
+    public sealed record CopyTrial(Func<string, string> On, string Timing, string Event, string PlacedBy);
 
     public ModuleScriptIdentity Module { get; private init; }
     public IReadOnlyList<Step> Steps { get; private init; }
@@ -138,11 +139,10 @@ public sealed class ModuleTrial
     {
         var (table, place, other) = (head.Groups["table"], head.Groups["place"], head.Groups["other"]);
         if (place.Success) text = text.Remove(place.Index, place.Length);
-        text = Splice(Splice(text, table.Index, table.Length), nameStart, nameLength);
-        return new CopyTrial(WithoutOrReplace(text, nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
+        return new CopyTrial(copy => WithoutOrReplace(Splice(Splice(text, table.Index, table.Length, copy), nameStart, nameLength), nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
     }
 
     private static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
 
-    private static string Splice(string text, int at, int length) => $"{text[..at]}`{Name}`{text[(at + length)..]}";
+    private static string Splice(string text, int at, int length, string name = Name) => $"{text[..at]}`{name}`{text[(at + length)..]}";
 }

@@ -1014,7 +1014,17 @@ BEGIN
 
     -- A table rebuild above set aside the keys that reference it (RebuildTable). One on this product's own table that the
     -- package does not declare would be dropped here had the rebuild not taken it first, so it is not put back.
-    IF NOT p_WhatIf AND p_DropForeignKeysRemovedFromProduct THEN
+    DROP TABLE IF EXISTS pg_temp.temp_setaside_given_up;
+    IF p_WhatIf AND p_DropForeignKeysRemovedFromProduct THEN
+      CREATE TEMPORARY TABLE temp_setaside_given_up AS
+        SELECT sa."ChildSchema", sa."ChildTable", sa."KeyName"
+          FROM "SchemaSmith"."RebuildSetAsideForeignKeys" sa
+          JOIN temp_tables tt ON tt."Schema" = sa."ChildSchema" AND tt."Name" = sa."ChildTable"
+         WHERE COALESCE(tt."DropForeignKeysRemovedFromProduct", TRUE)
+           AND NOT COALESCE(sa."IsPeriod", FALSE)
+           AND NOT EXISTS (SELECT 1 FROM temp_fks fk2
+                            WHERE fk2."TableSchema" = tt."Schema" AND fk2."TableName" = tt."Name" AND fk2."Name" = sa."KeyName");
+    ELSIF p_DropForeignKeysRemovedFromProduct THEN
       DELETE FROM "SchemaSmith"."RebuildSetAsideForeignKeys" sa
        USING temp_tables tt
        WHERE tt."Schema" = sa."ChildSchema" AND tt."Name" = sa."ChildTable"

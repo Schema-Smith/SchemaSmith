@@ -101,6 +101,29 @@ gate: BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateDefined;
     END IF;
 
+    -- A generated column declared as it is, over a column that goes, holds that column (error 3108, on MariaDB 1901):
+    -- whatever the policy, the step stops before it changes anything. One declared with another expression is replaced. The
+    -- server lists no such dependency, but writes each column of the expression in backticks.
+    IF p_DropColumns = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_Destructive WHERE Kind = 'column drop') THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse the column change: ', '  Refused: '), 'column ', d.ObjectName, ' is no longer in the package, but generated column ',
+                                       isc.COLUMN_NAME, ', which the package declares, reads it. Keep the column in the package, or change or remove the generated one')
+          FROM _SchemaSmith_Destructive d
+          JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = d.TableKey
+          JOIN _SchemaSmith_Columns c ON c.TableKey = isc.TableKey AND c.ColumnKey = isc.ColumnKey
+         WHERE d.Kind = 'column drop' AND IFNULL(isc.GENERATION_EXPRESSION, '') != '' AND IFNULL(TRIM(c.GeneratedExpression), '') != ''
+           AND LOCATE(LOWER(SchemaSmith_SafeBacktickWrap(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2))), LOWER(isc.GENERATION_EXPRESSION)) > 0
+           AND (CAST(TRIM(isc.GENERATION_EXPRESSION) AS BINARY) = CAST(TRIM(c.GeneratedExpression) AS BINARY)
+                OR CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) = CAST(TRIM(c.GeneratedExpression) AS BINARY)
+                OR SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), 'COLUMN', SchemaSmith_StripBacktickWrapping(c.ColumnName),
+                                                      'generated', c.GeneratedExpression, isc.GENERATION_EXPRESSION) = 1);
+        IF ROW_COUNT() > 0 AND p_WhatIf = 0 THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
+            -- Keep < 128 chars, as below.
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A generated column reads a column this step would drop; nothing in it was dropped. See the log.';
+        END IF;
+    END IF;
+
     -- A foreign key in another database holds what it references, and is not this deploy's to drop: refuse by name before
     -- this step drops anything, in a preview too (#1106). A drift check only counts the change. This read covers every
     -- database on the server, so it runs only when there is something to drop.

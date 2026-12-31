@@ -25,7 +25,7 @@ BEGIN
             @v_RsChildNames NVARCHAR(MAX), @v_RsRefNames NVARCHAR(MAX), @v_RsDelete NVARCHAR(60), @v_RsUpdate NVARCHAR(60), @v_RsNfr BIT,
             @v_RsTrusted BIT, @v_RsEnabled BIT, @v_RsChild NVARCHAR(300), @v_RsParent NVARCHAR(300), @v_RsSql NVARCHAR(MAX), @v_RsFailed NVARCHAR(MAX),
             @v_RsThisRun BIT, @v_RsRecordedUntrusted BIT, @v_RsRecordedDisabled BIT, @v_RsStronger NVARCHAR(MAX), @v_RsRecovered NVARCHAR(40), @v_RsProblem NVARCHAR(400), @v_RsChildCols NVARCHAR(MAX), @v_RsRefCols NVARCHAR(MAX), @v_RsLabel NVARCHAR(600), @v_RsForDelivery BIT,
-            @v_RsLock INT, @v_RsNotValidated NVARCHAR(MAX)
+            @v_RsLock INT, @v_RsNotValidated NVARCHAR(MAX), @v_RsFrom NVARCHAR(MAX), @v_RsBreaks INT, @v_RsDeclared BIT, @v_RsAdded BIT, @v_RsGivenUp BIT
     DECLARE @v_RsColumns TABLE ([Side] CHAR(1) NOT NULL, [Ordinal] INT NULL, [Name] NVARCHAR(4000) NULL)
     -- A record this run did not write may be another deploy's that is still running: every deploy that sets keys aside holds
     -- a shared lock from before it records them until its own foreign-key pass ends (RebuildTable), and puts them back
@@ -72,7 +72,13 @@ BEGIN
           IF @v_RsLock < 0 SET @v_RsOthersLive = 1
         END
       END
-      IF @v_RsThisRun = 0 AND @v_RsOthersLive = 1
+      -- The deploy forgets these in ModifiedTableQuench; a preview has them listed there.
+      SET @v_RsGivenUp = 0
+      IF @WhatIf = 1 AND OBJECT_ID('tempdb..#SchemaSmithSetAsideGivenUp') IS NOT NULL
+        SELECT @v_RsGivenUp = 1 FROM #SchemaSmithSetAsideGivenUp g WHERE g.[ChildSchema] = @v_RsSchema AND g.[ChildTable] = @v_RsTable AND g.[KeyName] = @v_RsKey
+      IF @v_RsGivenUp = 1
+        RAISERROR('  Not restoring foreign key %s, which the package does not declare', 10, 100, @v_RsLabel) WITH NOWAIT
+      ELSE IF @v_RsThisRun = 0 AND @v_RsOthersLive = 1
       BEGIN
         DECLARE @v_RsWhile NVARCHAR(40)
         SET @v_RsWhile = CASE WHEN @v_RsForDelivery = 1 THEN 'writing table data' ELSE 'rebuilding a table' END
@@ -151,6 +157,41 @@ BEGIN
           IF @v_RsStronger IS NOT NULL RAISERROR('%s', 10, 100, @v_RsStronger) WITH NOWAIT
           INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
             VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldCreate', CASE WHEN @v_RsStronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END)
+          -- The deploy adds the key with its rows checked, so the preview looks at them. Not for a key declared as not
+          -- validated, nor for one the package declares over other columns, which is not this one.
+          SELECT @v_RsDeclared = 0, @v_RsAdded = 0
+          SELECT @v_RsDeclared = 1,
+                 @v_RsAdded = CASE WHEN COALESCE(f.[Validated], 1) = 1
+                                    AND OBJECT_ID(f.[RelatedTableSchema] + '.' + f.[RelatedTable]) = OBJECT_ID(@v_RsParent)
+                                    AND REPLACE(REPLACE(REPLACE(f.[Columns], '[', ''), ']', ''), ' ', '') = REPLACE(REPLACE(REPLACE(@v_RsChildCols, '[', ''), ']', ''), ' ', '') COLLATE DATABASE_DEFAULT
+                                    AND REPLACE(REPLACE(REPLACE(f.[RelatedColumns], '[', ''), ']', ''), ' ', '') = REPLACE(REPLACE(REPLACE(@v_RsRefCols, '[', ''), ']', ''), ' ', '') COLLATE DATABASE_DEFAULT
+                                   THEN 1 ELSE 0 END
+            FROM #ForeignKeys f
+           WHERE SchemaSmith.fn_StripBracketWrapping(f.[Schema]) = @v_RsSchema COLLATE DATABASE_DEFAULT AND SchemaSmith.fn_StripBracketWrapping(f.[TableName]) = @v_RsTable COLLATE DATABASE_DEFAULT
+             AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = @v_RsKey COLLATE DATABASE_DEFAULT
+          IF @v_RsDeclared = 0 OR @v_RsAdded = 1
+          BEGIN
+            SET @v_RsFrom = ' FROM ' + @v_RsChild + ' c WHERE ' +
+                            STUFF((SELECT ' AND c.' + QUOTENAME(c.[Name]) + ' IS NOT NULL' FROM @v_RsColumns c WHERE c.[Side] = 'C' ORDER BY c.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 5, '') +
+                            ' AND NOT EXISTS (SELECT 1 FROM ' + @v_RsParent + ' p WHERE ' +
+                            STUFF((SELECT ' AND p.' + QUOTENAME(r.[Name]) + ' = c.' + QUOTENAME(c.[Name]) FROM @v_RsColumns c JOIN @v_RsColumns r ON r.[Side] = 'R' AND r.[Ordinal] = c.[Ordinal]
+                                    WHERE c.[Side] = 'C' ORDER BY c.[Ordinal] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 5, '') + ')'
+            SET @v_RsBreaks = 2
+            SET @v_RsSql = 'SELECT @breaks = CASE WHEN EXISTS (SELECT 1' + @v_RsFrom + ') THEN 1 ELSE 0 END'
+            BEGIN TRY
+              EXEC sp_executesql @v_RsSql, N'@breaks INT OUTPUT', @breaks = @v_RsBreaks OUTPUT
+            END TRY
+            BEGIN CATCH
+              SET @v_RsBreaks = 2
+            END CATCH
+            SET @v_RsNotValidated = CASE WHEN @v_RsBreaks = 2 THEN 'WARNING: The stored rows of foreign key ' + @v_RsLabel + ' could not be read. To find rows it would refuse: '
+                                         WHEN @v_RsBreaks = 0 THEN NULL
+                                         WHEN @v_RsDeclared = 0 AND @v_RsForDelivery = 1
+                                         THEN 'WARNING: The deploy would put back foreign key ' + @v_RsLabel + ', not validated, over stored rows that have no matching row in ' + @v_RsParent + '. Correct them. To find them: '
+                                         ELSE 'WARNING: The deploy would fail. Foreign key ' + @v_RsLabel + ' cannot go back over stored rows that have no matching row in ' + @v_RsParent + '. Correct them. To find them: ' END
+                                    + 'SELECT c.*' + @v_RsFrom + ';'
+            IF @v_RsNotValidated IS NOT NULL RAISERROR('%s', 10, 100, @v_RsNotValidated) WITH NOWAIT
+          END
         END
         ELSE
         BEGIN

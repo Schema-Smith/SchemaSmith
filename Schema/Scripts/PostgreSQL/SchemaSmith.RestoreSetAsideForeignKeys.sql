@@ -26,6 +26,9 @@ DECLARE
   v_RecordedNotValid BOOLEAN;
   v_Stronger TEXT;
   v_Foreign BOOLEAN;
+  v_Declared RECORD;
+  v_From TEXT;
+  v_Breaks BOOLEAN;
   v_OthersLive BOOLEAN = p_OthersLive;
   v_Decided BOOLEAN = p_Decided;
 BEGIN
@@ -45,6 +48,15 @@ BEGIN
     -- exclusively and without waiting, so once held no deploy can take the shared lock and record more; either answer
     -- holds for the rest of the loop. A preview only reads pg_locks, and takes nothing.
     FOR v_Key IN SELECT * FROM "SchemaSmith"."RebuildSetAsideForeignKeys" ORDER BY "ChildSchema", "ChildTable", "KeyName" LOOP
+      -- The deploy forgets these in ModifiedTableQuench; a preview has them listed there.
+      IF p_WhatIf AND to_regclass('pg_temp.temp_setaside_given_up') IS NOT NULL THEN
+        IF EXISTS (SELECT 1 FROM pg_temp.temp_setaside_given_up g
+                    WHERE g."ChildSchema" = v_Key."ChildSchema" AND g."ChildTable" = v_Key."ChildTable" AND g."KeyName" = v_Key."KeyName") THEN
+          RAISE NOTICE '  Not restoring foreign key %.%.%, which the package does not declare', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName";
+          CONTINUE;
+        END IF;
+      END IF;
+      v_ChildNames := NULL;
       v_Foreign := NOT EXISTS (SELECT 1 FROM pg_temp.temp_setaside_this_run m
                                 WHERE m."ChildSchema" = v_Key."ChildSchema" AND m."ChildTable" = v_Key."ChildTable" AND m."KeyName" = v_Key."KeyName");
       IF v_Foreign AND NOT v_Decided THEN
@@ -161,6 +173,35 @@ BEGIN
         INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
           VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldCreate',
                   CASE WHEN v_Stronger IS NOT NULL THEN 'restoredStrongerThanRecorded' END);
+        -- The deploy adds the key with its rows checked, so the preview looks at them. Not for a key declared as not
+        -- validated or not enforced, nor for one the package declares over other columns, which is not this one; and not for
+        -- a PERIOD key, whose rows match by ranges.
+        SELECT fk."Validated" AND fk."Enforced" AND fk."RelatedTableSchema" = v_Key."ParentSchema" AND fk."RelatedTable" = v_Key."ParentTable"
+               AND REPLACE(REPLACE(fk."Columns", '"', ''), ' ', '') = REPLACE(REPLACE(ARRAY_TO_STRING(v_ChildNames, ','), '"', ''), ' ', '')
+               AND REPLACE(REPLACE(fk."RelatedColumns", '"', ''), ' ', '') = REPLACE(REPLACE(ARRAY_TO_STRING(v_RefNames, ','), '"', ''), ' ', '') AS "Added"
+          INTO v_Declared
+          FROM temp_fks fk WHERE fk."TableSchema" = v_Key."ChildSchema" AND fk."TableName" = v_Key."ChildTable" AND fk."Name" = v_Key."KeyName";
+        IF (NOT FOUND OR v_Declared."Added") AND NOT COALESCE(v_Key."IsPeriod", FALSE) AND v_ChildNames IS NOT NULL THEN
+          -- MATCH SIMPLE lets a row with any NULL in the key pass, MATCH FULL only one with nothing else.
+          SELECT ' FROM ' || v_Child || ' c WHERE ' ||
+                 CASE WHEN upper(v_Key."MatchType") = 'FULL' THEN 'NOT (' || STRING_AGG('c.' || QUOTE_IDENT(x.child) || ' IS NULL', ' AND ' ORDER BY x.ord) || ')'
+                      ELSE STRING_AGG('c.' || QUOTE_IDENT(x.child) || ' IS NOT NULL', ' AND ' ORDER BY x.ord) END ||
+                 ' AND NOT EXISTS (SELECT 1 FROM ' || v_Parent || ' p WHERE ' || STRING_AGG('p.' || QUOTE_IDENT(x.ref) || ' = c.' || QUOTE_IDENT(x.child), ' AND ' ORDER BY x.ord) || ')'
+            INTO v_From
+            FROM UNNEST(v_ChildNames, v_RefNames) WITH ORDINALITY AS x(child, ref, ord);
+          BEGIN
+            EXECUTE 'SELECT EXISTS (SELECT 1' || v_From || ')' INTO v_Breaks;
+          EXCEPTION WHEN insufficient_privilege THEN
+            v_Breaks := NULL;
+          END;
+          IF v_Breaks IS NULL THEN
+            RAISE NOTICE 'WARNING: The stored rows of foreign key %.% could not be read. To find rows it would refuse: SELECT c.*%;', v_Child, quote_ident(v_Key."KeyName"), v_From;
+          ELSIF v_Breaks AND v_Declared."Added" IS NULL AND v_Key."ForDelivery" THEN
+            RAISE NOTICE 'WARNING: The deploy would put back foreign key %.%, not validated, over stored rows that have no matching row in %. Correct them. To find them: SELECT c.*%;', v_Child, quote_ident(v_Key."KeyName"), v_Parent, v_From;
+          ELSIF v_Breaks THEN
+            RAISE NOTICE 'WARNING: The deploy would fail. Foreign key %.% cannot go back over stored rows that have no matching row in %. Correct them. To find them: SELECT c.*%;', v_Child, quote_ident(v_Key."KeyName"), v_Parent, v_From;
+          END IF;
+        END IF;
       ELSE
         BEGIN
           -- Claimed before the ADD: the records were read once, and another deploy may have cleared this one since -- a key

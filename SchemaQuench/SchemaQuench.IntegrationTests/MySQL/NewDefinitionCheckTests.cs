@@ -80,44 +80,45 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
         Assert.That(Live("TRIGGER", "ndc_g"), Is.EqualTo(before), string.Join("\n", run.Log));
     }
 
-    [Test]
-    public void ACopyAStoppedDeployLeft_IsDropped()
+    [TestCase("", "")]
+    [TestCase("_2", " 2")]
+    public void ACopyAStoppedDeployLeft_IsDropped(string suffix, string markSuffix)
     {
-        Exec($"CREATE TABLE `{Trial}` LIKE `ndc_t`");
-        Exec($"INSERT INTO SchemaSmith_ScriptStamp (ProductName, TemplateName, PathHash, ScriptPath, TextHash, DefinitionHash) VALUES ('', '', '{Trial}:TABLE', '{Trial}:TABLE', '', '')");
+        Exec($"CREATE TABLE `{Trial}{suffix}` LIKE `ndc_t`");
+        Exec($"INSERT INTO SchemaSmith_ScriptStamp (ProductName, TemplateName, PathHash, ScriptPath, TextHash, DefinitionHash) VALUES ('', '', '{Trial}:TABLE{markSuffix}', '{Trial}:TABLE{markSuffix}', '', '')");
         Declare("TRIGGER", "ndc_g", " " + Good);
 
         var run = Deploy();
 
         Assert.Multiple(() =>
         {
-            Assert.That(run.Log, Has.Some.Contains($"Dropped table `{Trial}`, left by a stopped deploy"));
+            Assert.That(run.Log, Has.Some.Contains($"Dropped table `{Trial}{suffix}`, left by a stopped deploy"));
             Assert.That(CopiesAndMarks(), Is.Zero);
         });
     }
 
     [Test]
-    public void WithATableOfTheUsersUnderTheChecksName_TheAccountIsToldBeforeTheScriptRuns_AndWhenTheTriggerIsGone()
+    public void WithTablesOfTheUsersUnderTheChecksName_TheTriggerIsCheckedUnderAnother_AndTheUsersStay()
     {
         Exec($"CREATE TABLE `{Trial}` (kept INT)");
+        Exec($"CREATE TABLE `{Trial}_2` (kept INT)");
 
-        var run = DeployAnUnknownColumnWithoutTheLockRight(out _);
+        var run = DeployAnUnknownColumnWithoutTheLockRight(out var before);
         Deploy(expectSuccess: false);
 
-        var warned = run.Log.FindIndex(l => l.StartsWith("WARN ", StringComparison.Ordinal) && l.Contains("trigger `ndc_g`") && l.Contains("GRANT LOCK TABLES"));
-        var gone = run.Log.FindIndex(l => l.Contains("trigger `ndc_g` is gone"));
         Assert.Multiple(() =>
         {
-            Assert.That(Live("TRIGGER", "ndc_g"), Is.Null, "set-up: MySQL reads the columns only when it creates the trigger");
-            Assert.That(warned, Is.GreaterThanOrEqualTo(0), string.Join("\n", run.Log));
-            Assert.That(run.Log.Count(l => l.Contains("GRANT LOCK TABLES")), Is.EqualTo(1));
-            Assert.That(gone, Is.GreaterThan(warned), string.Join("\n", run.Log));
+            Assert.That(before, Is.Not.Null);
+            Assert.That(Live("TRIGGER", "ndc_g"), Is.EqualTo(before), string.Join("\n", run.Log));
+            Assert.That(run.Log, Has.None.Contains("GRANT LOCK TABLES"));
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}_3'"), Is.Zero);
+            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}_2' AND COLUMN_NAME = 'kept'"), Is.EqualTo(1));
             Assert.That(Count($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}' AND COLUMN_NAME = 'kept'"), Is.EqualTo(1));
         });
     }
 
     private long CopiesAndMarks() =>
-        Count($"SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}')"
+        Count($"SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE '{Trial}%')"
               + $" + (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{Trial}')"
               + $" + (SELECT COUNT(*) FROM SchemaSmith_ScriptStamp WHERE PathHash LIKE '{Trial}%')");
 }

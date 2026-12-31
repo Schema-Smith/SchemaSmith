@@ -94,6 +94,26 @@ BEGIN
     RETURN;
   END IF;
 
+  -- A generated column declared as it is, over a column that goes, could not be added again without it: whatever the
+  -- policy, the step stops before it changes anything. One declared with another expression is replaced.
+  SELECT STRING_AGG('column ' || d."ObjectName" || ' is no longer in the package, but generated column ' || ec."ColumnName" || ', which the package declares, reads it', '; ' ORDER BY d."ObjectName", ec."ColumnName")
+    INTO v_list
+    FROM temp_existing_columns ec
+    JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
+                       AND c."GenerationExpression" = ec."GenerationExpression" AND ec."GenerationExpression" <> ''
+    JOIN pg_attribute ga ON ga.attrelid = to_regclass(quote_ident(ec."TableSchema") || '.' || quote_ident(ec."TableName")) AND ga.attname = ec."ColumnName"
+    JOIN pg_attrdef ad ON ad.adrelid = ga.attrelid AND ad.adnum = ga.attnum
+    JOIN pg_attribute ra ON ra.attrelid = ga.attrelid AND ra.attnum > 0 AND ra.attnum <> ga.attnum
+    JOIN temp_destructive d ON d."Kind" = 'column drop' AND d."ObjectName" = ec."TableSchema" || '.' || ec."TableName" || '.' || ra.attname
+   WHERE EXISTS (SELECT 1 FROM pg_depend dp
+                  WHERE dp.refclassid = 'pg_class'::regclass AND dp.refobjid = ga.attrelid AND dp.refobjsubid = ra.attnum
+                    AND ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid) OR (dp.classid = 'pg_class'::regclass AND dp.objid = ga.attrelid AND dp.objsubid = ga.attnum)));
+  IF v_list IS NOT NULL AND p_WhatIf THEN
+    RAISE NOTICE '  WARNING: Would refuse the column change: %. Keep the column in the package, or change or remove the generated one', v_list;
+  ELSIF v_list IS NOT NULL THEN
+    RAISE EXCEPTION 'Column change refused: %. Keep the column in the package, or change or remove the generated one. Nothing in this step was dropped or altered.', v_list;
+  END IF;
+
   CREATE TEMP TABLE IF NOT EXISTS temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);
   UPDATE temp_destructive d
      SET "EstimatedRows" = CASE WHEN d."Kind" = 'table drop'

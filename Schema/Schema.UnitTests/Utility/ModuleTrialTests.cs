@@ -49,7 +49,7 @@ public class ModuleTrialTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(step.Copied.Text, Is.EqualTo(onCopy));
+            Assert.That(step.Copied.On(ModuleTrial.Name), Is.EqualTo(onCopy));
             Assert.That(step.Copied.PlacedBy, Is.EqualTo(placedBy));
         });
     }

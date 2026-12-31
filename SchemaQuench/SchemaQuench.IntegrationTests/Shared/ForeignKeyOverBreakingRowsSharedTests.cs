@@ -186,7 +186,7 @@ public abstract class ForeignKeyOverBreakingRowsSharedTests : ObjectScriptDeploy
             using var connection = new MySqlConnector.MySqlConnection(limited.ConnectionString);
             connection.Open();
             using var command = connection.CreateCommand();
-            command.CommandText = $"CALL SchemaSmith_RowsBreakingForeignKey('{MainDb}', '{Child}', '{Key}', @found, @query); SELECT CONCAT(@found, ' ', @query)";
+            command.CommandText = $"CALL SchemaSmith_RowsBreakingForeignKey('{MainDb}', '{Child}', '{Key}', NULL, NULL, NULL, NULL, @found, @query); SELECT CONCAT(@found, ' ', @query)";
             Assert.That(command.ExecuteScalar(), Is.EqualTo($"2 SELECT c.* FROM `{MainDb}`.`{Child}` c WHERE c.`parent_id` IS NOT NULL AND NOT EXISTS (SELECT 1 FROM `{MainDb}`.`{Parent}` p WHERE p.`id` = c.`parent_id`)"));
         }
         finally

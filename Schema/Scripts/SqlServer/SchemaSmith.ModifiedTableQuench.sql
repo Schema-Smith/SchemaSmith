@@ -1951,6 +1951,16 @@ BEGIN TRY
 
   -- A table rebuild above set aside the keys that reference it (RebuildTable). One on this product's own table that the
   -- package does not declare would be dropped here had the rebuild not taken it first, so it is not put back.
+  IF @WhatIf = 1 AND @DropForeignKeysRemovedFromProduct = 1 AND OBJECT_ID('tempdb..#SchemaSmithSetAsideGivenUp') IS NOT NULL
+    INSERT #SchemaSmithSetAsideGivenUp ([ChildSchema], [ChildTable], [KeyName])
+      SELECT sa.[ChildSchema], sa.[ChildTable], sa.[KeyName]
+        FROM SchemaSmith.RebuildSetAsideForeignKeys sa
+        JOIN #Tables t WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(t.[Schema]) = sa.[ChildSchema] COLLATE DATABASE_DEFAULT
+                                    AND SchemaSmith.fn_StripBracketWrapping(t.[Name]) = sa.[ChildTable] COLLATE DATABASE_DEFAULT
+       WHERE ISNULL(t.[DropForeignKeysRemovedFromProduct], 1) = 1
+         AND NOT EXISTS (SELECT 1 FROM #ForeignKeys fk2 WITH (NOLOCK)
+                          WHERE fk2.[Schema] = t.[Schema] AND fk2.[TableName] = t.[Name]
+                            AND SchemaSmith.fn_StripBracketWrapping(fk2.[KeyName]) = sa.[KeyName] COLLATE DATABASE_DEFAULT)
   IF @WhatIf = 0 AND @DropForeignKeysRemovedFromProduct = 1
     DELETE sa FROM SchemaSmith.RebuildSetAsideForeignKeys sa
       JOIN #Tables t WITH (NOLOCK) ON SchemaSmith.fn_StripBracketWrapping(t.[Schema]) = sa.[ChildSchema] COLLATE DATABASE_DEFAULT
