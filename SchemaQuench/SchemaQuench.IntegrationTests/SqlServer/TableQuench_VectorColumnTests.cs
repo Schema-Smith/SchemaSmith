@@ -33,7 +33,7 @@ public class TableQuench_VectorColumnTests : BaseTableQuenchTests
 
     private static int ColumnAudits(IDbCommand cmd, string table)
     {
-        cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ObjectType = 'column' AND ObjectName LIKE 'dbo.{table}.%' AND ActionType = 'modified'";
+        cmd.CommandText = $"SELECT COUNT(*) FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ObjectType = 'column' AND ObjectName LIKE '[[]dbo].[[]{table}].%' AND ActionType = 'modified'";
         return Convert.ToInt32(cmd.ExecuteScalar());
     }
 

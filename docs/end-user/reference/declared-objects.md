@@ -220,7 +220,7 @@ Existing packages need no change. Declaring the same event both ways is reported
 | `VariantName` | string | `null` | Optional label for a conditional variant. Max 128 characters. |
 | `Extensions` | object | `null` | Custom metadata, preserved and never read at deploy time. See [Custom Properties](custom-properties.md). |
 
-A changed event is dropped and created again. Before that, the deploy creates the new definition as `SchemaSmith_EventCheck`, switched off, and drops it, so a definition the server refuses stops the deploy with the old event still in place. `--WhatIf` does not send an event's definition to the server, so it does not find such an error.
+A changed event is dropped and created again. Before that, the deploy creates the new definition as `SchemaSmith_EventCheck`, switched off, and drops it, so a definition the server refuses stops the deploy with the old event still in place. A run that is killed between the drop and the create leaves the event missing until the next deploy creates it. `--WhatIf` does not send an event's definition to the server, so it does not find such an error.
 
 Removing an event from the package drops it only when `DropEventsRemovedFromProduct` is on, and only for events SchemaSmith created — one made by hand, or by a scripted `Events/` file, is never removed.
 
