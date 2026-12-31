@@ -228,10 +228,12 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
         Deployed("'A'");
         WriteTables(childCollation: Binary);
 
+        var preview = Deploy(expectSuccess: false, whatIf: true);
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
+            Assert.That(preview.Failure?.Error, Does.Contain($"foreignKey {Child}.{TextKey}: ").And.Contain("must match"), "no row decides it, so the preview fails too: " + Log(preview));
             Assert.That(run.Failure, Is.Not.Null, Log(run));
             Assert.That(run.Log, Has.Some.Contains($"`{Child}`.`k` would be {Binary} and `{Parent}`.`k` {CaseInsensitive}"), Log(run));
             Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key stays");

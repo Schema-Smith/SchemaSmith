@@ -291,7 +291,8 @@ public static class DeploymentSummaryAssembler
         { "table", "column", "index", "xmlIndex", "fullTextIndex", "constraint", "foreignKey" };
 
     private static ObjectChangeDetail ToDetail(ChangeAuditRow r) =>
-        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason,
+        new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema,
+            r.Action == WouldRefuseException.Action ? r.Detail : r.Reason,
             r.Action is "renamed" or "wouldRename" ? r.Detail : null);
 
     /// <summary>

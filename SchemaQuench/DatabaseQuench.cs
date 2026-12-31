@@ -1019,12 +1019,10 @@ public partial class DatabaseQuench
                 ChangeAudit?.Record("change audit", _databaseName, "notChecked", target: AuditTarget);
             }
 
-            // A preview under DestructiveChangePolicy fail lists every change it would refuse and then fails the target, so a
-            // WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
-            var wouldRefuse = IsDrift ? null : ChangeAudit?.Snapshot().Where(r => r.Action == DestructiveLog.Action && r.Mode == "wouldRefuse" && r.Target == AuditTarget).ToList();
-            if (wouldRefuse is { Count: > 0 })
-                throw new WouldRefuseException("Destructive change would be refused (DestructiveChangePolicy is fail): "
-                                             + string.Join("; ", wouldRefuse.Select(DestructiveLog.Describe)) + ".");
+            // A preview lists everything first and then fails the target for what the deploy would refuse whatever the rows hold,
+            // so a WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
+            if (!IsDrift && ChangeAudit?.Snapshot().Where(r => r.Target == AuditTarget).ToList() is { } previewed && WouldRefuseException.Of(previewed) is { } refusals)
+                throw refusals;
 
             SafeProgressLog(IsDrift ? "Successfully Checked for Drift" : IsWhatIf ? "Successfully Previewed" : "Successfully Quenched");
             QuenchSuccessful = true;
@@ -1143,7 +1141,7 @@ public partial class DatabaseQuench
             {
                 LastFailure = FailureCtx.ToRecord(e.Message,
                     string.IsNullOrWhiteSpace(_debugFileLocation) ? _dataDeliveryArtifact : _debugFileLocation,
-                    e is WouldRefuseException ? "destructive" : "other");
+                    e is WouldRefuseException { Destructive: true } ? "destructive" : "other");
             }
             // Terse greppable scope marker; the error text is on the inline "FAILED to quench" line
             // above and in the end-of-run roll-up, so it is not restated here (avoids duplicating
@@ -3442,7 +3440,7 @@ ORDER BY po.ObjectName"
             }
         }
 
-        _definitionCheck?.Finish(destCmd);
+        _definitionCheck?.Finish();
         RefuseATransactionLeftOpen(destCmd, slot);
         _debugFileLocation = "";
         if (showErrors) LogScriptErrors(templateObjects);
@@ -3551,6 +3549,31 @@ ORDER BY po.ObjectName"
         return _definitionCheckLostTheSession;
     }
 
+    // Kept for a script that drops its trigger, fails and is tried again: by then the trigger is not there to ask about.
+    private readonly Dictionary<SqlScript, TriggerPlace> _triggerPlaces = new();
+
+    // A table rebuild takes the triggers of its table along, and their scripts run after it.
+    private TriggerPlace.Firing _triggersBeforeTheTables;
+
+    internal void ReadTheTriggerOrder(IDbCommand command, IEnumerable<SqlScript> scripts)
+    {
+        if (!_whatIfOnly && scripts.Any(s => TriggerPlace.LeavesOneOpen(_product.Platform, s.Batches))) _triggersBeforeTheTables = TriggerPlace.Firing.Read(command, _databaseName);
+    }
+
+    private TriggerPlace PlaceOfItsTriggers(IDbCommand destCmd, SqlScript script)
+    {
+        if (_triggerPlaces.TryGetValue(script, out var place)) return place;
+        place = TriggerPlace.Of(destCmd, _product.Platform, script.Batches, _triggersBeforeTheTables);
+        if (place != null) _triggerPlaces[script] = place;
+        return place;
+    }
+
+    internal void WarnOfTriggersOutOfPlace(IDbCommand destCmd, IEnumerable<SqlScript> scripts)
+    {
+        foreach (var script in scripts.Where(s => s.Error == null))
+            foreach (var line in TriggerPlace.OutOfPlace(destCmd, _product.Platform, script.Batches)) SafeProgressLogWarn($"    {script.LogPath}: {line}");
+    }
+
     private void SayWhatTheScriptTookAway(IDbCommand destCmd, SqlScript script)
     {
         if (!_liveBeforeItsScript.TryGetValue(script, out var module) || destCmd.Connection is not { State: ConnectionState.Open }) return;
@@ -3602,10 +3625,11 @@ ORDER BY po.ObjectName"
                 newSession = true;
                 lockLost = !RetookDeployLock(destCmd);
             }
+            var place = PlaceOfItsTriggers(destCmd, script);
             for (var i = 1; i <= (runTwice ? 2 : 1) && !lockLost; i++)
                 for (var batchIndex = 0; batchIndex < script.Batches.Count && !lockLost; batchIndex++)
                 {
-                    var batch = DataScript.BatchFor(destCmd, _product.Platform, script.Batches[batchIndex]);
+                    var batch = DataScript.BatchFor(destCmd, _product.Platform, place?.Batch(destCmd, script.Batches[batchIndex]) ?? script.Batches[batchIndex]);
                     script.FailedBatchIndex = batchIndex;
                     needDBReset = needDBReset || ScriptDatabaseSwitch.MayChangeDatabase(batch, _product.Platform);
                     _infoMessageException = null;
@@ -3621,6 +3645,7 @@ ORDER BY po.ObjectName"
 
             if (!lockLost)
             {
+                foreach (var moved in place?.Moved(destCmd) ?? []) SafeProgressLogWarn($"    {script.LogPath}: {moved}");
                 script.FailedBatchIndex = null;
                 script.HasBeenQuenched = true;
                 script.Error = null;
@@ -5585,7 +5610,11 @@ ORDER BY po.ObjectName"
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 if (!plan.CanProceed)
-                    _progressLog.Warn("    The real run would stop at " + script.LogPath + ": " + SchemaBoundDependents.BlockedMessage(identity.Schema, identity.Name, plan));
+                {
+                    var why = SchemaBoundDependents.BlockedMessage(identity.Schema, identity.Name, plan);
+                    _progressLog.Warn("    The real run would stop at " + script.LogPath + ": " + why);
+                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), WouldRefuseException.Action, target: AuditTarget, detail: why);
+                }
                 foreach (var drop in plan.Drops)
                 {
                     SafeProgressLog($"    Would drop {drop.Dependent.Display} before re-applying {script.LogPath}; the run would put it back");

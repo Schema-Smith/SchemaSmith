@@ -68,7 +68,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MySQL and MariaDB: four more warnings count under `--ExitNonZeroOnWarning`",
+      "entry": "MySQL and MariaDB: five more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },
     {
@@ -298,6 +298,11 @@
     {
       "release": "Unreleased",
       "entry": "`--Validate` warns about a folder or file spelled in another case than it is looked for",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A preview ends with exit code `2` where the deploy would refuse a change whatever the stored rows are",
       "packageFormat": false
     },
     {

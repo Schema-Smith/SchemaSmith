@@ -29,7 +29,7 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
 
     private static readonly string[] Drops =
     [
-        "DROP VIEW IF EXISTS [dbo].[vw_sbc_actors]", "DROP VIEW IF EXISTS [dbo].[vw_sbc.actors]",
+        "DROP VIEW IF EXISTS [dbo].[vw_sbc_actors]", "DROP FUNCTION IF EXISTS [dbo].[fn_sbc]", "DROP VIEW IF EXISTS [dbo].[vw_sbc.actors]",
         "IF SCHEMA_ID('sbc.app') IS NOT NULL EXEC('DROP VIEW IF EXISTS [sbc.app].[vw_sbc]; DROP SCHEMA [sbc.app]')", "DROP TABLE IF EXISTS [dbo].[sbc_audit]",
         "DELETE FROM SchemaSmith.ProductOwnership WHERE ProductName = 'SchemaBoundColumnChange'"
     ];
@@ -103,6 +103,31 @@ public class SchemaBoundColumnChangeTests : ObjectScriptDeployFixture
                 "the stop names the view and why; log: " + string.Join("\n", result.Log.Where(l => l != null && l.StartsWith("ERROR"))));
             Assert.That(ActorLength(), Is.EqualTo(50), "and the column is left as it was");
             Assert.That(result.Audit.Any(r => r.Action == "dropped"), Is.False, "nothing is dropped; audit: " + result.DescribeAudit());
+        });
+    }
+
+    // The preview only warned, and exited 0 where the deploy exits 2.
+    [Test]
+    public void AChangedFunction_UnderASchemaBoundViewThePackageDoesNotDeclare_FailsThePreviewAsItFailsTheDeploy()
+    {
+        const string function = "CREATE OR ALTER FUNCTION [dbo].[fn_sbc](@n INT) RETURNS INT WITH SCHEMABINDING AS BEGIN RETURN @n + 1 END\r\nGO\r\n";
+        void Write(string text)
+        {
+            WritePackage("""{ "FolderPath": "Functions", "QuenchSlot": "Objects", "ObjectType": "Functions" }""", "Functions");
+            WriteFile("Functions", "dbo.fn_sbc.sql", text);
+        }
+        Write(function);
+        Deploy();
+        Exec("CREATE VIEW [dbo].[vw_sbc_actors] WITH SCHEMABINDING AS SELECT x = dbo.fn_sbc(1)");
+        Write(function.Replace("+ 1", "+ 2"));
+
+        var preview = Deploy(expectSuccess: false, whatIf: true, dropSchemaBoundDependents: true);
+        var deploy = Deploy(expectSuccess: false, dropSchemaBoundDependents: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Failure?.Error, Does.Contain("The deploy would refuse").And.Contain("dbo.vw_sbc_actors"));
+            Assert.That(deploy.Failure?.Error, Does.Contain("dbo.vw_sbc_actors"));
         });
     }
 

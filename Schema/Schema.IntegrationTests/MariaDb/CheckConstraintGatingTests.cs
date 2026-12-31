@@ -202,8 +202,10 @@ public class CheckConstraintGatingTests
         MakeTheTable("INT NULL CHECK (`qty` >= 0)");
         SimulateBelow10222();
         Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
 
         DeployTheRename(newName, declared, whatIf: true);
+        Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ActionType = 'wouldRefuse' AND ObjectName = '{TableName}.qty'"), Is.EqualTo(1), "what ends the preview");
         Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Would refuse to rename {TableName}.qty to {newName}:%'"), Is.EqualTo(1));
 
         Assert.That(() => DeployTheRename(newName, declared), Throws.Exception.With.Message.Contains("A renamed column has a CHECK this server cannot read back"));
@@ -489,9 +491,12 @@ public class CheckConstraintGatingTests
     {
         MakeTheTable("INT NULL CHECK (`qty` >= 0)");
         SimulateBelow10222();
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
 
         DeployWithout("BIGINT", whatIf: true);
 
+        Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ActionType = 'wouldRefuse' AND ObjectType = 'table' AND ObjectName = '{TableName}'"),
+            Is.EqualTo(1), "what ends the preview");
         Assert.That(Scalar($"SELECT COUNT(*) FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID() AND Message LIKE '%Would refuse%{TableName}%qty%'"),
             Is.GreaterThanOrEqualTo(1));
     }

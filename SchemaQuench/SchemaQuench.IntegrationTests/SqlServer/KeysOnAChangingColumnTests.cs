@@ -212,10 +212,12 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
         Deployed(shape: new Shape(RRelated: "[n]"));
 
         WriteTables(new Shape(RRelated: "[n]", NType: "BIGINT"));
+        var preview = Deploy(expectSuccess: false, whatIf: true);
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
+            Assert.That(preview.Failure?.Error, Does.Contain($"[fk_{Child}_r]: its columns would differ in type"), "no row decides it, so the preview fails too: " + Log(preview));
             Assert.That(run.Failure, Is.Not.Null, "an int key cannot reference a bigint column: " + Log(run));
             Assert.That(run.Log, Has.Some.Contains($"[fk_{Child}_r] as declared"), Log(run));
             Assert.That(ColumnType(Parent, "n"), Is.EqualTo("int NULL"), "the column as it was");

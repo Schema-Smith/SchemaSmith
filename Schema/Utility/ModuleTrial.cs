@@ -18,8 +18,8 @@ public sealed class ModuleTrial
 
     /// <param name="Text">The statement as the script has it.</param>
     /// <param name="Creates">The kind of module the statement creates; null for a SET.</param>
-    /// <param name="Renamed">The CREATE under <see cref="Name"/>; null when its text cannot be told from what follows it.</param>
-    /// <param name="Copied">A trigger's CREATE under <see cref="Name"/> on a copy of its table; null for anything else.</param>
+    /// <param name="Renamed">The CREATE under the check's name; null when its text cannot be told from what follows it.</param>
+    /// <param name="Copied">A trigger's CREATE under the check's name on a copy of its table; null for anything else.</param>
     public sealed record Step(string Text, ModuleKind? Creates = null, string Renamed = null, CopyTrial Copied = null);
 
     /// <param name="On">The CREATE on a table of the name given.</param>
@@ -44,7 +44,8 @@ public sealed class ModuleTrial
     /// Null when the script does not drop and create one trigger, routine, package or event, or runs something else before
     /// its CREATE: such a script is not run in part.
     /// </summary>
-    public static ModuleTrial Of(IReadOnlyList<string> batches, Platform platform)
+    /// <param name="name">What the check's own object is called.</param>
+    public static ModuleTrial Of(IReadOnlyList<string> batches, Platform platform, string name = Name)
     {
         if (platform.GetBasePlatform() != Platform.MySQL || ModuleScriptIdentity.Parse(batches, platform) is not { } module
             || module.Kind == ModuleKind.View || !ModuleScriptIdentity.DropsModule(batches, platform)) return null;
@@ -72,7 +73,7 @@ public sealed class ModuleTrial
                     case "CREATE":
                         if (++created > creates) break;
                         end = EndOfCreate(scan, from, module.Kind, platform, out var whole);
-                        if (end < 0 || Create(batch[from..end], module, platform, whole) is not { } step) return null;
+                        if (end < 0 || Create(batch[from..end], module, platform, whole, name) is not { } step) return null;
                         steps.Add(step);
                         break;
                     case "DROP" when created == 0 && ModuleScriptIdentity.Drops([batch[from..end]], module, platform):
@@ -112,7 +113,7 @@ public sealed class ModuleTrial
         return scan.Length;
     }
 
-    private static Step Create(string text, ModuleScriptIdentity module, Platform platform, bool whole)
+    private static Step Create(string text, ModuleScriptIdentity module, Platform platform, bool whole, string name)
     {
         if (ModuleScriptIdentity.CreatesIn(text, platform) is not [var create]) return null;
         // The kept text takes the place of nothing: over the module that is there, OR REPLACE would.
@@ -127,22 +128,22 @@ public sealed class ModuleTrial
         const RegexOptions options = RegexOptions.IgnoreCase | RegexOptions.CultureInvariant;
         if (create.Kind != ModuleKind.Trigger && !Regex.IsMatch(scan, $@"{quoted}\s*:", options)
             && Regex.Match(scan, $@"\bEND\s+(?:[^\s;]+\s*\.\s*)?(?<name>{quoted})\s*;?\s*\z", options) is { Success: true } last)
-            renamed = Splice(renamed, last.Groups["name"].Index, last.Groups["name"].Length);
-        renamed = Splice(renamed, create.NameStart, create.NameLength);
+            renamed = Splice(renamed, last.Groups["name"].Index, last.Groups["name"].Length, name);
+        renamed = Splice(renamed, create.NameStart, create.NameLength, name);
         return new Step(over.Trim(), create.Kind, WithoutOrReplace(renamed, create.NameStart),
-            create.Kind == ModuleKind.Trigger && TriggerHead.Match(scan, create.NameStart + create.NameLength) is { Success: true } head ? OnCopy(text, create.NameStart, create.NameLength, head) : null);
+            create.Kind == ModuleKind.Trigger && TriggerHead.Match(scan, create.NameStart + create.NameLength) is { Success: true } head ? OnCopy(text, create.NameStart, create.NameLength, head, name) : null);
     }
 
     private static string WithoutOrReplace(string text, int nameStart) => OrReplace.Replace(text[..nameStart], "", 1).TrimStart() + text[nameStart..].TrimEnd();
 
-    private static CopyTrial OnCopy(string text, int nameStart, int nameLength, Match head)
+    private static CopyTrial OnCopy(string text, int nameStart, int nameLength, Match head, string name)
     {
         var (table, place, other) = (head.Groups["table"], head.Groups["place"], head.Groups["other"]);
         if (place.Success) text = text.Remove(place.Index, place.Length);
-        return new CopyTrial(copy => WithoutOrReplace(Splice(Splice(text, table.Index, table.Length, copy), nameStart, nameLength), nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
+        return new CopyTrial(copy => WithoutOrReplace(Splice(Splice(text, table.Index, table.Length, copy), nameStart, nameLength, name), nameStart), head.Groups["timing"].Value, head.Groups["event"].Value, place.Success ? Bare(other.Value) : null);
     }
 
-    private static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
+    internal static string Bare(string name) => name[0] is '`' or '"' ? name[1..^1].Replace(new string(name[0], 2), name[..1], StringComparison.Ordinal) : name;
 
-    private static string Splice(string text, int at, int length, string name = Name) => $"{text[..at]}`{name}`{text[(at + length)..]}";
+    private static string Splice(string text, int at, int length, string name) => $"{text[..at]}`{name}`{text[(at + length)..]}";
 }

@@ -1155,6 +1155,10 @@ BEGIN
                                                  WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
                                                  ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END,
                                             IF(p_WhatIf = 1, '', '; nothing was changed')));
+            -- What stored rows decide only warns: a script of the package may correct them first.
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'foreignKey', REPLACE(SUBSTRING(@ss_fkc_label, CHAR_LENGTH('foreign key ') + 1), '`', ''), 'wouldRefuse', CONCAT(@ss_fkc_detail, ', and the two sides of a key must match')
+              FROM (SELECT 1) one WHERE p_WhatIf = 1 AND @ss_fkc_kind = 'collation';
         END IF;
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FkChangeChecks WHERE RowId > @ss_fkc_id) INTO @ss_fkc_id;
     END WHILE;
@@ -1361,6 +1365,9 @@ BEGIN
         SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse to change ', '  Refused to change '), SchemaSmith_StripBacktickWrapping(u.TableName), ' (', u.ColumnNames,
                '): the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the change would remove it. Change the column in a script that restates the CHECK, or upgrade the server.')
         FROM (SELECT TableName, UnreadableChecks AS ColumnNames FROM _SchemaSmith_RebuildFacts WHERE UnreadableChecks IS NOT NULL) u;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(u.TableName), 'wouldRefuse', LEFT(CONCAT('MariaDB before 10.2.22 cannot read back the CHECK of ', u.ColumnNames, ', so the change would remove it'), 400)
+        FROM (SELECT TableName, UnreadableChecks AS ColumnNames FROM _SchemaSmith_RebuildFacts WHERE UnreadableChecks IS NOT NULL) u WHERE p_WhatIf = 1;
         IF p_WhatIf = 0 THEN
             SET @ss_msg = 'A changed column has a CHECK this server cannot read back, which the change would remove. See the deploy log.';
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
@@ -1564,6 +1571,9 @@ BEGIN
         SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse to reorder ', '  Refused to reorder '), SchemaSmith_StripBacktickWrapping(u.TableName), ' (', u.ColumnNames,
                '): the column has a CHECK of its own, which MariaDB before 10.2.22 cannot read back, so the change would remove it. Change the column in a script that restates the CHECK, or upgrade the server.')
         FROM (SELECT uc.TableName, GROUP_CONCAT(uc.ColumnNames ORDER BY uc.ColumnKey SEPARATOR ', ') AS ColumnNames FROM _SchemaSmith_UnreadableChecks uc INNER JOIN _SchemaSmith_OnlineReorder o ON o.TableName = uc.TableName GROUP BY uc.TableName) u;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(u.TableName), 'wouldRefuse', LEFT(CONCAT('MariaDB before 10.2.22 cannot read back the CHECK of ', u.ColumnNames, ', so the change would remove it'), 400)
+        FROM (SELECT uc.TableName, GROUP_CONCAT(uc.ColumnNames ORDER BY uc.ColumnKey SEPARATOR ', ') AS ColumnNames FROM _SchemaSmith_UnreadableChecks uc INNER JOIN _SchemaSmith_OnlineReorder o ON o.TableName = uc.TableName GROUP BY uc.TableName) u WHERE p_WhatIf = 1;
         IF p_WhatIf = 0 THEN
             SET @ss_msg = 'A changed column has a CHECK this server cannot read back, which the change would remove. See the deploy log.';
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;

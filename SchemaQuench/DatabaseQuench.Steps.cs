@@ -252,7 +252,11 @@ public partial class DatabaseQuench
 
             // Staged outside the checkpoint: the modules a table change drops are read from it on resume too.
             new("StageDeclaredModules", null, TablesUpdated, () => StageDeclaredModules(tableCmd), StepPreview.SameCall),
-            new(CheckpointNames.ModifiedTables, CheckpointNames.ModifiedTables, TablesUpdated, () => QuenchModifiedTables(tableCmd), StepPreview.SameCall),
+            new(CheckpointNames.ModifiedTables, CheckpointNames.ModifiedTables, TablesUpdated, () =>
+            {
+                ReadTheTriggerOrder(objectsCmd, _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts));
+                QuenchModifiedTables(tableCmd);
+            }, StepPreview.SameCall),
             new("RequeueDroppedModules", null, TablesUpdated, () => RequeueModulesTheTableQuenchDropped(tableCmd), StepPreview.Log,
                 () => PreviewScriptsOfTriggersARebuildDrops(tableCmd)),
 
@@ -320,6 +324,10 @@ public partial class DatabaseQuench
                 SafeProgressLog("  [WhatIf] Object scripts (final pass):");
                 WhatIfLogScripts(_iteration.AfterTablesObjectScripts.ToList(), DatabaseScriptSlot.AfterTablesObject, objectsCmd, finalPass: true);
             }),
+
+            // Before the table data, whose rows fire these triggers.
+            new("TriggerOrder", null, () => !IsDrift && _product.Platform.GetBasePlatform() == Platform.MySQL,
+                () => WarnOfTriggersOutOfPlace(objectsCmd, _iteration.ObjectScripts.Union(_iteration.AfterTablesObjectScripts)), StepPreview.SameCall),
 
             new(CheckpointNames.TableDataDelivery, CheckpointNames.TableDataDelivery, () => _deliverData, () => DeliverTableData(lanes), StepPreview.Log, () =>
             {

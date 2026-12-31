@@ -19,6 +19,8 @@ namespace SchemaQuench.IntegrationTests.Shared;
 public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
 {
     protected const string Trial = "SchemaSmith_Check";
+    protected const string Leftover = Trial + "_0123456789abcdef0123456789abcdef";
+    protected const string IsATrial = "REGEXP '^SchemaSmith_Check_[0-9a-f]{32}$'";
     private const string Password = "Ndc-user-pw1!";
     protected const string Good = "BEFORE INSERT ON `ndc_t` FOR EACH ROW SET NEW.a = 1";
     private const string UnknownColumn = "BEFORE INSERT ON `ndc_t` FOR EACH ROW SET NEW.nope = 1";
@@ -50,13 +52,13 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
     [TearDown]
     public void Clean()
     {
-        foreach (var name in new[] { "ndc_g", Trial }) Exec($"DROP TRIGGER IF EXISTS `{name}`");
-        foreach (var name in new[] { "ndc_p", "ndc_é", Trial }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
+        foreach (var name in new[] { "ndc_g", Trial, Leftover }) Exec($"DROP TRIGGER IF EXISTS `{name}`");
+        foreach (var name in new[] { "ndc_p", "ndc_é", Trial, Leftover }) Exec($"DROP PROCEDURE IF EXISTS `{name}`");
         foreach (var name in new[] { "ndc_f", Trial }) Exec($"DROP FUNCTION IF EXISTS `{name}`");
         Exec("DROP EVENT IF EXISTS `ndc_e`");
-        Exec($"DROP TABLE IF EXISTS `ndc_t`, `ndc_log`, `{Trial}`, `{Trial}_2`, `{Trial}_3`");
+        Exec($"DROP TABLE IF EXISTS `ndc_t`, `ndc_log`, `{Trial}`, `{Leftover}`");
         Exec($"DROP USER IF EXISTS '{Account}'@'%'");
-        Exec("DELETE FROM SchemaSmith_ScriptStamp WHERE ScriptPath LIKE '%ndc\\_%' OR ScriptPath LIKE 'SchemaSmith\\_Check%'");
+        Exec("DELETE FROM SchemaSmith_ScriptStamp WHERE ScriptPath LIKE '%ndc\\_%'");
     }
 
     protected static string Script(string kind, string name, string definition) =>
@@ -78,21 +80,19 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
 
     protected long TrialsLeft() => Count(CountOfTrials);
 
-    private const string CountOfTrials = $"SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{Trial}') "
-        + $"+ (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = '{Trial}')";
-
-    private long ClaimsLeft() => Count($"SELECT COUNT(*) FROM SchemaSmith_ScriptStamp WHERE PathHash LIKE '{Trial}%'");
+    private const string CountOfTrials = $"SELECT (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME {IsATrial}) "
+        + $"+ (SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME {IsATrial})";
 
     private static string Said(DeployResult run) => string.Join("\n", run.Log);
 
-    private IDbConnection Another()
+    protected IDbConnection Another()
     {
         var connection = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString);
         connection.Open();
         return connection;
     }
 
-    private static object Run(IDbConnection connection, string sql)
+    protected static object Run(IDbConnection connection, string sql)
     {
         using var command = connection.CreateCommand();
         command.CommandText = sql;
@@ -121,7 +121,6 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
             Assert.That(Said(run), Does.Contain("The server refused the new definition of trigger `ndc_g`").And.Contains("The trigger is unchanged"));
             Assert.That(Count("SELECT COUNT(*) FROM `ndc_t` WHERE a = 1"), Is.EqualTo(1), "another session wrote to the table, and the old trigger fired");
             Assert.That(TrialsLeft(), Is.Zero);
-            Assert.That(ClaimsLeft(), Is.Zero, "or the next deploy would take a user's object of that name for its own");
         });
     }
 
@@ -162,7 +161,6 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         var run = Deploy(expectSuccess: false);
         var after = Live(kind, name);
         var granted = Granted(name);
-        var claims = ClaimsLeft();
         Declare(kind, name, corrected);
         Deploy();
 
@@ -171,7 +169,6 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
             Assert.That(before, Is.Not.Null, "set-up");
             Assert.That(after, Is.EqualTo(before));
             Assert.That(granted, Is.EqualTo(1));
-            Assert.That(claims, Is.Zero);
             Assert.That(Said(run), Does.Contain($"The server refused the new definition of {kind.ToLowerInvariant()} `{name}`"));
             Assert.That(Live(kind, name), Does.EndWith("2"), "the corrected script applies");
             Assert.That(Granted(name), Is.EqualTo(1), "and keeps the grant");
@@ -272,7 +269,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
 
         Deploy(configure: quench => quench.DuringDefinitionCheck = () =>
         {
-            trialWasThere = Convert.ToInt64(Run(observer, $"SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{Trial}'")) == 1;
+            trialWasThere = Convert.ToInt64(Run(observer, $"SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME {IsATrial}")) == 1;
             inserting = Task.Run(() => Run(writer, "INSERT INTO `ndc_t` (id) VALUES (7)"));
             for (var i = 0; i < 50 && !inserting.IsCompleted && state?.Contains("lock", StringComparison.OrdinalIgnoreCase) != true; i++)
             {
@@ -311,7 +308,6 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(Said(run), Does.Contain("ndc: stopped in between"));
-            Assert.That(ClaimsLeft(), Is.Zero);
             Assert.That(Count("SELECT COUNT(*) FROM `ndc_t` WHERE a = 1"), Is.EqualTo(1));
             Assert.That(TrialsLeft(), Is.Zero);
         });
@@ -347,36 +343,41 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
             Assert.That(leftByThePreview, Is.EqualTo(1), "a preview changes nothing");
             Assert.That(preview.Log.Where(l => l.Contains(Trial)), Is.Empty);
             Assert.That(TrialsLeft(), Is.Zero);
-            Assert.That(next.Log, Has.Exactly(1).Contains($"Dropped trigger `{Trial}`, left by a stopped deploy"), Said(next));
+            Assert.That(next.Log, Has.Exactly(1).Matches($"Dropped trigger `{Trial}_[0-9a-f]{{32}}`, left by a stopped deploy"), Said(next));
         });
     }
 
+    // The name used to be the same for every deploy, and a stopped one left a row that claimed it: whatever stood under it
+    // then was dropped by the next deploy.
     [Test]
-    public void AUsersObjectOfTheChecksName_IsNeverDropped()
+    public void AUsersObjectsNamedLikeTheCheck_StayAfterAStoppedDeploy_AndTheScriptsRun()
     {
         DeclareTrigger(Good);
         Declare("PROCEDURE", "ndc_p", "() SELECT 1");
         Deploy();
         Exec($"CREATE TRIGGER `{Trial}` AFTER INSERT ON `ndc_t` FOR EACH ROW SET @ndc = 1");
-        var (users, before) = (Live("TRIGGER", Trial), Live("TRIGGER", "ndc_g"));
+        Exec($"CREATE PROCEDURE `{Trial}`() SELECT 3");
+        Exec($"CREATE PROCEDURE `{Leftover}`() SELECT 4");
+        var (trigger, procedure) = (Live("TRIGGER", Trial), Live("PROCEDURE", Trial));
         DeclareTrigger(Good.Replace("1", "2"));
         Declare("PROCEDURE", "ndc_p", "() SELECT 2");
 
-        var run = Deploy(expectSuccess: false);
+        var run = Deploy();
 
         Assert.Multiple(() =>
         {
-            Assert.That(Live("TRIGGER", Trial), Is.EqualTo(users));
-            Assert.That(Live("TRIGGER", "ndc_g"), Is.EqualTo(before));
-            Assert.That(Said(run), Does.Contain($"trigger `{Trial}`").And.Contains("no deploy left there"));
-            Assert.That(Live("PROCEDURE", "ndc_p"), Does.EndWith("SELECT 2"), "a procedure's check does not use a trigger's name");
+            Assert.That((Live("TRIGGER", Trial), Live("PROCEDURE", Trial)), Is.EqualTo((trigger, procedure)));
+            Assert.That(Live("PROCEDURE", Leftover), Is.Null, "what the stopped deploy left goes");
+            Assert.That(run.Log, Has.Exactly(1).Contains($"Dropped procedure `{Leftover}`, left by a stopped deploy"), Said(run));
+            Assert.That(Live("TRIGGER", "ndc_g"), Does.EndWith("2"));
+            Assert.That(Live("PROCEDURE", "ndc_p"), Does.EndWith("SELECT 2"));
         });
     }
 
     /// <summary>What an account that cannot lock the table gets for a trigger naming a column the table lacks.</summary>
     protected DeployResult DeployAnUnknownColumnWithoutTheLockRight(out string before) => DeployWithoutTheLockRight(UnknownColumn, out before);
 
-    protected DeployResult DeployWithoutTheLockRight(string definition, out string before)
+    protected DeployResult DeployWithoutTheLockRight(string definition, out string before, Action<DatabaseQuench> configure = null)
     {
         DeclareTrigger(Good);
         Deploy();
@@ -384,7 +385,7 @@ public abstract class NewDefinitionCheckSharedTests : ObjectScriptDeployFixture
         Exec($"GRANT ALL ON `{MainDb}`.* TO '{Account}'@'%'");
         Exec($"REVOKE LOCK TABLES ON `{MainDb}`.* FROM '{Account}'@'%'");
         DeclareTrigger(definition);
-        return Deploy(expectSuccess: false, login: (Account, Password));
+        return Deploy(expectSuccess: false, login: (Account, Password), configure: configure);
     }
 
     [Test]

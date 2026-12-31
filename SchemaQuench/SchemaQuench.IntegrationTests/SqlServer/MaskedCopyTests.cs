@@ -186,14 +186,19 @@ public class MaskedCopyTests : ObjectScriptDeployFixture
         Assert.That((Shape(), Emails()), Is.EqualTo(("id int4,email varchar60 masked", Real)));
     }
 
-    [Test]
-    public void APreview_SaysThatTheReplacementWouldBeRefused()
+    [TestCase(Unpadded, LongerNoMask, AnyMask, "lacks UNMASK")]
+    [TestCase(Email, Longer, "", "lacks ALTER ANY MASK")]
+    public void APreview_FailsWhereTheAccountLacksTheRight(string before, string after, string rights, string reason)
     {
-        DeployThenFill(Unpadded);
-        WriteTable(LongerNoMask);
+        DeployThenFill(before);
+        WriteTable(after);
 
-        var result = DeployAs(AnyMask, expectSuccess: true, whatIf: true);
+        var result = DeployAs(rights, expectSuccess: false, whatIf: true);
 
-        Assert.That(result.Log, Has.Some.Contains("Would refuse").And.Some.Contains("UNMASK"), string.Join("\n", result.Log));
+        Assert.Multiple(() =>
+        {
+            Assert.That(result.Log, Has.Some.Contains("Would refuse").And.Some.Contains(reason), string.Join("\n", result.Log));
+            Assert.That(result.Failure?.Error, Does.Contain("[dbo].[mc_people].[email]").And.Contain(reason));
+        });
     }
 }

@@ -18,7 +18,7 @@ public class DriftFailOnCoverageTests
     private const string Counted = "created|modified|dropped|renamed|rebuilt|wouldCreate|wouldModify|wouldDrop|wouldRename|wouldRebuild|wouldChange";
     private static readonly Regex Insert = new(@"ChangeAudit[`""\]]*\s*\(\s*[`""\[]?SessionId[`""\]]?\s*,\s*[`""\[]?ObjectType[^)]*\)", RegexOptions.IgnoreCase);
     private static readonly Regex Session = new(@"(?:CONNECTION_ID\(\)|@@SPID|pg_backend_pid\(\))\s*,\s*", RegexOptions.IgnoreCase);
-    private static readonly Regex Action = new($"'(?:({Counted})|downgraded|notChecked|destructive|dropSuppressed|reapplied|resigned|wouldReapply|wouldResign)'");
+    private static readonly Regex Action = new($"'(?:({Counted})|downgraded|notChecked|destructive|dropSuppressed|reapplied|resigned|wouldReapply|wouldResign|wouldRefuse)'");
     private static readonly Regex Literal = new(@"^N?'([A-Za-z][A-Za-z ]*)'\s*,");
     private static readonly Regex Branch = new(@"\b(?:THEN|ELSE)\s+'([A-Za-z][A-Za-z ]*)'");
 

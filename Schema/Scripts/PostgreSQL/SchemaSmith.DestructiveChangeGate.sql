@@ -59,8 +59,18 @@ BEGIN
   END IF;
 
   IF p_DropColumns THEN
-    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName")
-      SELECT 'column drop', ec."TableSchema" || '.' || ec."TableName", ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName"
+    -- Another table's key over the column goes with it, and nothing puts back one the package does not declare: whoever
+    -- accepts the column under 'fail' accepts that too, so Detail names it. Otherwise the drop warns of it by itself.
+    INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName", "Detail")
+      SELECT 'column drop', ec."TableSchema" || '.' || ec."TableName", ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName",
+             (SELECT LEFT(STRING_AGG('foreign key ' || cn.nspname || '.' || cc.relname || '.' || fk.conname, ', ' ORDER BY cn.nspname, cc.relname, fk.conname), 400)
+                FROM pg_constraint fk
+                JOIN pg_attribute a ON a.attrelid = fk.confrelid AND a.attnum = ANY (fk.confkey) AND a.attname = ec."ColumnName"
+                JOIN pg_class cc ON cc.oid = fk.conrelid
+                JOIN pg_namespace cn ON cn.oid = cc.relnamespace
+               WHERE p_Policy = 'fail' AND fk.contype = 'f' AND fk.conrelid <> fk.confrelid
+                 AND fk.confrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
+                 AND NOT EXISTS (SELECT 1 FROM temp_fks f WHERE f."TableSchema" = cn.nspname AND f."TableName" = cc.relname AND f."Name" = fk.conname))
         FROM temp_existing_columns ec
         JOIN temp_tables tt ON tt."Schema" = ec."TableSchema" AND tt."Name" = ec."TableName"
         WHERE NOT EXISTS (SELECT 1 FROM temp_columns c
@@ -96,8 +106,7 @@ BEGIN
 
   -- A generated column declared as it is, over a column that goes, could not be added again without it: whatever the
   -- policy, the step stops before it changes anything. One declared with another expression is replaced.
-  SELECT STRING_AGG('column ' || d."ObjectName" || ' is no longer in the package, but generated column ' || ec."ColumnName" || ', which the package declares, reads it', '; ' ORDER BY d."ObjectName", ec."ColumnName")
-    INTO v_list
+  WITH held AS (SELECT d."ObjectName" AS "Name", ' is no longer in the package, but generated column ' || ec."ColumnName" || ', which the package declares, reads it' AS "Why"
     FROM temp_existing_columns ec
     JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
                        AND c."GenerationExpression" = ec."GenerationExpression" AND ec."GenerationExpression" <> ''
@@ -107,7 +116,10 @@ BEGIN
     JOIN temp_destructive d ON d."Kind" = 'column drop' AND d."ObjectName" = ec."TableSchema" || '.' || ec."TableName" || '.' || ra.attname
    WHERE EXISTS (SELECT 1 FROM pg_depend dp
                   WHERE dp.refclassid = 'pg_class'::regclass AND dp.refobjid = ga.attrelid AND dp.refobjsubid = ra.attnum
-                    AND ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid) OR (dp.classid = 'pg_class'::regclass AND dp.objid = ga.attrelid AND dp.objsubid = ga.attnum)));
+                    AND ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid) OR (dp.classid = 'pg_class'::regclass AND dp.objid = ga.attrelid AND dp.objsubid = ga.attnum)))),
+  recorded AS (INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+               SELECT pg_backend_pid(), 'column', h."Name", 'wouldRefuse', 'it' || h."Why" FROM held h WHERE p_WhatIf)
+  SELECT STRING_AGG('column ' || h."Name" || h."Why", '; ' ORDER BY h."Name", h."Why") INTO v_list FROM held h;
   IF v_list IS NOT NULL AND p_WhatIf THEN
     RAISE NOTICE '  WARNING: Would refuse the column change: %. Keep the column in the package, or change or remove the generated one', v_list;
   ELSIF v_list IS NOT NULL THEN
@@ -131,7 +143,7 @@ BEGIN
                               ELSE 'allowed' END;
 
   IF EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused') THEN
-    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped'
+    SELECT STRING_AGG(CASE "Kind" WHEN 'table drop' THEN 'table ' || "ObjectName" || COALESCE(' handed to the drop hook ' || "Detail", ' dropped') WHEN 'column drop' THEN 'column ' || "ObjectName" || ' dropped' || COALESCE(' together with ' || "Detail", '')
                                   WHEN 'policy drop' THEN 'policy ' || "ObjectName" || ' dropped'
                                   ELSE "Kind" || ' ' || "ObjectName" || ' ' || COALESCE("Detail", '') END
                       -- Grouped by thousands (1,200), as the summary writes it.

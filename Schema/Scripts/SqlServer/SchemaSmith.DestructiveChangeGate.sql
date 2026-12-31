@@ -100,7 +100,9 @@ BEGIN
   -- step stops before it changes anything. One declared with another expression is replaced.
   IF @IncludeColumns = 1 AND EXISTS (SELECT 1 FROM @v_Changes WHERE Kind = 'column drop')
   BEGIN
-    SET @v_List = STUFF((SELECT '; column ' + r.ObjectName + ' is no longer in the package, but computed column ' + r.Reader + ', which the package declares, reads it'
+    DECLARE @v_Held TABLE (ObjectName NVARCHAR(512), Why NVARCHAR(400))
+    INSERT INTO @v_Held (ObjectName, Why)
+    SELECT r.ObjectName, ' is no longer in the package, but computed column ' + r.Reader + ', which the package declares, reads it'
                            FROM (SELECT DISTINCT d.ObjectName, Reader = sc.[name] COLLATE DATABASE_DEFAULT
                                    FROM @v_Changes d
                                    JOIN #ColumnChanges cc ON cc.DropOnly = 1 AND d.Kind = 'column drop'
@@ -112,7 +114,10 @@ BEGIN
                                    JOIN #Columns c ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = QUOTENAME(sc.[name]) COLLATE DATABASE_DEFAULT
                                   WHERE NOT EXISTS (SELECT 1 FROM #ColumnChanges x WHERE x.[Schema] = c.[Schema] AND x.[TableName] = c.[TableName] AND x.[ColumnName] = c.[ColumnName]
                                                                                    AND (x.MustDropAndRecreate = 1 OR x.[DefinitionChanged] = 1))) r
-                          ORDER BY r.ObjectName, r.Reader
+    IF @WhatIf = 1
+      INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+      SELECT @@SPID, 'column', h.ObjectName, 'wouldRefuse', 'it' + h.Why FROM @v_Held h
+    SET @v_List = STUFF((SELECT '; column ' + h.ObjectName + h.Why FROM @v_Held h ORDER BY h.ObjectName, h.Why
                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF LEN(@v_List) > 1400 SET @v_List = LEFT(@v_List, 1400) + '...'
     IF @v_List IS NOT NULL AND @WhatIf = 1
