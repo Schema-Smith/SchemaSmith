@@ -183,6 +183,11 @@ internal static class GeneratedScriptContent
         return filled.Success ? (Unescaped(platform, filled.Groups["schema"].Value), Unescaped(platform, filled.Groups["table"].Value)) : (null, null);
     }
 
+    /// <summary>The tables a merge script for MySQL fills, quoted. What its strings hold is not looked at.</summary>
+    internal static List<string> FilledTablesMySql(string script) =>
+        [.. Target[Platform.MySQL].Table.Matches(MergeScriptHelper.StatementsMySql(script))
+            .Select(m => string.Join(".", new[] { m.Groups["schema"], m.Groups["table"] }.Where(g => g.Success).Select(g => $"`{g.Value}`"))).Distinct(StringComparer.Ordinal)];
+
     private static List<string> MatchedInScript(Platform platform, string statements) =>
         [.. ComparedInScript(platform, statements).Union(platform.GetBasePlatform() == Platform.MySQL ? CheckedForTwoRows(statements) : [], StringComparer.OrdinalIgnoreCase)];
 

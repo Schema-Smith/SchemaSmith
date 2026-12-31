@@ -37,7 +37,7 @@ internal sealed class RefusedRow
         _command = command;
         _platform = platform;
         _buildScript = buildScript;
-        _reported = failures.Where(f => f != null).Select(f => Comparable(f.Message)).ToHashSet();
+        _reported = failures.SelectMany(f => new[] { f, f?.InnerException }).Where(f => f != null).Select(f => Comparable(f.Message)).ToHashSet();
     }
 
     private static string Comparable(string message) => RowNumber.Replace(message, "row");

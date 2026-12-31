@@ -342,6 +342,11 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
 
         Assert.That(Said(run), Does.Match(TwoRows.ToString()), "the deploy");
         Assert.That(Said(preview), Is.EqualTo(Said(run)), "the preview says the same, before it says what it compared with");
+        foreach (var told in new[] { run, preview }.Select(r => r.Log.Where(l => l != null && !l.StartsWith(ErrorLogMark, StringComparison.Ordinal)).ToList()))
+        {
+            Assert.That(told, Has.Some.Match("wo rows of the data would change the same row of .*nkd_t"), "which table it is");
+            Assert.That(told, Has.None.Contains("DECIMAL"), "a user has no number that does not convert");
+        }
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(before));
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE w = 50 AND x = 5"), Is.EqualTo(1), "the row as it was");
     }

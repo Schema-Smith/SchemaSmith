@@ -32,7 +32,13 @@ internal static class MatchColumnTypes
             : $"its rows cannot be found by column '{refused}': a column of type {Spelled(platform, types[refused])} cannot be a match column. Name other columns in MatchColumns, or in KeyColumns for DataTongs.";
     }
 
-    private static string Spelled(Platform platform, string type) => platform.GetBasePlatform() == Platform.PostgreSQL && type.StartsWith('_') ? type[1..] + "[]" : type;
+    private static string Spelled(Platform platform, string type) => platform.GetBasePlatform() switch
+    {
+        Platform.PostgreSQL when type.StartsWith('_') => type[1..] + "[]",
+        // The catalog of SQL Server has only the old name of the type.
+        Platform.SqlServer when type.Equals("timestamp", StringComparison.OrdinalIgnoreCase) => "rowversion",
+        _ => type
+    };
 
     private static bool CannotMatch(Platform platform, string type) => platform.GetBasePlatform() switch
     {

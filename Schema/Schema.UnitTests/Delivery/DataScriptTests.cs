@@ -212,6 +212,31 @@ public class DataScriptTests
         Assert.That(batch, Is.EqualTo(held + string.Format(lookups, kept ? " IGNORE INDEX (`i``x`)" : "") + Marked));
     }
 
+    private sealed class ServerException(string message) : DbException(message);
+
+    // The server quotes the text the script made fail, and calls it a DECIMAL.
+    [TestCase(Platform.MySQL, "INSERT INTO `d`.`t``x` (`id`) SELECT 1;", "`d`.`t``x`")]
+    [TestCase(Platform.MariaDb, "INSERT INTO `t` (`id`) SELECT 'INSERT INTO `other`';", "`t`")]
+    [TestCase(Platform.MySQL, "INSERT INTO `t` (`id`) SELECT 1; INSERT INTO `u` (`id`) SELECT 1;", "a table")]
+    public void ErrorOf_SaysTheRefusalOfTwoRowsWithOneKeyAsTheOtherEnginesDo(Platform platform, string inserts, string table)
+    {
+        var server = new ServerException("Truncated incorrect DECIMAL value: 'two rows of the data have the same key'");
+
+        var told = DataScript.ErrorOf(server, platform, ["SELECT 1;", $"UPDATE x SET y = CAST('two rows of the data have the same key' AS DECIMAL); {inserts}"]);
+
+        Assert.That(told.Message, Is.EqualTo($"Two rows of the data would change the same row of {table}."));
+        Assert.That(told.InnerException, Is.SameAs(server));
+    }
+
+    [Test]
+    public void ErrorOf_LeavesAnyOtherErrorAsItIs()
+    {
+        var other = new ServerException("Truncated incorrect DECIMAL value: 'abc'");
+
+        Assert.That(DataScript.ErrorOf(other, Platform.MySQL, ["SELECT 1"]), Is.SameAs(other));
+        Assert.That(DataScript.ErrorOf(other, Platform.PostgreSQL, ["SELECT 1"]), Is.SameAs(other));
+    }
+
     private const string Marked = $"SELECT * FROM {MergeScriptHelper.TypedRowSourceOpenMySql}dA==*/JSON_TABLE(@j, '$[*]' COLUMNS (`b` BIGINT PATH '$.b')) AS jt{MergeScriptHelper.TypedRowSourceCloseMySql}";
 
     [TestCase("USE shop;\n", "shop")]

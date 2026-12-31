@@ -1529,12 +1529,24 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
         }
         catch (System.Data.Common.DbException ex) when (ex.Message.Contains("two rows of the data", StringComparison.OrdinalIgnoreCase))
         {
-            return ex.Message + AsTheTableIsNow;
+            return InOwnWords(ex, platform, [script]).Message + AsTheTableIsNow;
         }
         if (platform.GetBasePlatform() != Platform.MySQL) return null;
         command.CommandText = $"SELECT {RowMergeMySql.KeysToRefuse}";
-        return command.ExecuteScalar() is { } keys and not DBNull && Convert.ToInt64(keys, CultureInfo.InvariantCulture) > 0 ? RowMergeMySql.SameKeyMessage + AsTheTableIsNow : null;
+        return command.ExecuteScalar() is { } keys and not DBNull && Convert.ToInt64(keys, CultureInfo.InvariantCulture) > 0 ? SameRowMySql(script) + AsTheTableIsNow : null;
     }
+
+    /// <summary>
+    /// MySQL and MariaDB have no error of the user's own inside an UPDATE, so there the refusal is a text that does not convert, and
+    /// the server's message speaks of a DECIMAL. This says what the other engines say; any other error is returned as it is.
+    /// </summary>
+    internal static Exception InOwnWords(Exception error, Platform platform, IEnumerable<string> batches) =>
+        platform.GetBasePlatform() == Platform.MySQL && error is System.Data.Common.DbException && error.Message.Contains($"'{RowMergeMySql.SameKey}'", StringComparison.OrdinalIgnoreCase)
+            ? new InvalidOperationException(SameRowMySql(string.Join("\n", batches.Where(b => b.Contains(RowMergeMySql.SameKey, StringComparison.Ordinal)))), error)
+            : error;
+
+    private static string SameRowMySql(string script) =>
+        $"Two rows of the data would change the same row of {(GeneratedScriptContent.FilledTablesMySql(script) is [var table] ? table : "a table")}.";
 
     private const string AsTheTableIsNow = " (compared with the table as it is now; a script earlier in this run that changes these rows is not counted)";
 
@@ -2699,11 +2711,8 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
 
         private string Known(string source) => $"EXISTS (SELECT 1 FROM {_table} Target{_byIndex} WHERE {Match(source)})";
         private string HeldAsDelivered => $"EXISTS (SELECT 1 FROM {_table} Target{_byIndex} WHERE {Match("jt")} AND {string.Join("\n      AND ", Updatable.Select(Unchanged))})";
-        private const string SameKey = "two rows of the data have the same key";
+        internal const string SameKey = "two rows of the data have the same key";
         private const string SameKeyError = $"CAST('{SameKey}' AS DECIMAL) + (SELECT ";
-
-        /// <summary>The server's message for <see cref="SameKeyError"/>.</summary>
-        internal const string SameKeyMessage = $"Truncated incorrect DECIMAL value: '{SameKey}'";
 
         private List<MySqlColumnInfo> Updatable => _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
 
@@ -3779,7 +3788,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
         && VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is >= 80000 and < 80022;
 
     // The text without what its strings hold and without its comments.
-    private static string StatementsMySql(string sql) =>
+    internal static string StatementsMySql(string sql) =>
         CommentOrStringMySql.Replace(sql, m => m.Value[0] is '\'' or '"' ? "''" : m.Value[0] == '`' ? m.Value : " ");
 
     // A script of the product runs in the server's initial database, and says USE before its statements, in the same batch.

@@ -2810,7 +2810,7 @@ public class ProductQuench
             }
             catch (Exception ex)
             {
-                script.Error = ex;
+                script.Error = DataScript.ErrorOf(ex, _product.Platform, script.Batches);
                 // Stopping a MySQL script at the limit opens the connection afresh, in the connection string's database.
                 if (ex is ScriptTimeoutException)
                 {

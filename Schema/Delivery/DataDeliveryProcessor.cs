@@ -660,6 +660,10 @@ public class DataDeliveryProcessor : IDataDelivery
             delivered = true;
             if (script.Contains(MergeScriptHelper.HeldAsTextRows, StringComparison.Ordinal)) ReportHeldAsText(context, tableName);
         }
+        catch (System.Data.Common.DbException ex) when (isMySql && MergeScriptHelper.InOwnWords(ex, Platform.MySQL, [script]) is InvalidOperationException told)
+        {
+            throw told;
+        }
         finally
         {
             if (!delivered && isMySql) TryRun(context, "ROLLBACK");

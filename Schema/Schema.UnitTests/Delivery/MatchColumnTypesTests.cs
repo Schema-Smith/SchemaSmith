@@ -20,6 +20,7 @@ public class MatchColumnTypesTests
     [TestCase(Platform.PostgreSQL, "composite", "composite")]
     [TestCase(Platform.SqlServer, "sql_variant", "sql_variant")]
     [TestCase(Platform.SqlServer, "xml", "xml")]
+    [TestCase(Platform.SqlServer, "timestamp", "rowversion")]
     public void AColumnOfThisType_IsRefused_NamingItAndItsType(Platform platform, string type, string named) =>
         Assert.That(MatchColumnTypes.Problem(platform, ["id", "K"], Types(type)), Is.EqualTo(
             $"its rows cannot be found by column 'K': a column of type {named} cannot be a match column. Name other columns in MatchColumns, or in KeyColumns for DataTongs."));

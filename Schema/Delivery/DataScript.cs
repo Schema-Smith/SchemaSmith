@@ -93,4 +93,10 @@ public static class DataScript
     {
         if (command.Connection is not { State: not ConnectionState.Open }) GeneratedScriptContent.EndFailedMerge(command, platform, batches);
     }
+
+    /// <summary>The error to report for a script that failed: the refusal of two rows with one key in words, where MySQL and MariaDB can only report a number that does not convert.</summary>
+    /// <param name="error">What the server or the driver threw.</param>
+    /// <param name="platform">The target's platform.</param>
+    /// <param name="batches">The script's batches.</param>
+    public static Exception ErrorOf(Exception error, Platform platform, IReadOnlyCollection<string> batches) => MergeScriptHelper.InOwnWords(error, platform, batches);
 }

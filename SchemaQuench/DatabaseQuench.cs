@@ -3639,7 +3639,7 @@ ORDER BY po.ObjectName"
         }
         catch (Exception ex)
         {
-            script.Error = ex;
+            script.Error = DataScript.ErrorOf(ex, _product.Platform, script.Batches);
             // A failed script can leave the driver's session marked broken although the server kept it: MariaDB reports
             // "referenced trigger does not exist" (a FOLLOWS whose predecessor is a later file) as error 4031, the
             // number MySqlConnector reserves for "disconnected by the server". The retry pass needs a live connection.
