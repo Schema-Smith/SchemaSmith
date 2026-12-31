@@ -37,6 +37,13 @@ internal static class DataDeliveryHelper
         return key => deliveryTableNames.Contains(key) ? key : inAnyCase.GetValueOrDefault(key);
     }
 
+    /// <summary>The key of the table a foreign key references, where the delivery set has it.</summary>
+    internal static string ReferencedTable(IDeliverableForeignKey fk, Func<string, string> tableNamed, string platform)
+    {
+        var table = TrimIdentifierQuotes(fk.RelatedTable, platform);
+        return tableNamed(IsMySQL(platform) ? table : $"{TrimIdentifierQuotes(fk.RelatedTableSchema ?? GetDefaultSchema(platform), platform)}.{table}");
+    }
+
     internal static (HashSet<string> RequiredDeps, List<string> DeferredColumns) ClassifyFKEdges(
         IDeliverableTable table, Func<string, string> tableNamed, string platform, IReadOnlyCollection<string> keyColumns = null)
     {
@@ -46,10 +53,7 @@ internal static class DataDeliveryHelper
 
         foreach (var fk in table.DeliverableForeignKeys)
         {
-            var relatedTable = TrimIdentifierQuotes(fk.RelatedTable, platform);
-            var relatedKey = tableNamed(IsMySQL(platform)
-                ? relatedTable
-                : $"{TrimIdentifierQuotes(fk.RelatedTableSchema ?? GetDefaultSchema(platform), platform)}.{relatedTable}");
+            var relatedKey = ReferencedTable(fk, tableNamed, platform);
             if (relatedKey == null || relatedKey == tableKey) continue;
 
             var fkColumnNames = ParseFKColumnNames(fk.Columns, platform);

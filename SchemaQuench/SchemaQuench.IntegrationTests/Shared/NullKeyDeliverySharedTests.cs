@@ -519,6 +519,67 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id = 5"), Is.EqualTo(3));
     }
 
+    // A chain a <- b <- c whose rows leave the files together. By name each table comes before or after the one it references, and that is the order of the deletes.
+    [Test]
+    public void RowsThatReferenceEachOther_GoneFromTheFiles_AreDeletedInOneDeploy([Values] bool required, [Values] bool parentsFirst)
+    {
+        WritePackage("");
+        string[] names = parentsFirst ? ["kid", "leaf", "t"] : ["t", "leaf", "kid"];
+        for (var i = 0; i < 3; i++)
+            WriteFile("Tables", $"{names[i]}.json", $$"""
+                { {{Identity(names[i])}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }{{(i == 0 ? "" : $$""", { "Name": "up", "DataType": "INT", "Nullable": {{(required ? "false" : "true")}} }""")}} ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(names[i])}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+                  "ForeignKeys": [ {{(i == 0 ? "" : $$"""{ "Name": "fk_nkd_chain{{i}}", "Columns": "up", {{Related.Replace("nkd_t", $"nkd_{names[i - 1]}")}}, "RelatedColumns": "id" }""")}} ],
+                  "DataDelivery": { "ContentFile": "{{names[i]}}.tabledata", "MergeType": "Insert/Update/Delete", "MatchColumns": "id" } }
+                """);
+        void Files(params int[] rows)
+        {
+            for (var i = 0; i < 3; i++) WriteFile("", $"{names[i]}.tabledata", $"[{string.Join(",", rows.Select(r => i == 0 ? $"{{\"id\":{r}}}" : $"{{\"id\":{r},\"up\":{r}}}"))}]");
+        }
+
+        try
+        {
+            Files(1, 2);
+            Deploy(deliverData: true);
+            Files(2, 3);
+            Deploy(deliverData: true);
+
+            foreach (var name in names)
+                Assert.That(new[] { "id = 2", "id = 3", "1 = 1" }.Select(w => Count($"SELECT COUNT(*) FROM {Table(name)} WHERE {w}")), Is.EqualTo(new long[] { 1, 1, 2 }), name);
+        }
+        finally
+        {
+            foreach (var name in names.Reverse()) Exec(DropSql(name));
+        }
+    }
+
+    // Another table still references the row, so it stays, and the log says what was stored.
+    [Test]
+    public void ARowThatIsStillReferenced_IsNotDeleted_AndTheOthersAreStored()
+    {
+        WritePackage("");
+        foreach (var (name, up) in new[] { ("t", ""), ("kid", ", { \"Name\": \"up\", \"DataType\": \"INT\", \"Nullable\": true }") })
+            WriteFile("Tables", $"{name}.json", $$"""
+                { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }{{up}} ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+                  "ForeignKeys": [ {{(up == "" ? "" : $$"""{ "Name": "fk_nkd_up", "Columns": "up", {{Related}}, "RelatedColumns": "id" }""")}} ],
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert/Update/Delete", "MatchColumns": "id" } }
+                """);
+        WriteFile("", "t.tabledata", "[{\"id\":1},{\"id\":2}]");
+        WriteFile("", "kid.tabledata", "[{\"id\":1,\"up\":1}]");
+        Deploy(deliverData: true);
+        Exec($"CREATE TABLE {Table("leaf")} (up INT, CONSTRAINT fk_nkd_leaf FOREIGN KEY (up) REFERENCES {Table("t")} (id))");
+        Exec($"INSERT INTO {Table("leaf")} VALUES (1)");
+
+        WriteFile("", "t.tabledata", "[{\"id\":2},{\"id\":3}]");
+        WriteFile("", "kid.tabledata", "[]");
+        var log = Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null).ToList();
+
+        Assert.That(log, Has.Some.Match("(?s)Error deleting from .*nkd_t: .*[^.]\\. The rows of t\\.tabledata are stored; none that the file does not have was deleted\\."));
+        Assert.That(new[] { "id = 1", "id = 3", "1 = 1" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { 1, 1, 3 }));
+        Assert.That(Kids("1 = 1"), Is.Zero);
+    }
+
     private void AssertTheAlikeRows() =>
         Assert.That(new[] { "k = 5 AND v = 1 AND up = 1", "k = 5 AND v = 1 AND up = 2", "k = 5 AND v = 1 AND up IS NULL", "k = 5 AND v = 2 AND up = 3", "k = 6 AND up = 3", "1 = 1" }.Select(Kids),
             Is.EqualTo(new long[] { 1, 2, 1, 1, 1, 6 }));

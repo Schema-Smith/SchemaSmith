@@ -290,6 +290,9 @@ public class DataDeliveryProcessor : IDataDelivery
         // The parts of a content file in which two rows share their key, for a delivery in two passes.
         var sharedKeys = new Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey>();
         var pass2Units = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)>();
+        // The deliveries whose rows are stored and whose deletes wait for the tables that reference theirs.
+        var deletesLeft = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery)>();
+        var referencedByDeletes = ReferencedByDeletes(appliedByTable.Where(a => a.Value.Any(d => Deletes(d.Delivery))).Select(a => a.Key), tableNamed, platform);
         // Failing SQL per (table, delivery), recorded on failure but NOT written to an artifact yet.
         // A delivery that fails an early dependency-ordering pass often succeeds on retry, so writing
         // the artifact inline would leave a misleading "Failed DataDelivery" artifact on a green
@@ -330,7 +333,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys);
+                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, referencedByDeletes.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
                 }
                 catch (Exception ex)
                 {
@@ -357,7 +360,7 @@ public class DataDeliveryProcessor : IDataDelivery
         {
             try
             {
-                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys);
+                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, referencedByDeletes.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
             }
             catch (Exception ex)
             {
@@ -400,8 +403,9 @@ public class DataDeliveryProcessor : IDataDelivery
                 var mergeScript = insertOnly
                     ? sharedKeys.ContainsKey((table, index)) ? ""
                         : BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferred, AddedRowsTable(tableKey, index), DeferredMergeBuilder.Step.Fill)
-                    : helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
-                    content.Data, keyColumns, update, delete, delivery.MergeDisableTriggers, false, mergeFilter,
+                    : Merge(delete);
+                string Merge(bool deletes) => helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
+                    content.Data, keyColumns, update, deletes, delivery.MergeDisableTriggers, false, mergeFilter,
                     delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
                     content.Encoding, content.Columns ?? delivery.Columns);
 
@@ -412,7 +416,17 @@ public class DataDeliveryProcessor : IDataDelivery
                         // Then the merge finds these rows as delivered. Otherwise it would refuse them: it does not know that this run added them.
                         if (sharedKeys.TryGetValue((table, index), out var rows)) FillRowsOfSharedKeys(context, table, delivery, schemaOrDb, keyColumns, deferred, AddedRowsTable(tableKey, index), rows);
                         // Empty when the data carries none of the deferred columns: nothing is left to fill.
-                        if (mergeScript.Length > 0) ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                        if (mergeScript.Length > 0)
+                            try
+                            {
+                                ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                            }
+                            catch (System.Data.Common.DbException ex) when (delete && referencedByDeletes.Contains(tableKey) && IsStillReferenced(ex))
+                            {
+                                ExecuteDelivery(context, delivery, schemaOrDb, table.Name, Merge(false));
+                                deletesLeft.Add((table, index, delivery));
+                                continue;
+                            }
                         // Recorded here, not after pass 1: until pass 2 lands, the deferred columns are still NULL.
                         if (insertOnly) filled.Add($"{tableKey}{VariantSuffix(delivery)}");
                         else context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
@@ -439,6 +453,14 @@ public class DataDeliveryProcessor : IDataDelivery
             }
         }
 
+        foreach (var (table, _, delivery, error) in DeleteWhatIsNoLongerReferenced(context, deletesLeft, tableDataMap, pendingArtifacts))
+        {
+            var tableKey = DataDeliveryHelper.GetTableKey(table, platform);
+            logError($"    Error deleting from {tableKey}: {error.Message.TrimEnd('.', '\r', '\n', ' ')}. The rows of {delivery.ContentFile} are stored; none that the file does not have was deleted.");
+            permanentFailures.Add(tableKey);
+            firstRoot ??= error;
+        }
+
         if (fillFailed.Count > 0) TakeBackAddedRows(context, [.. pass2Units.Where(u => IsInsertOnly(u.Delivery))], logError);
         else filled.ForEach(key => context.RecordDelivery?.Invoke(key));
 
@@ -455,6 +477,59 @@ public class DataDeliveryProcessor : IDataDelivery
             throw new DataDeliveryFailedException(
                 $"Data delivery failed for {failed.Count} table(s): {string.Join(", ", failed)}", firstRoot);
         }
+    }
+
+    // The tables a delivery deletes from while another one deletes from a table that references them.
+    private static HashSet<string> ReferencedByDeletes(IEnumerable<IDeliverableTable> deleting, Func<string, string> tableNamed, string platform) =>
+        [.. deleting.SelectMany(t => t.DeliverableForeignKeys.Select(fk => DataDeliveryHelper.ReferencedTable(fk, tableNamed, platform))
+            .Where(r => r != null && r != DataDeliveryHelper.GetTableKey(t, platform)))];
+
+    // The deletes run in rounds, for as long as one of them succeeds: a chain of references is undone from its end.
+    private static List<(IDeliverableTable Table, int Index, DataDelivery Delivery, Exception Error)> DeleteWhatIsNoLongerReferenced(DataDeliveryContext context,
+        List<(IDeliverableTable Table, int Index, DataDelivery Delivery)> deletesLeft, Dictionary<(IDeliverableTable Table, int Index), DeliveryContent> tableDataMap, Dictionary<string, string> pendingArtifacts)
+    {
+        var failed = deletesLeft.Select(d => (d.Table, d.Index, d.Delivery, Error: (Exception)null)).ToList();
+        for (var before = -1; failed.Count > 0 && failed.Count != before;)
+        {
+            before = failed.Count;
+            var left = new List<(IDeliverableTable, int, DataDelivery, Exception)>();
+            foreach (var (table, index, delivery, _) in failed)
+            {
+                var tableKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
+                var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
+                var content = ContentOf(tableDataMap, table, index, delivery);
+                var keyColumns = string.IsNullOrWhiteSpace(delivery.MatchColumns) ? context.ScriptHelper.GetKeyColumns(context.Command, schemaOrDb, table.Name) : delivery.MatchColumns;
+                context.ProgressLog?.Invoke($"    Delivering {tableKey}{VariantSuffix(delivery)} (deleting the rows that were still referenced)");
+                var script = context.ScriptHelper.BuildMergeScript(context.Command, schemaOrDb, table.Name, content.Data, keyColumns, (delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase), true,
+                    delivery.MergeDisableTriggers, false, ResolveMergeFilter(delivery.MergeFilter, context.SchemaName), delivery.MergeDisableRules, delivery.MergeUpdateDescendents,
+                    context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum, content.Encoding, content.Columns ?? delivery.Columns);
+                var artifactKey = $"{tableKey}#{(!string.IsNullOrWhiteSpace(delivery.VariantName) ? delivery.VariantName : index.ToString(CultureInfo.InvariantCulture))}";
+                try
+                {
+                    ExecuteDelivery(context, delivery, schemaOrDb, table.Name, script);
+                    pendingArtifacts.Remove(artifactKey);
+                    context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
+                }
+                catch (System.Data.Common.DbException ex) { Left(ex); }
+                catch (InvalidOperationException ex) { Left(ex); }
+
+                void Left(Exception error)
+                {
+                    pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, script);
+                    left.Add((table, index, delivery, error));
+                }
+            }
+            failed = left;
+        }
+        return failed;
+    }
+
+    // The server refused a delete because another row references the one to delete.
+    private static bool IsStillReferenced(Exception error)
+    {
+        for (var e = error; e != null; e = e.InnerException)
+            if (e is Microsoft.Data.SqlClient.SqlException { Number: 547 } or Npgsql.PostgresException { SqlState: "23503" or "23001" } or MySqlConnector.MySqlException { Number: 1451 or 1217 }) return true;
+        return false;
     }
 
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
@@ -549,7 +624,7 @@ public class DataDeliveryProcessor : IDataDelivery
         List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> pass2Units,
         bool isCircularFallback, Dictionary<string, string> pendingArtifacts, HashSet<string> deliverySucceeded,
         List<(int Index, DataDelivery Delivery)> appliedDeliveries, Dictionary<string, LastDelivery> lastDeliveries,
-        Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey> sharedKeys)
+        Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey> sharedKeys, List<(IDeliverableTable Table, int Index, DataDelivery Delivery)> deletesLeft)
     {
         var platform = context.Platform;
         var helper = context.ScriptHelper;
@@ -623,14 +698,26 @@ public class DataDeliveryProcessor : IDataDelivery
                 var update = (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) >= 0;
                 var delete = (delivery.MergeType ?? "").IndexOf("Delete", StringComparison.OrdinalIgnoreCase) >= 0;
                 var mergeFilter = ResolveMergeFilter(delivery.MergeFilter, context.SchemaName);
-                var mergeScript = helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
-                    content.Data, keyColumns, update, delete, delivery.MergeDisableTriggers, false, mergeFilter,
+                var mergeScript = Merge(delete);
+                string Merge(bool deletes) => helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
+                    content.Data, keyColumns, update, deletes, delivery.MergeDisableTriggers, false, mergeFilter,
                     delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
                     content.Encoding, content.Columns ?? delivery.Columns);
 
                 try
                 {
                     ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                }
+                // A row to delete is still referenced, and the table that references it is delivered too, maybe after this one.
+                catch (System.Data.Common.DbException ex) when (delete && deletesLeft != null && IsStillReferenced(ex))
+                {
+                    // Written out only if the rows are refused as well.
+                    pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
+                    ExecuteDelivery(context, delivery, schemaOrDb, table.Name, Merge(false));
+                    pendingArtifacts.Remove(artifactKey);
+                    deliverySucceeded.Add(deliveryKey);
+                    deletesLeft.Add((table, index, delivery));
+                    continue;
                 }
                 catch
                 {
