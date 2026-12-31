@@ -516,14 +516,25 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE c = 'abcd1' AND x = 1"), Is.EqualTo(1));
     }
 
-    /// <summary>The statements of a delivery of 20 rows into a table of 100,000, timed without the rest of the deploy.</summary>
-    protected void ASmallFile_IntoALargeTable(bool indexOnTheKey, double seconds)
+    /// <summary>
+    /// The statements of a delivery of 20 rows into a table of 100,000, timed without the rest of the deploy. Under statistics taken while
+    /// the table was empty the server reads all of it for each delivered row, unless it is told to use the index: 200 rows show it.
+    /// </summary>
+    protected void ASmallFile_IntoALargeTable(bool indexOnTheKey, double seconds, bool statisticsOfAnEmptyTable = false)
     {
         _uniqueW = false;
         DeployTheTable(indexOnTheKey ? IndexOnTheKey : "");
+        var number = statisticsOfAnEmptyTable ? 200 : 20;
+        var before = statisticsOfAnEmptyTable ? 0 : 4;
+        if (statisticsOfAnEmptyTable)
+        {
+            Exec($"DELETE FROM {Table("t")}");
+            Exec($"ALTER TABLE {Table("t")} STATS_PERSISTENT = 1, STATS_AUTO_RECALC = 0");
+            Exec($"ANALYZE TABLE {Table("t")}");
+        }
         const string digits = "(SELECT 0 d UNION ALL SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3 UNION ALL SELECT 4 UNION ALL SELECT 5 UNION ALL SELECT 6 UNION ALL SELECT 7 UNION ALL SELECT 8 UNION ALL SELECT 9)";
         Exec($"INSERT INTO {Table("t")} (id, w, x) SELECT 1000 + a.d + 10 * b.d + 100 * c.d + 1000 * e.d + 10000 * f.d, 5, 5 FROM {digits} a, {digits} b, {digits} c, {digits} e, {digits} f");
-        var rows = "[" + string.Join(",", Enumerable.Range(1, 20).Select(n => $"{{\"id\":{n * 1000},\"w\":6,\"x\":6}}")) + "]";
+        var rows = "[" + string.Join(",", Enumerable.Range(1, number).Select(n => $"{{\"id\":{1000 + n * 400},\"w\":6,\"x\":6}}")) + "]";
         using var cmd = Connection.CreateCommand();
         var script = MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", rows, "id", mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false,
             mergeFilter: null, mySqlServerVersionNum: ServerVersionNum);
@@ -533,9 +544,9 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Exec(script);
         watch.Stop();
 
-        TestContext.Out.WriteLine($"20 rows into 100,000, index on the key {indexOnTheKey}: {watch.Elapsed.TotalSeconds:0.00} s");
-        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE x = 6"), Is.EqualTo(20), "the delivered rows");
-        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(100004), "rows in all");
+        TestContext.Out.WriteLine($"{number} rows into 100,000, index on the key {indexOnTheKey}: {watch.Elapsed.TotalSeconds:0.00} s");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE x = 6"), Is.EqualTo(number), "the delivered rows");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(100000 + before), "rows in all");
         Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds));
     }
 

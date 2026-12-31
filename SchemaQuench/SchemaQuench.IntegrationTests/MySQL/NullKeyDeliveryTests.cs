@@ -42,9 +42,11 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     public void ARowUnderAPrefixIndex_IsFound_AndNotStoredAgain([Values] bool byScript, [Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values("c", "a,c")] string key) =>
         ARowUnderAPrefixIndex_IsFound(byScript, mergeType, key);
 
-    [TestCase(true, 1)]
-    [TestCase(false, 5)]
-    public void ASmallFileForALargeTable_IsDeliveredFast(bool indexOnTheKey, double seconds) => ASmallFile_IntoALargeTable(indexOnTheKey, seconds);
+    [TestCase(true, 1, false)]
+    [TestCase(false, 5, false)]
+    [TestCase(true, 3, true)]
+    public void ASmallFileForALargeTable_IsDeliveredFast(bool indexOnTheKey, double seconds, bool statisticsOfAnEmptyTable) =>
+        ASmallFile_IntoALargeTable(indexOnTheKey, seconds, statisticsOfAnEmptyTable);
 
     [Test]
     public void APreviewThatCannotCompareAScriptsRows_WarnsOfIt([Values(0, 60)] int others) => APreviewThatCannotCheckAScript_SaysSo(others);
