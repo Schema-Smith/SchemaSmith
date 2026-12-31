@@ -18,7 +18,7 @@ namespace SchemaQuench.Reporting;
 public static class DeploymentSummaryAssembler
 {
     /// <summary>The contract version: a change to the summary's shape is a new version, and a new published schema file.</summary>
-    public const string SchemaVersion = "1.4";
+    public const string SchemaVersion = "1.5";
 
     public static DeploymentSummary Assemble(
         string product,
@@ -102,7 +102,7 @@ public static class DeploymentSummaryAssembler
 
         var whatIf = mode is RunMode.WhatIf or RunMode.Drift ? BuildWhatIfSummary(whatIfEntries) : null;
 
-        var objectChanges = BuildObjectChanges(changeAudit);
+        var objectChanges = BuildObjectChanges(changeAudit, preview: mode is RunMode.WhatIf or RunMode.Drift);
 
         var preventDrop = protectedModeEnabled ? BuildPreventDrop(changeAudit) : null;
 
@@ -223,7 +223,7 @@ public static class DeploymentSummaryAssembler
     /// verified change from the 4 table procs (object types table/column/index/constraint/foreignKey);
     /// object scripts (procedures/views/functions) never "created" — they "ran" (scriptsRan).
     /// </summary>
-    private static ObjectChangeSummary BuildObjectChanges(ChangeAuditCapture changeAudit)
+    private static ObjectChangeSummary BuildObjectChanges(ChangeAuditCapture changeAudit, bool preview)
     {
         // A database or schema CreateIfMissing creates is recorded before any audit is read, and a WhatIf into a new
         // database reads none, so that row is the whole of its preview.
@@ -241,6 +241,7 @@ public static class DeploymentSummaryAssembler
         // WhatIf preview actions (#363) map into the same buckets as their executed counterparts:
         // wouldCreate -> created, wouldModify -> modified, wouldDrop -> dropped. The run's mode field
         // tells a reader whether these are previews or executed changes.
+        // A real run records 'wouldDrop' for a drop the engine cannot make (a PostgreSQL enum value), so Other leaves it out there.
         // Objects, not rows: a table can carry one row per option that changed.
         int Count2(string type, params string[] actions) =>
             rows.Where(r => r.ObjectType == type && actions.Contains(r.Action))
@@ -268,7 +269,9 @@ public static class DeploymentSummaryAssembler
             Columns: Count2("column", "dropped", "wouldDrop"),
             Indexes: Indexes("dropped", "wouldDrop"),
             Constraints: Count2("constraint", "dropped", "wouldDrop"),
-            ForeignKeys: Count2("foreignKey", "dropped", "wouldDrop"));
+            ForeignKeys: Count2("foreignKey", "dropped", "wouldDrop"),
+            Other: rows.Where(r => !DropsWithTheirOwnCount.Contains(r.ObjectType) && (r.Action == "dropped" || (preview && r.Action == "wouldDrop")))
+                .Select(r => (r.Target, r.ObjectType, r.ObjectName)).Distinct().Count());
 
         var scriptsRan = rows.Count(r => r.Action == "ran");
         var scriptsUnchanged = rows.Count(r => r.Action == "unchanged");
@@ -283,6 +286,9 @@ public static class DeploymentSummaryAssembler
 
         return new ObjectChangeSummary(true, created, modified, dropped, scriptsRan, details, scriptsUnchanged);
     }
+
+    private static readonly HashSet<string> DropsWithTheirOwnCount = new(StringComparer.Ordinal)
+        { "table", "column", "index", "xmlIndex", "fullTextIndex", "constraint", "foreignKey" };
 
     private static ObjectChangeDetail ToDetail(ChangeAuditRow r) =>
         new(r.ObjectType, r.ObjectName, r.Action, r.Mode, r.Target?.Server, r.Target?.Database, r.Target?.Schema, r.Reason,

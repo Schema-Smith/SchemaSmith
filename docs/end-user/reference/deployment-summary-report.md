@@ -55,7 +55,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
 
 ```jsonc
 {
-  "schemaVersion": "1.4",           // contract version of this report shape
+  "schemaVersion": "1.5",           // contract version of this report shape
   "tool": "SchemaQuench",
   "toolVersion": "2.8.0.0",
   "run": {
@@ -140,7 +140,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
     "instrumented": true,
     "created":  { "tables": 1, "columns": 2, "indexes": 4, "constraints": 2, "foreignKeys": 1, "procedures": 0, "views": 0, "functions": 0 },
     "modified": { "tables": 1, "columns": 3 },
-    "dropped":  { "tables": 0, "columns": 0, "indexes": 1, "constraints": 0, "foreignKeys": 0 },
+    "dropped":  { "tables": 0, "columns": 0, "indexes": 1, "constraints": 0, "foreignKeys": 0, "other": 0 },
     "scriptsRan": 12,
     "scriptsUnchanged": 3,          // object scripts left alone because nothing changed since their last apply
     "details": [
@@ -175,7 +175,7 @@ The JSON is the frozen contract: camelCase keys, enum values as their names, ind
 
 ### Validating a summary
 
-The report's shape is published as a JSON Schema (draft-07), one file per schema version: [`deployment-summary-1.4.schema.json`](schemas/deployment-summary-1.4.schema.json). A released version's file never changes; a change to the shape is a new version and a new file. Each object lists every property it may carry, so a summary with a key the schema does not know fails validation. To get the schema for the exact SchemaQuench you run, with no repository and no settings file:
+The report's shape is published as a JSON Schema (draft-07), one file per schema version: [`deployment-summary-1.5.schema.json`](schemas/deployment-summary-1.5.schema.json). A released version's file never changes; a change to the shape is a new version and a new file. Each object lists every property it may carry, so a summary with a key the schema does not know fails validation. To get the schema for the exact SchemaQuench you run, with no repository and no settings file:
 
 ```bash
 SchemaQuench --WriteSummarySchema:deployment-summary.schema.json
@@ -187,7 +187,7 @@ Pick the file by the summary's `schemaVersion`.
 
 | Key | Meaning |
 | --- | --- |
-| `schemaVersion` | Contract version of the report shape — currently `"1.4"`. |
+| `schemaVersion` | Contract version of the report shape — currently `"1.5"`. |
 | `tool` | Always `"SchemaQuench"`. |
 | `toolVersion` | The CLI version that wrote the report — the same string `--version` prints. |
 | `run` | Run-level facts: product, platform, timing, mode, outcome. |
@@ -375,7 +375,7 @@ scripts.
 
 ### `preventDrop`
 
-`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it.
+`null` unless the environment-level [`PreventDrop`](configuration.md#preventdrop) is on. When it is, the run skips the drops by absence that `PreventDrop` covers, and this block is the receipt for what it withheld, so a protected environment can see what a full deploy would remove without removing it. An index made by hand on an indexed or materialized view is not withheld when the view's definition changed (on SQL Server, also when its clustered index did): the rebuild takes it, and it is a `dropped` `index` under `objectChanges`.
 
 ```jsonc
 "preventDrop": {
@@ -412,7 +412,7 @@ Timing tells you where the run spent its seconds; `objectChanges` tells you what
 | --- | --- |
 | `created` | `tables`, `columns` (columns added to an already-existing table — a new table's own columns count under that table's creation, not here), `indexes` (XML and full-text indexes included), `constraints`, `foreignKeys`, plus `procedures` / `views` / `functions` fields that stay `0` by design (object scripts don't count as created). |
 | `modified` | `tables`, `columns`. |
-| `dropped` | `tables`, `columns` (columns dropped from a table that stays — a dropped table's columns go with it, not here; schema version 1.3 added it), `indexes` (XML and full-text indexes included), `constraints`, `foreignKeys`. |
+| `dropped` | `tables`, `columns` (columns dropped from a table that stays — a dropped table's columns go with it, not here; schema version 1.3 added it), `indexes` (XML and full-text indexes included), `constraints`, `foreignKeys`, and `other`: every dropped object of a type with no count of its own, such as an event, an indexed view or a statistic (schema version 1.5 added it). `details[]` names each one. |
 | `scriptsRan` | Total object scripts that ran this run. |
 | `scriptsUnchanged` | Total object scripts left alone because their text and the module the server renders are both as they were after the last apply. |
 
@@ -441,7 +441,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 - **`xmlIndex`** — an XML index created, dropped or renamed, counted under `indexes` like any index. A changed one is dropped and created again, so it has a row for each.
 - **`fullTextIndex`** — a full-text index created or dropped, counted under `indexes`.
 - **`sequence`** — a declared sequence created or modified.
-- **`indexedView`** — an indexed view created, modified or dropped.
+- **`indexedView`** — an indexed view created, modified or dropped. An index the package does not declare that the deploy drops from one, or that goes because the view or its clustered index is rebuilt, is an `index` row too.
 - **`edgeConstraint`** — an edge constraint on an edge table created or dropped.
 - **`schemaBoundModule`** and **`securityPolicy`** — a schema-bound view or function, or a security policy, dropped so a column it is bound to could change ([`DropSchemaBoundDependents`](configuration.md#dropschemabounddependents)). A security policy is `created` again in the same run; a module comes back when its own script runs.
 - **`view`** — besides object scripts, a ledger table's view renamed to the name the package declares (`modified`).
@@ -454,7 +454,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 - **`policy`** — a row-level security policy created, modified or dropped.
 - **`partition`** — a declared partition created.
 - **`domain type`**, **`domain constraint`**, **`enum type`** and **`enum value`** — domains and enum types. An enum value the package no longer declares, or a changed value order, is recorded as `wouldDrop` / `wouldModify` even on a real run, because PostgreSQL cannot apply it without recreating the type.
-- **`materialized view`** — a materialized view whose description was set or removed (`modified`).
+- **`materialized view`** — a materialized view whose description was set or removed (`modified`). An index the package does not declare that goes because its view is rebuilt is a `dropped` `index` row.
 - **`materializedView`**, **`view`** and **`rule`** — a materialized view, view or rule that reads a column the run changes, `dropped` ahead of the change.
 - **`trigger`** and **`publication`** — a trigger, or a table's membership of a publication, that reads a column whose type changes: `dropped` ahead of the change and `created` again after it.
 
@@ -466,7 +466,7 @@ A `renamed` or `wouldRename` row is a table or column renamed through `OldName`,
 - **`sequence`** — a sequence created or modified (MariaDB).
 - **`period`** — a MariaDB application-time period added to an existing table (`created`) or dropped by `DropPeriodsRemovedFromProduct` (`dropped`), named `table.period`; `wouldCreate` / `wouldDrop` under `WhatIf`.
 
-These appear as `details[]` rows with their real `objectType` and `action` even though no top-level count field aggregates them — the detail is preserved even where the summary doesn't bucket it. PostgreSQL writes a materialized view under three spellings, as listed above, so match all three when you filter for one.
+These appear as `details[]` rows with their real `objectType` and `action` though no count field is named for them: the ones dropped are counted under `dropped.other`, and the rest are in the detail only. PostgreSQL writes a materialized view under three spellings, as listed above, so match all three when you filter for one.
 
 A row also carries `mode` when [`OnlineApply`](configuration.md#onlineapply) decided how the change ran: `online`, `instant` (MySQL and MariaDB), `resumable` (SQL Server), `unavailable` for the plain statement where the online one could not be used, or `notCovered` for a change OnlineApply has no form for on that engine (a check constraint or foreign key on SQL Server, a column change on PostgreSQL), which ran as written. On MySQL and MariaDB a `WhatIf` row carries no `mode`, since only the engine can say which form it accepts. A row has no `mode` key at all when nothing chose a form, so a deploy with `OnlineApply` off reports exactly what it did before the field existed (schema version 1.2 added it).
 
