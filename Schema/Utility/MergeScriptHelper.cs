@@ -1209,7 +1209,9 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
     WITH (
 {jsonColumns}
     )");
-        var rowSource = $"USING (\r\n{sourceSelect}\r\n) AS Source";
+        var countsRowsOfOneKey = mergeUpdate && UpdatableColumnsSqlServer(columns).Count > 0;
+        var countedSelect = countsRowsOfOneKey ? CountRowsOfOneKeySqlServer(columns, sourceSelect, keyColumns) : sourceSelect;
+        var rowSource = $"USING (\r\n{countedSelect}\r\n) AS Source";
         declareLine += "\r\n" + RefuseUnfitTextSqlServer(columns, isXml, keyColumns, SqlServerObjectName(destSchema, tableName),
             memoryOptimized ? " WITH (SNAPSHOT)" : "", mergeUpdate);
         // An append-only ledger table has no update: the rows that differ are counted and reported.
@@ -1218,7 +1220,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
 
         if (memoryOptimized || appendOnlyLedger)
             return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") +
-                   BuildSeparateStatementsSqlServer(cmd, tableSchema, tableName, destSchema, declareLine, sourceSelect, keyColumns,
+                   BuildSeparateStatementsSqlServer(cmd, tableSchema, tableName, destSchema, declareLine, countedSelect, keyColumns,
                        mergeUpdate, mergeDelete, mergeFilter, columns, identityInsert, disableTriggers, memoryOptimized, appendOnlyLedger);
 
         var mergeSQL = (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") + $@"
@@ -1237,7 +1239,7 @@ ON {matchColumns}
         {
             mergeSQL += $"""
 
-WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
+WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
   UPDATE SET
 {BuildUpdateAssignmentsSqlServer(updateColumns)}
 """;
@@ -1372,9 +1374,10 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
             {
                 var compare = BuildUpdateCompareSqlServer(updateColumns, keyColumns);
                 sb.Append(appendOnlyLedger
-                    ? $"DECLARE @v_ss_Differ INT = (SELECT COUNT(*) FROM #v_ss_Source AS Source JOIN {target} AS Target ON {matchColumns} WHERE ({compare}));\r\n" +
+                    ? $"DECLARE @v_ss_Differ INT = (SELECT COUNT(*) FROM #v_ss_Source AS Source JOIN {target} AS Target ON {matchColumns} WHERE ({compare})\r\n" +
+                      $"  AND (Source.{SameKeySqlServer} = 1 OR NOT {HeldAsDeliveredSqlServer(updateColumns, keyColumns, target, hint, matchColumns)}));\r\n" +
                       $"IF @v_ss_Differ > 0 RAISERROR('%d delivered rows differ from rows already in the append-only ledger table {target.Replace("'", "''").Replace("%", "%%")}, which cannot be updated; they were left as they are.', 10, 100, @v_ss_Differ) WITH NOWAIT;\r\n\r\n"
-                    : $"UPDATE Target SET\r\n{BuildUpdateAssignmentsSqlServer(updateColumns)}\r\n  FROM {target} AS Target{hint}\r\n  JOIN #v_ss_Source AS Source ON {matchColumns}\r\n WHERE ({compare});\r\n\r\n");
+                    : $"UPDATE Target SET\r\n{BuildUpdateAssignmentsSqlServer(updateColumns)}\r\n  FROM {target} AS Target{hint}\r\n  JOIN #v_ss_Source AS Source ON {matchColumns}\r\n WHERE Source.{SameKeySqlServer} = 1 AND ({compare});\r\n\r\n");
             }
         }
 
@@ -1502,24 +1505,38 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
 
     // MERGE refuses to change a row twice, but not when one of the two rows is what the table holds: then it takes the other,
     // and the next deploy takes the first again. The rows are compared with the table only when two of them have one key.
+    // Where the table holds each of a key's rows as delivered there is nothing to do, and the merge leaves them alone.
     private static string RefuseTwoRowsOfOneKeySqlServer(IReadOnlyList<MergeColumnInfo> columns, string sourceSelect, string keyColumns, string target, string hint)
     {
         var updateColumns = UpdatableColumnsSqlServer(columns);
         if (updateColumns.Count == 0) return "";
-        // Two of these are read as text, in which one value has more than one spelling.
-        var keys = string.Join(", ", Identifier.SplitDelimitedList(keyColumns, Platform.SqlServer).Select(k =>
+        var keys = KeysOfRowsSqlServer(columns, keyColumns);
+        var match = BuildSqlServerMatchColumns(keyColumns, columns);
+        return $"IF EXISTS (SELECT 1 FROM (\r\n{sourceSelect}\r\n) AS Source GROUP BY {keys} HAVING COUNT(*) > 1)\r\n" +
+               $"IF EXISTS (SELECT 1 FROM ({CountRowsOfOneKeySqlServer(columns, sourceSelect, keyColumns)}) AS Source\r\n WHERE Source.{SameKeySqlServer} > 1\r\n" +
+               $"   AND EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {match})\r\n   AND NOT {HeldAsDeliveredSqlServer(updateColumns, keyColumns, target, hint, match)})\r\n" +
+               "BEGIN\r\n" +
+               $"  RAISERROR(N'Two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}.', 16, 1);\r\n" +
+               "  RETURN;\r\nEND;\r\n";
+    }
+
+    private const string SameKeySqlServer = "[v_ss_SameKey]";
+
+    // The comparison can be neither true nor false, and MERGE then changes nothing.
+    private static string HeldAsDeliveredSqlServer(IEnumerable<MergeColumnInfo> updateColumns, string keyColumns, string target, string hint, string match) =>
+        $"EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {match} AND CASE WHEN {BuildUpdateCompareSqlServer(updateColumns, keyColumns)} THEN 1 ELSE 0 END = 0)";
+
+    private static string CountRowsOfOneKeySqlServer(IReadOnlyList<MergeColumnInfo> columns, string sourceSelect, string keyColumns) =>
+        $"SELECT Source.*, COUNT(*) OVER (PARTITION BY {KeysOfRowsSqlServer(columns, keyColumns)}) AS {SameKeySqlServer} FROM (\r\n{sourceSelect}\r\n) AS Source";
+
+    // Two of these are read as text, in which one value has more than one spelling.
+    private static string KeysOfRowsSqlServer(IReadOnlyList<MergeColumnInfo> columns, string keyColumns) =>
+        string.Join(", ", Identifier.SplitDelimitedList(keyColumns, Platform.SqlServer).Select(k =>
         {
             var name = Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.SqlServer);
             var type = columns.FirstOrDefault(c => c.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.DataType.ToUpperInvariant();
             return type is "DATETIMEOFFSET" or "HIERARCHYID" ? $"CAST(Source.{SqlServerBracket(name)} AS {type})" : $"Source.{SqlServerBracket(name)}";
         }));
-        return $"IF EXISTS (SELECT 1 FROM (\r\n{sourceSelect}\r\n) AS Source GROUP BY {keys} HAVING COUNT(*) > 1)\r\n" +
-               $"IF EXISTS (SELECT 1 FROM (SELECT Source.*, COUNT(*) OVER (PARTITION BY {keys}) AS [v_ss_SameKey] FROM (\r\n{sourceSelect}\r\n) AS Source) AS Source\r\n" +
-               $"  JOIN {target} AS Target{hint} ON {BuildSqlServerMatchColumns(keyColumns, columns)}\r\n WHERE Source.[v_ss_SameKey] > 1 AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}))\r\n" +
-               "BEGIN\r\n" +
-               $"  RAISERROR(N'Two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}.', 16, 1);\r\n" +
-               "  RETURN;\r\nEND;\r\n";
-    }
 
     private static bool IsSqlServerCodePageType(string dataType) => dataType?.ToLowerInvariant() is "char" or "varchar" or "text";
 
@@ -1784,12 +1801,12 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
 DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
-{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
+{HeldRowsDeclarePostgreSql}{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
 {switchesOff}
-{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, $"(\n    {rowSource}\n) AS \"Source\"", keyColumns, isXml)}
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, rowSource, keyColumns, isXml)}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
-    {rowSource}
+    {(mergeUpdate && UpdatableColumnsPostgreSql(shape).Count > 0 ? NumberedRowsPostgreSql(rowSource) : rowSource)}
 ) AS ""Source""
 ON {matchColumns}
 ";
@@ -1800,7 +1817,7 @@ ON {matchColumns}
         {
             mergeSQL += $"""
 
-WHEN MATCHED AND ({UpdateComparePostgreSql(shape, updateColumns)}) THEN
+WHEN MATCHED AND ({UpdateComparePostgreSql(shape, updateColumns)}) AND {IsNotHeldPostgreSql} THEN
   UPDATE SET
 {string.Join(",\r\n", updateColumns.Select(c => $"        {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"))}
 """;
@@ -1915,14 +1932,21 @@ END IF;
     // An UPDATE takes either of two rows with one key. MERGE refuses to change a row twice, but not when one of the two is
     // what the table holds: then it takes the other, and the next deploy takes the first again.
     private static string RefuseTwoRowsOfOneKeyPostgreSql(PostgreSqlTableShape shape, string destSchema, string tableName, bool updateDescendents,
-        bool mergeUpdate, string source, string keyColumns, bool isXml)
+        bool mergeUpdate, string rowSource, string keyColumns, bool isXml)
     {
         var updateColumns = mergeUpdate ? UpdatableColumnsPostgreSql(shape) : [];
         if (updateColumns.Count == 0) return "";
         var table = PgObjectName(destSchema, tableName);
+        // A row of the data that shares its row of the table with another, and whether the table has no row that equals it.
         var check = $"""
-IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {BuildPostgreSqlMatchColumns(keyColumns, shape.Columns)}
-            GROUP BY "Target".tableoid, "Target".ctid HAVING COUNT(*) > 1 AND BOOL_OR({UpdateComparePostgreSql(shape, updateColumns)})) THEN
+SELECT ARRAY_AGG("Row"), BOOL_OR("Differs") INTO _ss_held_rows, _ss_two_rows
+  FROM (SELECT "Row", BOOL_AND("Differs") AS "Differs"
+          FROM (SELECT "Source"."_ss_row" AS "Row", ({UpdateComparePostgreSql(shape, updateColumns)}) AS "Differs", COUNT(*) OVER (PARTITION BY "Target".tableoid, "Target".ctid) AS "Rows"
+                  FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN (
+    {NumberedRowsPostgreSql(rowSource)}
+) AS "Source" ON {BuildPostgreSqlMatchColumns(keyColumns, shape.Columns)}) AS "Pairs"
+         WHERE "Rows" > 1 GROUP BY "Row") AS "Shared";
+IF _ss_two_rows THEN
   RAISE EXCEPTION 'two rows of the data would change the same row of {table.Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
 END IF;
 """;
@@ -1941,6 +1965,13 @@ IF EXISTS (SELECT 1 FROM (SELECT {names} FROM {table} WHERE FALSE UNION ALL {key
 END IF;
 """;
     }
+
+    // The rows are read in one order each time, so a row keeps its number.
+    private static string NumberedRowsPostgreSql(string rowSource) => $"SELECT \"Rows\".*, ROW_NUMBER() OVER () AS \"_ss_row\" FROM ({rowSource}) AS \"Rows\"";
+
+    // Where the table holds each of a key's rows as delivered there is nothing to do; any other two rows of one key were refused.
+    private const string IsNotHeldPostgreSql = "(_ss_held_rows IS NULL OR \"Source\".\"_ss_row\" <> ALL (_ss_held_rows))";
+    private const string HeldRowsDeclarePostgreSql = "  _ss_held_rows BIGINT[];\n  _ss_two_rows BOOLEAN;\n";
 
     // Types whose "=" is the one GROUP BY uses. A key of any other type goes straight to the comparison with the table.
     private static readonly HashSet<string> GroupableKeyTypesPostgreSql =
@@ -1972,13 +2003,13 @@ END IF;
             var setClause = string.Join(",\n", updateColumns.Select(c => $"    {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"));
             var whereChanged = UpdateComparePostgreSql(shape, updateColumns);
             updateSql = $@"
-{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, source, keyColumns, isXml)}
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, rowSource, keyColumns, isXml)}
 UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
    SET
 {setClause}
-  FROM {source}
+  FROM ({NumberedRowsPostgreSql(rowSource)}) AS ""Source""
  WHERE {matchColumns}
-   AND ({whereChanged});";
+   AND ({whereChanged}) AND {IsNotHeldPostgreSql};";
         }
 
         var insertColumns = InsertColumnsPostgreSql(shape.Columns);
@@ -1993,7 +2024,7 @@ UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
 DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
-{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
+{HeldRowsDeclarePostgreSql}{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
 {switchesOff}{updateSql}
 INSERT INTO {PgObjectName(destSchema, tableName)} (
 {insertColumns}
@@ -2497,7 +2528,13 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // The CAST is an error in an UPDATE under strict mode, and the server's message quotes the text. Without strict mode it
         // is a warning, and the subquery's second row is the error.
         // The match is part of it: where no index serves it, MariaDB 10.2 evaluates the WHERE for pairs of rows that do not match.
-        private static string OnlyRowOfItsKey(string match) => $"IF(jt.`_ss_same_key` > 1 AND {match}, " + SameKeyError + "jt.`_ss_same_key` UNION ALL SELECT 0), 1)";
+        // Where the table holds each of a key's rows as delivered, there is nothing to do: a table without a key of its own is
+        // delivered again as it was extracted.
+        private static string OnlyRowOfItsKey(string match) => $"IF(jt.`_ss_same_key` > 1 AND {match}, IF({KeysToRefuse} = 0, 0, {SameKeyError}jt.`_ss_same_key` UNION ALL SELECT 0)), 1)";
+        private const string KeysToRefuse = "@_ss_same_key";
+
+        private string Known(string source) => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match(source)})";
+        private string HeldAsDelivered => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")} AND {string.Join("\n      AND ", Updatable.Select(Unchanged))})";
         private const string SameKeyError = "CAST('two rows of the data have the same key' AS DECIMAL) + (SELECT ";
 
         private List<MySqlColumnInfo> Updatable => _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
@@ -2525,7 +2562,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
             var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
             var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
-            return count + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
+            var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE jt.`_ss_same_key` > 1 AND {Known("jt")}\n   AND NOT {HeldAsDelivered});\n";
+            return count + refuse + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
                    $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey(match)});\n";
         }
@@ -2544,13 +2582,29 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         private string Unchanged(MySqlColumnInfo c) =>
             SameValueMySql(c, $"Target.{MyQuote(c.Name)}", _isMariaDb, IsHeldAsText(c)) + (_hasTextTwins ? AndReadWhole(c) : "");
 
+        // The chunked form. A chunk sees its own rows only, so what the table held of each key is noted for every chunk before
+        // the first one changes a row; two rows of one key are then refused, left alone or added as in the single form.
+        public string UpdateChunk()
+        {
+            if (!Updates) return "";
+            var source = $"(\n  SELECT jt.*, IF({KeysTwice} = 0, 1, (SELECT COUNT(*) FROM `{MySqlDeleteKeyTable}` K WHERE {SameDelivered})) AS `_ss_same_key`\n  FROM {_source}\n  LIMIT 18446744073709551615) AS jt";
+            return $"UPDATE {source}\nSTRAIGHT_JOIN {_table} Target\n  ON {Match("jt")}\n " +
+                   $"SET {string.Join(",\n    ", Updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
+                   $"WHERE IF({string.Join("\n      AND ", Updatable.Select(Unchanged))}, 0, jt.`_ss_same_key` = 1);\n";
+        }
+
+        public string InsertChunk() => Insert(isNew: $"IF({KeysTwice} = 0, NOT {Known("jt")}, NOT EXISTS (SELECT 1 FROM `{MySqlDeleteKeyTable}` K WHERE K.{KnownColumn} = 1 AND {SameDelivered}))");
+
+        private const string KeysTwice = "@_ss_keys_twice";
+        private string SameDelivered => string.Join(" AND ", _keys.Select(k => $"{KeyPartOf(k, "K").Delivered} <=> {KeyPartOf(k, "jt").Delivered}"));
+
         /// <summary>Inserts the rows whose key is not in the table, or without a key the rows it does not hold as they are, with <paramref name="asNull"/> columns as NULL.</summary>
-        public string Insert(ISet<string> asNull = null)
+        public string Insert(ISet<string> asNull = null, string isNew = null)
         {
             var values = _columns.Select(c => asNull?.Contains(c.Name) == true ? "NULL" : Value(c));
             var held = _keys.Count > 0 ? Match("jt") : string.Join(" AND ", _columns.Select(Unchanged));
             var names = string.Join(", ", _columns.Select(c => MyQuote(c.Name)));
-            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {_source}\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {held});\n";
+            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {_source}\nWHERE {isNew ?? $"NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {held})"};\n";
         }
 
         /// <summary>Deletes the rows whose key the data does not hold.</summary>
@@ -2569,8 +2623,8 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         }
 
         // The chunked form's delete runs once, against the keys every chunk left in a temporary table.
-        public string CreateKeyTable(string name = MySqlDeleteKeyTable, bool withChanges = false) =>
-            $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList(), withChanges) + "\n";
+        public string CreateKeyTable(string name = MySqlDeleteKeyTable, bool withState = false) =>
+            $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList(), withState) + "\n";
 
         public bool HasKey => _keys.Count > 0;
 
@@ -2578,6 +2632,9 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         public string KeepNewKeys(string name) =>
             $"INSERT INTO `{name}` ({string.Join(", ", _keys.Select(MyQuote))})\n SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}\n " +
             $"FROM {_source}\nWHERE NOT EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")});\n";
+
+        /// <summary>For a delivery in parts: the rows whose key was noted as new before the first part was inserted.</summary>
+        public string InsertNoted(ISet<string> asNull, string name) => Insert(asNull, $"EXISTS (SELECT 1 FROM `{name}` K WHERE {SameDelivered})");
 
         public string FillAdded(ISet<string> deferred, string name)
         {
@@ -2593,18 +2650,18 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
 
         private string IsAdded(string name) => $"EXISTS (SELECT 1 FROM `{name}` K WHERE {Match("K")})";
 
-        // With the changes, run before the chunk's update: how many rows each delivered one is about to change.
-        public string KeepKeys(bool withChanges = false) =>
-            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))}{(withChanges ? $", {ChangesColumn}" : "")})\n " +
-            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))}" +
-            (withChanges ? $",\n  (SELECT COUNT(*) FROM {_table} Target WHERE {Match("jt")} AND NOT ({string.Join("\n      AND ", Updatable.Select(Unchanged))}))" : "") +
-            $"\nFROM {_source};\n";
+        /// <summary>Notes the chunk's keys, whether the table has each, and, where rows are <paramref name="updated"/>, whether it holds the row as delivered.</summary>
+        public string KeepKeys(bool updated) =>
+            $"INSERT INTO `{MySqlDeleteKeyTable}` ({string.Join(", ", _keys.Select(MyQuote))}, {KnownColumn}, {HeldColumn})\n " +
+            $"SELECT {string.Join(", ", _keys.Select(k => $"jt.{MyQuote(k)}"))},\n  {Known("jt")},\n  {(updated ? HeldAsDelivered : "1")}\nFROM {_source};\n";
 
-        // Each chunk's update sees its own rows only, so two rows of one key in different chunks are found here, before the commit.
-        public string RefuseKeysInTwoChunks() =>
-            $"SET @_ss_same_key = (SELECT COUNT(*) FROM (SELECT 1 FROM `{MySqlDeleteKeyTable}` K\n  GROUP BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "K").Delivered))}\n" +
-            $"  HAVING COUNT(*) > 1 AND SUM(K.{ChangesColumn}) > 0) d);\n" +
-            $"UPDATE `{MySqlDeleteKeyTable}` SET {ChangesColumn} = IF(@_ss_same_key > 0, {SameKeyError}@_ss_same_key UNION ALL SELECT 0), 0) LIMIT 1;\n";
+        public string RefuseOrCountKeysTwice()
+        {
+            string Keys(string having) => $"(SELECT COUNT(*) FROM (SELECT 1 FROM `{MySqlDeleteKeyTable}` K\n  GROUP BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "K").Delivered))}\n  HAVING COUNT(*) > 1{having}) d)";
+            return $"SET {KeysToRefuse} = {Keys($" AND MAX(K.{KnownColumn}) = 1 AND MIN(K.{HeldColumn}) = 0")};\n" +
+                   $"UPDATE `{MySqlDeleteKeyTable}` SET {HeldColumn} = IF({KeysToRefuse} > 0, {SameKeyError}{KeysToRefuse} UNION ALL SELECT 0), {HeldColumn}) LIMIT 1;\n" +
+                   $"SET {KeysTwice} = {Keys("")};\n";
+        }
 
         public static string DropKeyTable() => $"DROP TEMPORARY TABLE `{MySqlDeleteKeyTable}`;\n";
 
@@ -2725,14 +2782,15 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // Key-column DDL for the delete-key temp table. A text key takes its column's length (a fixed 255 cut a longer key short,
         // and two keys sharing their first 255 characters then matched each other); other types reuse the mapping JSON_TABLE
         // uses, so a key compares identically whichever row source produced it.
-        private const string ChangesColumn = "`_ss_changes`";
+        private const string KnownColumn = "`_ss_known`";
+        private const string HeldColumn = "`_ss_held`";
 
-        private static string BuildDeleteKeyTableDdlMySql(string name, List<MySqlColumnInfo> keys, bool withChanges)
+        private static string BuildDeleteKeyTableDdlMySql(string name, List<MySqlColumnInfo> keys, bool withState)
         {
             var defs = keys.Select(k => MySqlCharacterTypes.Contains(k.DataType)
                 ? $"{MyQuote(k.Name)} {(k.CharMaxLength is > 0 and <= 4000 ? $"VARCHAR({k.CharMaxLength})" : "LONGTEXT")} CHARACTER SET utf8mb4"
                 : $"{MyQuote(k.Name)} {GetMySqlTypeForJsonTable(k)}");
-            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}{(withChanges ? $",\n  {ChangesColumn} DECIMAL(65,0)" : "")}\n) ROW_FORMAT=DYNAMIC;";
+            return $"CREATE TEMPORARY TABLE `{name}` (\n  RequiredPrimaryKey BIGINT AUTO_INCREMENT PRIMARY KEY,\n  {string.Join(",\n  ", defs)}{(withState ? $",\n  {KnownColumn} TINYINT,\n  {HeldColumn} TINYINT" : "")}\n) ROW_FORMAT=DYNAMIC;";
         }
 
         // An update that touches a row without changing it still fires that row's AFTER UPDATE triggers: on MySQL always,
@@ -2986,6 +3044,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // different chunk. Instead every chunk appends its keys here and one DELETE runs against the
     // completed set at the end. That also stops the delete re-evaluating the shred per target row.
     private const string MySqlDeleteKeyTable = "_ss_merge_keys";
+    private const string MySqlChunkTable = "_ss_merge_chunks";
 
     // Each row is kept as the text it was delivered in: re-serialised, a parsed row passed its numbers through double,
     // so a wide DECIMAL lost digits.
@@ -3256,10 +3315,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     internal static string EscapeMySqlPayload(string json) =>
         (json ?? "[]").Replace("\\", "\\\\").Replace("'", "''");
 
-    // Emits the MariaDB 10.2-10.5 shred as one SET and its statements per chunk, so the quadratic
-    // positional scan is bounded by the chunk instead of the whole table. When the merge updates or
-    // deletes, each chunk also appends its keys to a temp table; a check for keys in two chunks and a single
-    // DELETE run against the completed set -- see MySqlDeleteKeyTable for why the delete cannot be chunked.
+    // Emits the MariaDB 10.2-10.5 shred in chunks, so the quadratic positional scan is bounded by the chunk instead of the
+    // whole table. Each chunk first appends its keys to a temp table, before any row changes; then each is updated and
+    // inserted, and a single DELETE runs against the completed set -- see MySqlDeleteKeyTable for why it cannot be chunked.
     internal static string BuildChunkedMergeMySql(RowMergeMySql merge, bool mergeUpdate, bool mergeDelete,
         IReadOnlyList<string> payloadRows, string mergeFilter, string mark = "")
     {
@@ -3267,21 +3325,30 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         sb.Append(CultureInfo.InvariantCulture, $"-- Delivered in {(int)Math.Ceiling(payloadRows.Count / (double)MariaDbShredChunkRows)} chunks of up to {MariaDbShredChunkRows} rows:\n");
         sb.Append("-- this target has no JSON_TABLE, and the recursive-CTE shred is quadratic in payload size.\n");
         var updates = mergeUpdate && merge.Updates;
-        if (updates || mergeDelete) sb.Append(merge.CreateKeyTable(withChanges: updates)).Append('\n');
+        if (merge.HasKey)
+            sb.Append(merge.CreateKeyTable(withState: true))
+                .Append(CultureInfo.InvariantCulture, $"DROP TEMPORARY TABLE IF EXISTS `{MySqlChunkTable}`;\nCREATE TEMPORARY TABLE `{MySqlChunkTable}` (n INT NOT NULL PRIMARY KEY, rows_json LONGTEXT CHARACTER SET utf8mb4);\n\n");
 
+        var chunks = 0;
         for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
         {
             var chunk = JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows));
             sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = {DataLiteral($"{mark}'{EscapeMySqlPayload(chunk)}'", "", mark.Length > 0)};\n");
-            if (updates || mergeDelete) sb.Append(merge.KeepKeys(updates));
-            if (updates) sb.Append(merge.Update());
-            sb.Append(merge.Insert());
+            if (merge.HasKey) sb.Append(CultureInfo.InvariantCulture, $"INSERT INTO `{MySqlChunkTable}` VALUES ({++chunks}, @json_data);\n").Append(merge.KeepKeys(updates));
+            else sb.Append(merge.Insert());
             sb.Append('\n');
         }
+        if (!merge.HasKey) return sb.ToString();
 
-        if (updates) sb.Append(merge.RefuseKeysInTwoChunks());
+        sb.Append(merge.RefuseOrCountKeysTwice()).Append('\n');
+        for (var n = 1; n <= chunks; n++)
+        {
+            sb.Append(CultureInfo.InvariantCulture, $"SET @json_data = (SELECT rows_json FROM `{MySqlChunkTable}` WHERE n = {n});\n");
+            if (updates) sb.Append(merge.UpdateChunk());
+            sb.Append(merge.InsertChunk()).Append('\n');
+        }
         if (mergeDelete) sb.Append(merge.DeleteByKeyTable(mergeFilter));
-        if (updates || mergeDelete) sb.Append(RowMergeMySql.DropKeyTable());
+        sb.Append(RowMergeMySql.DropKeyTable()).Append(CultureInfo.InvariantCulture, $"DROP TEMPORARY TABLE `{MySqlChunkTable}`;\n");
         return sb.ToString();
     }
 

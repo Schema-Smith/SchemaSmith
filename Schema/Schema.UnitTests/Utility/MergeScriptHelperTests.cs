@@ -255,7 +255,10 @@ public class MergeScriptHelperTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(CountOf(sql, "SET @json_data"), Is.EqualTo(expectedChunks), "One payload assignment per chunk.");
+            Assert.That(CountOf(sql, "SET @json_data = '"), Is.EqualTo(expectedChunks), "Each chunk's rows are in the script once.");
+            Assert.That(CountOf(sql, "SET @json_data = (SELECT"), Is.EqualTo(expectedChunks), "and are read again for its update and insert.");
+            Assert.That(sql.IndexOf("INSERT INTO `db`.`t`", StringComparison.Ordinal), Is.GreaterThan(sql.LastIndexOf("INSERT INTO `_ss_merge_keys`", StringComparison.Ordinal)),
+                "What the table held of each key is noted before a row changes.");
             Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(expectedChunks), "One insert per chunk.");
             Assert.That(CountOf(sql, "STRAIGHT_JOIN `db`.`t`"), Is.EqualTo(expectedChunks), "One update per chunk.");
             Assert.That(CountOf(sql, "DELETE Target"), Is.EqualTo(1), "The delete must run exactly once.");
@@ -302,7 +305,7 @@ public class MergeScriptHelperTests
     }
 
     [Test]
-    public void BuildChunkedMergeMySql_WithoutDelete_EmitsNoKeyTable()
+    public void BuildChunkedMergeMySql_InsertOnly_UpdatesAndDeletesNothing()
     {
         var noDeleteChunks = 2;
         var rows = MergeScriptHelper.SplitJsonArrayRows(BuildPayload(MergeScriptHelper.MariaDbShredChunkRows * noDeleteChunks));
@@ -311,10 +314,9 @@ public class MergeScriptHelperTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(CountOf(sql, "SET @json_data"), Is.EqualTo(noDeleteChunks));
+            Assert.That(CountOf(sql, "SET @json_data = '"), Is.EqualTo(noDeleteChunks));
             Assert.That(CountOf(sql, "INSERT INTO `db`.`t`"), Is.EqualTo(noDeleteChunks));
-            Assert.That(sql, Does.Not.Contain("UPDATE"), "an insert-only delivery updates nothing");
-            Assert.That(sql, Does.Not.Contain("_ss_merge_keys"), "No delete half means no key table.");
+            Assert.That(sql, Does.Not.Contain("UPDATE `db`").And.Not.Contain("STRAIGHT_JOIN"), "an insert-only delivery updates nothing");
             Assert.That(sql, Does.Not.Contain("DELETE Target"));
         });
     }

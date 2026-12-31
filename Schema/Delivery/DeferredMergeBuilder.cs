@@ -129,6 +129,8 @@ internal static class DeferredMergeBuilder
                $"SELECT TOP (0) {keys} INTO {SqlAdded(addedRows)} FROM (SELECT {keys} FROM {target} UNION ALL SELECT {keys} FROM {target}) AS K;";
     }
 
+    private const string NotedKeys = "_ss_new_keys";
+
     private static List<string> KeyNames(string keyColumns, Platform platform) =>
         Identifier.SplitDelimitedList(keyColumns, platform).Select(c => Identifier.Unwrap(c.Trim().TrimStart('*').Trim(), platform)).ToList();
 
@@ -519,14 +521,9 @@ internal static class DeferredMergeBuilder
         if (addedRows != null && !merge.HasKey)
             throw new InvalidOperationException($"`{db}`.`{table}` references rows that are delivered with it, so its rows are added first and the references " +
                                                 "filled after, which needs a key to find them by, and neither the table nor the data has one. Set MatchColumns.");
-        var statements = fill ? merge.FillAdded(deferredSet, addedRows)
-            : (addedRows == null ? "" : merge.KeepNewKeys(addedRows)) + merge.Insert(deferredSet);
         var sb = new StringBuilder();
-        if (addedRows != null && !fill) sb.Append(merge.CreateKeyTable(addedRows));
-
         // The pre-10.6 shred is quadratic in payload size (see MergeScriptHelper.MariaDbShredChunkRows),
-        // and this two-pass FK path shreds the same payload, so it needs the same slicing. No delete half to
-        // worry about: pass 1 only inserts, so every chunk is independent.
+        // and this two-pass FK path shreds the same payload, so it needs the same slicing.
         var chunked = MergeScriptHelper.TryChunkMySqlPayload(
             MergeScriptHelper.MySqlFamilyHasJsonTable(versionNum), tokenizeScripts: false, tableData, out var payloadRows);
         var payloads = chunked
@@ -534,13 +531,28 @@ internal static class DeferredMergeBuilder
                 .Select(n => MergeScriptHelper.JsonArrayOf(payloadRows.Skip(n * MergeScriptHelper.MariaDbShredChunkRows).Take(MergeScriptHelper.MariaDbShredChunkRows)))
             : new[] { tableData };
 
-        foreach (var payload in payloads)
+        // Of two new rows of one key in different chunks, the second was skipped: the first was in the table by then. So every
+        // chunk notes its new keys before the first one is inserted.
+        var noted = addedRows ?? (chunked && !fill && merge.HasKey ? NotedKeys : null);
+        if (noted != null && !fill) sb.Append(merge.CreateKeyTable(noted));
+        void EachPayload(string statements)
         {
-            sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{MergeScriptHelper.EscapeMySqlPayload(payload)}';");
-            sb.AppendLine();
-            sb.Append(statements);
-            if (chunked) sb.AppendLine();
+            foreach (var payload in payloads)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"SET @json_data = '{MergeScriptHelper.EscapeMySqlPayload(payload)}';");
+                sb.AppendLine();
+                sb.Append(statements);
+                if (chunked) sb.AppendLine();
+            }
         }
+        if (fill) EachPayload(merge.FillAdded(deferredSet, addedRows));
+        else if (!chunked || noted == null) EachPayload((noted == null ? "" : merge.KeepNewKeys(noted)) + merge.Insert(deferredSet));
+        else
+        {
+            EachPayload(merge.KeepNewKeys(noted));
+            EachPayload(merge.InsertNoted(deferredSet, noted));
+        }
+        if (noted == NotedKeys) sb.AppendLine(CultureInfo.InvariantCulture, $"DROP TEMPORARY TABLE `{NotedKeys}`;");
         return sb.ToString();
     }
 

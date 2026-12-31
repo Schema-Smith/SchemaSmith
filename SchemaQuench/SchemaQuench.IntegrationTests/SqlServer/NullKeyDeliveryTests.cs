@@ -21,6 +21,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string SchemaOrDb => "dbo";
     protected override string Identity(string name) => $"\"Schema\": \"dbo\", \"Name\": \"{Prefix}{name}\"";
     protected override string Related => $"\"RelatedTableSchema\": \"dbo\", \"RelatedTable\": \"{Prefix}t\"";
+    protected override string PrimaryKey(string name) => $"pk_nkd_{name}";
     protected override string Table(string name) => $"[{MainDb}].[dbo].[{Prefix}{name}]";
     protected override string DropSql(string name) => $"IF OBJECT_ID(N'{Table(name)}', N'U') IS NOT NULL DROP TABLE {Table(name)}";
 

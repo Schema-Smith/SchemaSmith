@@ -19,6 +19,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string ConfigPrefix => "PostgreSQL";
     protected override string MainConnectionString => TestConnection("postgres");
     protected override string SchemaOrDb => "public";
+    protected override string PrimaryKey(string name) => $"nkd_{name}_pkey";
     protected override string Table(string name) => $"public.\"{Prefix}{name}\"";
 
     protected override string ComparedWithEquals(string script) => script.Replace("ARRAY[\"Source\".\"id\"] = ARRAY[\"Target\".\"id\"]", "\"Source\".\"id\" = \"Target\".\"id\"")

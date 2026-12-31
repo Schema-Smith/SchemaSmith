@@ -2071,7 +2071,7 @@ Error delivering dbo.Rate: String or binary data would be truncated ... The refu
 
 To find the row, delivery tries parts of the content again and takes each try back. It stops looking after a minute, and the message then carries the engine's error alone.
 
-Two rows in the content file with the same match key are refused as well when an update would change the table's row, even if one of the two is what the row holds now: the file does not say which one it should hold. Two rows whose match column is NULL have the same key. A `MatchColumns` entry that is no column of the table fails the delivery too.
+Two rows in the content file with the same match key are delivered while the table has no row of that key, and left alone while it holds each of them exactly. In any other case a delivery with `Update` refuses them, even if one of the two is what the table's row holds now: the file does not say which one it should hold. Name `MatchColumns` that tell your rows apart. Two rows whose match column is NULL have the same key. A `MatchColumns` entry that is no column of the table fails the delivery too.
 
 **One delivery, one transaction.** A refused row leaves none of that delivery's rows behind, on every engine. Tables delivered before it keep their rows. Two exceptions say so in the message:
 
