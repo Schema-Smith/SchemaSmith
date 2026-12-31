@@ -131,6 +131,10 @@ public abstract class SentinelSkipIntegrationTestsSharedTests
                 _environment.DidNotReceive().Exit(2);
                 _environment.DidNotReceive().Exit(3);
                 _progressLog.Received().Info(Arg.Is<string>(s => s.Contains("Skipped (ShouldNotApply)") && s.Contains("SentinelProc.sql")));
+                // The skip is intended: no line of it is an error or a warning.
+                _progressLog.DidNotReceive().Error(Arg.Any<object>());
+                _errorLog.DidNotReceive().Error(Arg.Any<object>());
+                _progressLog.DidNotReceive().Warn(Arg.Is<object>(m => m.ToString()!.Contains("SHOULD NOT APPLY")));
             }
             finally
             {

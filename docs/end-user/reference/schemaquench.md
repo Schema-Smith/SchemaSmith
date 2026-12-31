@@ -1989,6 +1989,8 @@ The match is trimmed and case-insensitive. The message must be the entire error 
 
 The sentinel may appear in any batch of a multi-batch script, not only at the top. When the sentinel fires, SchemaQuench stops processing the remaining batches. Earlier batches that already ran are committed -- the engine does not wrap the script in a transaction. The user owns the partial-work semantics. If the script opened a transaction itself and has not ended it, SchemaQuench rolls that transaction back and logs `Rolled back the transaction that <path> left open`.
 
+On SQL Server a batch can run on after an error. A script that raises an error of its own as well as the sentinel, in either order, has failed: the error is logged and the script is not recorded as done.
+
 ### Tracking behavior
 
 A migration script (in the `Before`, `BetweenTablesAndKeys`, `AfterTablesScripts`, or `After` slot) that raises the sentinel is recorded in `CompletedMigrationScripts` as completed. It will not be retried on the next deployment. Tracking is per-database and per-schema (for schema templates), so a skip in one database never affects another -- a database with different state re-evaluates the script independently.
