@@ -536,7 +536,7 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 var content = ContentOf(tableDataMap, table, index, delivery);
                 ContentKeys.Align(content.Data, string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase), PreviewColumns(context, table, schemaOrDb), tableKey);
-                RefuseTwoRowsOfOneKeyInPreview(context, table, delivery, content, schemaOrDb, tableKey);
+                WarnOfTwoRowsOfOneKey(context, table, delivery, content, schemaOrDb, tableKey);
                 log($"    Would DELIVER: {tableKey}{VariantSuffix(delivery)}");
                 context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
             }
@@ -621,7 +621,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
     // The deploy's script makes this check before it changes a row, so the preview runs that part of the script. Rows that are not
     // comparable with the table as it is now, because the run changes the table first, are left to the deploy.
-    private static void RefuseTwoRowsOfOneKeyInPreview(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string schemaOrDb, string tableKey)
+    private static void WarnOfTwoRowsOfOneKey(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string schemaOrDb, string tableKey)
     {
         if (context.Command == null || (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) < 0) return;
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
@@ -641,7 +641,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: Content file '{delivery.ContentFile}' has two rows with one match key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
             return;
         }
-        if (refused != null) throw new System.Data.DataException(refused);
+        if (refused != null) (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {MergeScriptHelper.TheDeployWouldFail(refused)}");
     }
 
     // The columns the deploy would deliver to: as the package declares them, which is how the table step leaves them, with

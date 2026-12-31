@@ -202,9 +202,9 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Exec($"DELETE FROM {Table("log")}");
         var before = state();
 
-        var preview = Deliver(byScript, "Insert/Update", "id", rows, expectSuccess: x == "8", whatIf: true, disableTriggers: true);
+        var preview = Deliver(byScript, "Insert/Update", "id", rows, whatIf: true, disableTriggers: true);
 
-        if (x != "8") Assert.That(Said(preview), Does.Match(TwoRows.ToString()), "the preview refuses");
+        Assert.That(WouldFail(preview), Has.Length.EqualTo(x == "8" ? 0 : 1), "what the preview warns of");
         Assert.That(state(), Is.EqualTo(before), "the triggers and the rows, as they were");
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("log")}"), Is.Zero);
         if (x != "8") return;
@@ -215,6 +215,9 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     // More rows than MariaDB before 10.6 is sent at once, so that the rows of one key reach it in two parts.
     // An expected failure is not asserted on by the deploy itself: what it said is.
     private static string Said(DeployResult r) => r.Log.Where(l => l != null).SelectMany(l => TwoRows.Matches(l)).Select(m => m.Value).FirstOrDefault() ?? string.Join("\n", r.Log);
+
+    // Logged as a warning, which --ExitNonZeroOnWarning counts.
+    private static string[] WouldFail(DeployResult r) => [.. r.Log.Where(l => l != null && l.StartsWith("WARN ", StringComparison.Ordinal) && l.Contains("The deploy would fail. Two rows of the data would change the same row of", StringComparison.Ordinal))];
 
     private static readonly System.Text.RegularExpressions.Regex TwoRows = new("[Tt]wo rows of the data [^\\r\\n.']+");
 
@@ -260,11 +263,12 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
 
         for (var deploy = 1; deploy <= 2; deploy++)
         {
-            var preview = Deliver(byScript, mergeType, key, file, expectSuccess: !refused, whatIf: true);
+            var preview = Deliver(byScript, mergeType, key, file, whatIf: true);
             var run = Deliver(byScript, mergeType, key, file, expectSuccess: !refused);
+            Assert.That(WouldFail(preview), Has.Length.EqualTo(refused ? 1 : 0), $"what the preview before deploy {deploy} warns of");
             if (!refused) continue;
             Assert.That(Said(run), Does.Match(TwoRows.ToString()), $"deploy {deploy}");
-            Assert.That(Said(preview), Is.EqualTo(Said(run)), $"the preview before deploy {deploy}");
+            Assert.That(Said(preview), Is.EqualTo(Said(run)).IgnoreCase, $"the preview before deploy {deploy}");
         }
 
         Assert.Multiple(() =>
@@ -644,11 +648,12 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         var before = Count($"SELECT COUNT(*) FROM {Table("t")}");
 
         var rows = Among(others, $"{{\"id\":{id},\"w\":50,\"x\":5}}", $"{{\"id\":{id},\"w\":51,\"x\":6}}");
-        var preview = Deliver(byScript, "Insert/Update", "id", rows, expectSuccess: false, whatIf: true);
+        var preview = Deliver(byScript, "Insert/Update", "id", rows, whatIf: true);
         var run = Deliver(byScript, "Insert/Update", "id", rows, expectSuccess: false);
 
         Assert.That(Said(run), Does.Match(TwoRows.ToString()), "the deploy");
-        Assert.That(Said(preview), Is.EqualTo(Said(run)), "the preview says the same, before it says what it compared with");
+        Assert.That(WouldFail(preview), Has.Length.EqualTo(1), "the preview warns: the stored rows decide it, and a script may change them first\n" + string.Join("\n", preview.Log));
+        Assert.That(Said(preview), Is.EqualTo(Said(run)).IgnoreCase, "the preview says the same, before it says what it compared with");
         foreach (var told in new[] { run, preview }.Select(r => r.Log.Where(l => l != null && !l.StartsWith(ErrorLogMark, StringComparison.Ordinal)).ToList()))
         {
             Assert.That(told, Has.Some.Match("wo rows of the data would change the same row of .*nkd_t"), "which table it is");
@@ -942,7 +947,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         }
     }
 
-    // The preview runs no script, so it cannot know what one would change. It says so where it refuses.
+    // The preview runs no script, so it cannot know what one would change. It says so where it warns.
     [Test]
     public void AScriptThatPutsTheRowsRightFirst_IsNotCountedByThePreview_WhichSaysSo()
     {
@@ -952,7 +957,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         WriteFile("Before Scripts", "repair.sql", $"UPDATE {Table("t")} SET x = 9 WHERE w = 8");
         const string rows = "[{\"id\":null,\"w\":7,\"x\":7},{\"id\":null,\"w\":8,\"x\":9}]";
 
-        var preview = Deliver(false, "Insert/Update", "id", rows, expectSuccess: false, whatIf: true);
+        var preview = Deliver(false, "Insert/Update", "id", rows, whatIf: true);
         Deliver(false, "Insert/Update", "id", rows);
 
         Assert.That(preview.Log.Where(l => l != null), Has.Some.Contains("two rows of the data").IgnoreCase

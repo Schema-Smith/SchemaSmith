@@ -44,14 +44,15 @@ public static class DataScript
                 misreading = version;
         }
         var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command, declaredTable, queryTokens);
-        if (preview) emptied = [.. emptied, .. RefuseTwoRowsOfOneKeyInPreview(command, platform, name, batches, queryTokens)];
+        if (preview) emptied = [.. emptied, .. WarnOfTwoRowsOfOneKey(command, platform, name, batches, queryTokens)];
         if (platform.GetBasePlatform() != Platform.PostgreSQL) return emptied;
         var (cannotDeliver, warning) = MergeScriptHelper.OlderSwitchesPostgreSql(command, name, batches);
         if (cannotDeliver != null) throw new InvalidOperationException(cannotDeliver);
         return warning == null ? emptied : [.. emptied, warning];
     }
 
-    private static List<string> RefuseTwoRowsOfOneKeyInPreview(IDbCommand command, Platform platform, string name, IReadOnlyList<string> batches,
+    // The stored rows decide it, and a script of the package may change them first: a preview warns, and the deploy refuses.
+    private static List<string> WarnOfTwoRowsOfOneKey(IDbCommand command, Platform platform, string name, IReadOnlyList<string> batches,
         IReadOnlyCollection<string> queryTokens)
     {
         var warnings = new List<string>();
@@ -68,7 +69,7 @@ public static class DataScript
                     warnings.Add($"The data of {name} has two rows with one key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
                 continue;
             }
-            if (refused != null) throw new DataException(refused);
+            if (refused != null) warnings.Add(MergeScriptHelper.TheDeployWouldFail(refused));
         }
         return warnings;
     }
