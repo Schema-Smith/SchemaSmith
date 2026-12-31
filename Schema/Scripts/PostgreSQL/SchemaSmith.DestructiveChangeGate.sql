@@ -96,8 +96,7 @@ BEGIN
 
   -- A generated column declared as it is, over a column that goes, could not be added again without it: whatever the
   -- policy, the step stops before it changes anything. One declared with another expression is replaced.
-  SELECT STRING_AGG('column ' || d."ObjectName" || ' is no longer in the package, but generated column ' || ec."ColumnName" || ', which the package declares, reads it', '; ' ORDER BY d."ObjectName", ec."ColumnName")
-    INTO v_list
+  WITH held AS (SELECT d."ObjectName" AS "Name", ' is no longer in the package, but generated column ' || ec."ColumnName" || ', which the package declares, reads it' AS "Why"
     FROM temp_existing_columns ec
     JOIN temp_columns c ON c."TableSchema" = ec."TableSchema" AND c."TableName" = ec."TableName" AND c."Name" = ec."ColumnName"
                        AND c."GenerationExpression" = ec."GenerationExpression" AND ec."GenerationExpression" <> ''
@@ -107,7 +106,10 @@ BEGIN
     JOIN temp_destructive d ON d."Kind" = 'column drop' AND d."ObjectName" = ec."TableSchema" || '.' || ec."TableName" || '.' || ra.attname
    WHERE EXISTS (SELECT 1 FROM pg_depend dp
                   WHERE dp.refclassid = 'pg_class'::regclass AND dp.refobjid = ga.attrelid AND dp.refobjsubid = ra.attnum
-                    AND ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid) OR (dp.classid = 'pg_class'::regclass AND dp.objid = ga.attrelid AND dp.objsubid = ga.attnum)));
+                    AND ((dp.classid = 'pg_attrdef'::regclass AND dp.objid = ad.oid) OR (dp.classid = 'pg_class'::regclass AND dp.objid = ga.attrelid AND dp.objsubid = ga.attnum)))),
+  recorded AS (INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+               SELECT pg_backend_pid(), 'column', h."Name", 'wouldRefuse', 'it' || h."Why" FROM held h WHERE p_WhatIf)
+  SELECT STRING_AGG('column ' || h."Name" || h."Why", '; ' ORDER BY h."Name", h."Why") INTO v_list FROM held h;
   IF v_list IS NOT NULL AND p_WhatIf THEN
     RAISE NOTICE '  WARNING: Would refuse the column change: %. Keep the column in the package, or change or remove the generated one', v_list;
   ELSIF v_list IS NOT NULL THEN

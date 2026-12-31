@@ -1019,12 +1019,10 @@ public partial class DatabaseQuench
                 ChangeAudit?.Record("change audit", _databaseName, "notChecked", target: AuditTarget);
             }
 
-            // A preview under DestructiveChangePolicy fail lists every change it would refuse and then fails the target, so a
-            // WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
-            var wouldRefuse = IsDrift ? null : ChangeAudit?.Snapshot().Where(r => r.Action == DestructiveLog.Action && r.Mode == "wouldRefuse" && r.Target == AuditTarget).ToList();
-            if (wouldRefuse is { Count: > 0 })
-                throw new WouldRefuseException("Destructive change would be refused (DestructiveChangePolicy is fail): "
-                                             + string.Join("; ", wouldRefuse.Select(DestructiveLog.Describe)) + ".");
+            // A preview lists everything first and then fails the target for what the deploy would refuse whatever the rows hold,
+            // so a WhatIf run is a CI gate that changes nothing. A drift check counts the change instead.
+            if (!IsDrift && ChangeAudit?.Snapshot().Where(r => r.Target == AuditTarget).ToList() is { } previewed && WouldRefuseException.Of(previewed) is { } refusals)
+                throw refusals;
 
             SafeProgressLog(IsDrift ? "Successfully Checked for Drift" : IsWhatIf ? "Successfully Previewed" : "Successfully Quenched");
             QuenchSuccessful = true;
@@ -1143,7 +1141,7 @@ public partial class DatabaseQuench
             {
                 LastFailure = FailureCtx.ToRecord(e.Message,
                     string.IsNullOrWhiteSpace(_debugFileLocation) ? _dataDeliveryArtifact : _debugFileLocation,
-                    e is WouldRefuseException ? "destructive" : "other");
+                    e is WouldRefuseException { Destructive: true } ? "destructive" : "other");
             }
             // Terse greppable scope marker; the error text is on the inline "FAILED to quench" line
             // above and in the end-of-run roll-up, so it is not restated here (avoids duplicating
@@ -5586,7 +5584,11 @@ ORDER BY po.ObjectName"
             {
                 var identity = ModuleScriptIdentity.Parse(script.Batches, _product.Platform);
                 if (!plan.CanProceed)
-                    _progressLog.Warn("    The real run would stop at " + script.LogPath + ": " + SchemaBoundDependents.BlockedMessage(identity.Schema, identity.Name, plan));
+                {
+                    var why = SchemaBoundDependents.BlockedMessage(identity.Schema, identity.Name, plan);
+                    _progressLog.Warn("    The real run would stop at " + script.LogPath + ": " + why);
+                    ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), WouldRefuseException.Action, target: AuditTarget, detail: why);
+                }
                 foreach (var drop in plan.Drops)
                 {
                     SafeProgressLog($"    Would drop {drop.Dependent.Display} before re-applying {script.LogPath}; the run would put it back");

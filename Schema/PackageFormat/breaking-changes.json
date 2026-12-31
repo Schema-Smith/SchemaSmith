@@ -302,6 +302,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A preview ends with exit code `2` where the deploy would refuse a change whatever the stored rows are",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "New warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },

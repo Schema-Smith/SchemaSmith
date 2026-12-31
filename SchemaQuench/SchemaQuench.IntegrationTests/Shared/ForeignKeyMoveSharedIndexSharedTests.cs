@@ -125,10 +125,12 @@ public abstract class ForeignKeyMoveSharedIndexSharedTests : ObjectScriptDeployF
         Deploy();
 
         Declare(StaysOnA + "," + MovedToB, Index("fkm_b", "a"));
+        var preview = Deploy(expectSuccess: false, whatIf: true);
         var refused = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
+            Assert.That(preview.Failure?.Error, Does.Contain($"foreignKey {Table}.fkm_b: index fkm_b has its name"), "the preview ends as the deploy does");
             Assert.That(refused.Failure?.Error, Is.Not.Null, "the key cannot be made as declared");
             Assert.That(refused.Log, Has.Some.Contains($"Foreign key {Table}.fkm_b as declared").And.Some.Contains("Declare an index that begins with (`b`)"));
             Assert.That(Keys(), Is.EqualTo("fkm_a(a) fkm_b(a)"), "a refused move took a key away");

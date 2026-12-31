@@ -308,6 +308,7 @@ public static class DeploymentSummaryText
 
     private static int ChangeRank(string action) => Verb(action) switch
     {
+        "refuse" => -1,
         "dropped" or "drop" => 0,
         "rebuilt" or "rebuild" => 1,
         "modified" or "modify" or "renamed" or "changed" or "change" => 2,
@@ -335,7 +336,8 @@ public static class DeploymentSummaryText
             _ when verb.EndsWith('e') => verb + "d",
             _ => verb + "ed"
         };
-        return $"{what} would be {participle}{from}";
+        var why = verb == "refuse" && !string.IsNullOrEmpty(change.Reason) ? $": {CodeSpan(change.Reason)}" : "";
+        return $"{what} would be {participle}{from}{why}";
     }
 
     private static string CodeSpan(string text)

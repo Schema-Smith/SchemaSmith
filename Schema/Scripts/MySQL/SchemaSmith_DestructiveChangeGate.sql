@@ -24,6 +24,7 @@ gate: BEGIN
     -- STEP 4 (columns) and STEP 8 (tables) of ModifiedTableQuench, which run after this.
     DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_DbKey VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin DEFAULT SchemaSmith_IdentifierKey(p_DatabaseName);
+    DECLARE v_Held INT DEFAULT 0;
     DECLARE v_Policy VARCHAR(5) DEFAULT COALESCE(@schemasmith_destructive_policy, 'allow');
     DECLARE v_Accept TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT TRIM(BOTH ';' FROM COALESCE(@schemasmith_accept_destructive, ''));
     DECLARE v_Entry TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -105,9 +106,9 @@ gate: BEGIN
     -- whatever the policy, the step stops before it changes anything. One declared with another expression is replaced. The
     -- server lists no such dependency, but writes each column of the expression in backticks.
     IF p_DropColumns = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_Destructive WHERE Kind = 'column drop') THEN
-        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse the column change: ', '  Refused: '), 'column ', d.ObjectName, ' is no longer in the package, but generated column ',
-                                       isc.COLUMN_NAME, ', which the package declares, reads it. Keep the column in the package, or change or remove the generated one')
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_HeldColumns;
+        CREATE TEMPORARY TABLE _SchemaSmith_HeldColumns (RowId INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC
+        SELECT d.ObjectName, CONCAT('it is no longer in the package, but generated column ', isc.COLUMN_NAME, ', which the package declares, reads it') AS Why
           FROM _SchemaSmith_Destructive d
           JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = d.TableKey
           JOIN _SchemaSmith_Columns c ON c.TableKey = isc.TableKey AND c.ColumnKey = isc.ColumnKey
@@ -117,7 +118,14 @@ gate: BEGIN
                 OR CAST(IFNULL(TRIM(SchemaSmith_ExpressionDefaultText(isc.GENERATION_EXPRESSION)), '') AS BINARY) = CAST(TRIM(c.GeneratedExpression) AS BINARY)
                 OR SchemaSmith_ExpressionMapUnchanged(p_DatabaseName, SchemaSmith_StripBacktickWrapping(c.TableName), 'COLUMN', SchemaSmith_StripBacktickWrapping(c.ColumnName),
                                                       'generated', c.GeneratedExpression, isc.GENERATION_EXPRESSION) = 1);
-        IF ROW_COUNT() > 0 AND p_WhatIf = 0 THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse the column change: ', '  Refused: '), 'column ', h.ObjectName, SUBSTRING(h.Why, 3), '. Keep the column in the package, or change or remove the generated one')
+          FROM _SchemaSmith_HeldColumns h;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        SELECT CONNECTION_ID(), 'column', h.ObjectName, 'wouldRefuse', h.Why FROM _SchemaSmith_HeldColumns h WHERE p_WhatIf = 1;
+        SET v_Held = (SELECT COUNT(*) FROM _SchemaSmith_HeldColumns);
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_HeldColumns;
+        IF v_Held > 0 AND p_WhatIf = 0 THEN
             DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Destructive;
             -- Keep < 128 chars, as below.
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'A generated column reads a column this step would drop; nothing in it was dropped. See the log.';

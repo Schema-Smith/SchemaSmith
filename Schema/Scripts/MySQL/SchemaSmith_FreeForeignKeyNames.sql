@@ -184,6 +184,9 @@ free_names: BEGIN
             VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), v_AuditName, ' as declared: index ', v_IndexName,
                                             ' has its name, the package declares that index on other columns, and another foreign key uses it. Declare an index that begins with (',
                                             v_NewColumns, ')', IF(v_Missing = 0, '; the key as it is stays', '')));
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'foreignKey', v_AuditName, 'wouldRefuse', CONCAT('index ', v_IndexName, ' has its name, and the package declares that index on columns the key cannot use')
+              FROM (SELECT 1) one WHERE p_WhatIf = 1;
         ELSEIF v_Needed > 0 THEN
             -- The name of a key that uses it, as the engine would have named it for that key; a key only of another table's
             -- has no name on this one.

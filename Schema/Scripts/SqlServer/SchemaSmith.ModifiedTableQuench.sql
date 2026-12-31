@@ -1367,14 +1367,22 @@ BEGIN TRY
     IF @v_MaskedCopies IS NOT NULL
     BEGIN
       IF @WhatIf = 1
+      BEGIN
         RAISERROR('  WARNING: Would refuse to replace %s: this account lacks UNMASK, so the copy would store masked values in place of the real ones', 10, 100, @v_MaskedCopies) WITH NOWAIT
+        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        VALUES (@@SPID, 'column', LEFT(@v_MaskedCopies, 400), 'wouldRefuse', 'this account lacks UNMASK, so the copy would store masked values in place of the real ones')
+      END
       ELSE
         RAISERROR('Replacing %s would lose its values: this account lacks UNMASK, so the copy would store masked values in place of the real ones. Nothing was changed. Grant UNMASK to the deploy account.', 16, 1, @v_MaskedCopies)
     END
     IF @v_MasksNotAllowed IS NOT NULL
     BEGIN
       IF @WhatIf = 1
+      BEGIN
         RAISERROR('  WARNING: Would refuse to change %s: this account lacks ALTER ANY MASK, which the change of its data mask needs', 10, 100, @v_MasksNotAllowed) WITH NOWAIT
+        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        VALUES (@@SPID, 'column', LEFT(@v_MasksNotAllowed, 400), 'wouldRefuse', 'this account lacks ALTER ANY MASK, which the change of its data mask needs')
+      END
       ELSE
         RAISERROR('Changing %s needs ALTER ANY MASK, which this account lacks, to set or keep its data mask. Nothing was changed. Grant ALTER ANY MASK to the deploy account.', 16, 1, @v_MasksNotAllowed)
     END
@@ -1645,6 +1653,10 @@ BEGIN TRY
                                          CASE WHEN @v_KeyCheckShape = 1 THEN '' ELSE ': ' + CAST(@v_KeyCheckRows AS NVARCHAR(20)) + ' row(s)' END +
                                          @v_KeyCheckFinding + '; the column, its keys and its checks stay as they are'
         RAISERROR('%s', 10, 100, @v_KeyCheckMessage) WITH NOWAIT
+        -- What stored rows decide only warns: a script of the package may correct them first.
+        IF @WhatIf = 1 AND @v_KeyCheckShape = 1
+          INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+          VALUES (@@SPID, 'foreignKey', LEFT(REPLACE(REPLACE(@v_KeyCheckSubject, 'foreign key ', ''), ' as declared', ''), 400), 'wouldRefuse', LTRIM(STUFF(@v_KeyCheckFinding, 1, CASE WHEN LEFT(@v_KeyCheckFinding, 1) IN (':', ',') THEN 1 ELSE 0 END, '')))
       END
       SELECT @v_KeyCheckId = MIN([RowId]) FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] > @v_KeyCheckId
     END

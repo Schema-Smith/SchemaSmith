@@ -626,6 +626,14 @@ BEGIN
                 ON SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(r.LiveName)
             WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
               AND tc.CONSTRAINT_TYPE = 'CHECK';
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT DISTINCT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName), 'wouldRefuse', CONCAT('MariaDB before 10.2.22 cannot read back its CHECK, so the rename to ', SchemaSmith_StripBacktickWrapping(c.ColumnName), ' would remove it')
+            FROM _SchemaSmith_Columns c
+            JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+            JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+                ON SchemaSmith_IdentifierKey(tc.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(r.LiveName)
+            WHERE tc.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR tc.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(tc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(tc.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR tc.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+              AND tc.CONSTRAINT_TYPE = 'CHECK';
         END IF;
 
         -- Descriptive (version-agnostic) preview: the executed DDL is RENAME COLUMN or, below MySQL 8.0 /

@@ -58,13 +58,20 @@ public abstract class GeneratedOverRemovedColumnSharedTests : ObjectScriptDeploy
         WriteSibling(withSpare: false);
         WriteTable(withTag: false, "tag * 2");
 
-        var preview = Deploy(whatIf: true);
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+        var whole = RunDrift("--WhatIf");
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" });
         var deploy = Deploy(expectSuccess: false);
         const string both = @"column \S*gor_t\.tag is no longer in the package, but (generated|computed) column tag_x, which the package declares, reads it";
 
         Assert.Multiple(() =>
         {
             Assert.That(preview.Log.Count(l => l.StartsWith("WARN") && Regex.IsMatch(l, "Would refuse the column change: " + both)), Is.EqualTo(1), Log(preview));
+            Assert.That(preview.Audit.Count(r => r is { Action: "wouldRefuse", ObjectType: "column" } && r.ObjectName.Replace("[", "").Replace("]", "").EndsWith("gor_t.tag")), Is.EqualTo(1), preview.DescribeAudit());
+            Assert.That(preview.Audit.Any(r => r.Action == "wouldDrop" && r.ObjectName.Contains(Sibling)), Is.True, "the rest is listed before the preview ends; " + preview.DescribeAudit());
+            Assert.That(whole.ExitCode, Is.EqualTo(2), whole.Describe());
+            Assert.That(whole.SummaryJson, Does.Contain("\"wouldRefuse\"").And.Contain("reads it"), "the summary names the refusal and says why");
+            Assert.That(drift.ExitCode, Is.EqualTo(5), "a drift check counts the change; " + drift.Describe());
             Assert.That(deploy.Failure, Is.Not.Null);
             Assert.That(Log(deploy), Does.Match(both));
             Assert.That(Count(ColumnCountSql), Is.EqualTo(2), "both columns stay");

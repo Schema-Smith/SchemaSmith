@@ -674,12 +674,14 @@ public class DeploymentSummaryTextTests
             new ObjectChangeDetail("column", "[dbo].[Orders].[Region]", "wouldCreate", Server: "db01", Database: "Shop"),
             new ObjectChangeDetail("table", "[dbo].[Old]", "wouldDrop", Server: "db01", Database: "Shop"),
             new ObjectChangeDetail("table", "[dbo].[Orders]", "wouldRebuild", Server: "db01", Database: "Shop"),
+            new ObjectChangeDetail("foreignKey", "[dbo].[fk_a]", "wouldRefuse", Server: "db01", Database: "Shop", Reason: "its columns would differ"),
             new ObjectChangeDetail("column", "[dbo].[Orders].[Total]", "wouldModify", Server: "db01", Database: "Shop"),
             new ObjectChangeDetail("dataDelivery", "[dbo].[Lookup]", "wouldDeliver", Server: "db01", Database: "Shop")));
 
         Assert.That(section, Is.EqualTo(string.Join("\n",
-            "## Changes (5)",
+            "## Changes (6)",
             "### db01 / Shop",
+            "- foreignKey `[dbo].[fk_a]` would be refused: `its columns would differ`",
             "- table `[dbo].[Old]` would be dropped",
             "- table `[dbo].[Orders]` would be rebuilt",
             "- column `[dbo].[Orders].[Total]` would be modified",
