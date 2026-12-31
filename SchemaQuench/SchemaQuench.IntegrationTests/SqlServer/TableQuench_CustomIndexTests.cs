@@ -24,7 +24,7 @@ public class TableQuench_CustomIndexTests : BaseTableQuenchTests
         Assert.That(cmd.ExecuteScalar() as bool?, Is.True);
 
         cmd.CommandText = "SELECT CAST(CASE WHEN INDEXPROPERTY(OBJECT_ID('dbo.AlterColumnInCustomIndex'), 'IDX_Dependency', 'IndexId') IS NOT NULL THEN 1 ELSE 0 END AS BIT)";
-        Assert.That(cmd.ExecuteScalar() as bool?, Is.False);
+        Assert.That(cmd.ExecuteScalar() as bool?, Is.True, "an index the package does not declare goes back after its column changed");
 
         cmd.CommandText = "SELECT CAST(CASE WHEN INDEXPROPERTY(OBJECT_ID('dbo.AlterColumnInCustomIndex'), 'IDX_NoDependency', 'IndexId') IS NOT NULL THEN 1 ELSE 0 END AS BIT)";
         Assert.That(cmd.ExecuteScalar() as bool?, Is.True);
@@ -72,7 +72,7 @@ public class TableQuench_CustomIndexTests : BaseTableQuenchTests
         Assert.That(cmd.ExecuteScalar() as bool?, Is.True);
 
         cmd.CommandText = "SELECT CAST(CASE WHEN INDEXPROPERTY(OBJECT_ID('dbo.AlterColumnInCustomIndexInclude'), 'IDX_Dependency', 'IndexId') IS NOT NULL THEN 1 ELSE 0 END AS BIT)";
-        Assert.That(cmd.ExecuteScalar() as bool?, Is.False);
+        Assert.That(cmd.ExecuteScalar() as bool?, Is.True, "an index the package does not declare goes back after its column changed");
 
         cmd.CommandText = "SELECT CAST(CASE WHEN INDEXPROPERTY(OBJECT_ID('dbo.AlterColumnInCustomIndexInclude'), 'IDX_NoDependency', 'IndexId') IS NOT NULL THEN 1 ELSE 0 END AS BIT)";
         Assert.That(cmd.ExecuteScalar() as bool?, Is.True);

@@ -541,9 +541,9 @@ BEGIN TRY
     JOIN (SELECT CASE WHEN SCHEMA_NAME(st.[schema_id]) IN ('sys', 'dbo')
                       THEN '' ELSE SCHEMA_NAME(st.[schema_id]) + '.' END
                  -- #582: a system alias (sysname) is read as its base type, so it compares by what it stores. Only the
-                 -- comparison folds it: a declared SYSNAME is still created as one. hierarchyid, geometry and geography are
-                 -- aliases of a system type with no name, so they keep their own.
-                 + ISNULL(CASE WHEN st.is_user_defined = 0 AND st.user_type_id <> st.system_type_id THEN TYPE_NAME(st.system_type_id) END, st.[name])
+                 -- comparison folds it: a declared SYSNAME is still created as one. No other system type folds: vector is
+                 -- listed as an alias of varbinary, but is a type of its own.
+                 + CASE WHEN st.is_user_defined = 0 AND st.[name] = 'sysname' THEN TYPE_NAME(st.system_type_id) ELSE st.[name] END
                  -- No COLLATE here: the readers below name the binary one, and SQL Server before 2016 refuses a second,
                  -- different COLLATE over the first, through a derived table too (Msg 445).
                  AS USER_TYPE, st.user_type_id, st.is_user_defined
@@ -593,6 +593,7 @@ BEGIN TRY
     -- [DefinitionChanged] says which, and [TypeChanged] whether the type itself differs (the CDC change-table check asks).
     -- An option-only change then neither re-states the definition nor counts as a change the CDC capture instance can
     -- see (#509): the option is compared on its own, and the type comparison ignores the two tokens that spell one.
+    -- float32 is a vector's default base type, which the catalog side leaves out.
     CROSS APPLY (SELECT [TypeChanged] = CAST(CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(UPPER((UPPER(USER_TYPE COLLATE Latin1_General_BIN2) + SchemaSmith.fn_ColumnTypeArguments(USER_TYPE, CHARACTER_MAXIMUM_LENGTH, NUMERIC_PRECISION, ISNULL(NUMERIC_SCALE, sc.scale), DATETIME_PRECISION,
                                                      CASE WHEN sc.xml_collection_id <> 0
                                                           THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + '' FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
@@ -601,7 +602,7 @@ BEGIN TRY
                                                 CASE WHEN ident.column_id IS NOT NULL
                                                      THEN ' IDENTITY(' + CONVERT(NVARCHAR(20), ident.seed_value) + ', ' + CONVERT(NVARCHAR(20), ident.increment_value) + ')' +
                                                           CASE WHEN ident.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
+                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), ',FLOAT32)', ')'), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
     CROSS APPLY (SELECT [DefinitionChanged] = CAST(CASE WHEN (d0.[TypeChanged] = 1
                   -- A computed column's nullability belongs to the engine unless the package states one: it is derivable from
                   -- the expression, and only a PERSISTED column can be declared NOT NULL at all. Comparing an OMITTED value

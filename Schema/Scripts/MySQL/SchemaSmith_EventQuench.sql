@@ -43,6 +43,10 @@ BEGIN
     DECLARE v_idx INT DEFAULT 0;
     DECLARE v_count INT DEFAULT 0;
     DECLARE v_comment_kept INT;
+    -- The name a changed event's new definition is tried under. SchemaTongs passes it over.
+    DECLARE v_trial VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT 'SchemaSmith_EventCheck';
+    -- An event of that name is the deploy's own only while the ownership table says so; another is the user's and stays.
+    DECLARE v_trial_live, v_trial_ours TINYINT DEFAULT 0;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_Events;
     -- No ENGINE=MEMORY: it cannot hold BLOB/TEXT, and three of these columns are TEXT.
@@ -68,7 +72,13 @@ BEGIN
         SessionMode VARCHAR(2048),
         ShouldApply TINYINT DEFAULT 1,
         Changed TINYINT DEFAULT 0,
-        DdlScript LONGTEXT
+        -- Whether the database has the event, and the CREATE in its parts.
+        IsLive TINYINT NOT NULL DEFAULT 0,
+        DdlSchedule LONGTEXT,
+        DdlStatus VARCHAR(20),
+        DdlTail LONGTEXT,
+        DdlScript LONGTEXT,
+        TrialScript LONGTEXT
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_EventStatements;
@@ -76,7 +86,8 @@ BEGIN
     -- FOUR passes (see below) and the order that matters is per-EVENT, not per-pass.
     CREATE TEMPORARY TABLE _SchemaSmith_EventStatements (
         Seq INT NOT NULL PRIMARY KEY,
-        Statement LONGTEXT
+        Statement LONGTEXT,
+        TrialOf VARCHAR(64)
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
     SET v_count = COALESCE(JSON_LENGTH(p_EventDefinitions), 0);
@@ -134,6 +145,25 @@ BEGIN
      WHERE e.Status IS NULL
        AND NOT (ie.STATUS = 'DISABLED' AND ie.EXECUTE_AT IS NOT NULL AND ie.LAST_EXECUTED IS NOT NULL
                 AND (e.ScheduleType <> 'AT' OR CAST(ie.EXECUTE_AT AS CHAR) <> CONVERT(COALESCE(e.ExecuteAt, '') USING utf8mb4) COLLATE utf8mb4_general_ci));
+    UPDATE _SchemaSmith_Events e
+      JOIN _SchemaSmith_LiveEvents ie
+        ON ie.EVENT_NAME = CONVERT(e.Name USING utf8mb4) COLLATE utf8mb4_general_ci
+       SET e.IsLive = 1;
+    SELECT COUNT(*) INTO v_trial_live FROM _SchemaSmith_LiveEvents WHERE EVENT_NAME = v_trial COLLATE utf8mb4_general_ci;
+    -- A preview's account need not read the ownership table.
+    IF p_WhatIf = 0 OR v_trial_live = 1 THEN
+        SELECT COUNT(*) INTO v_trial_ours FROM SchemaSmith_ProductOwnership WHERE ObjectType = 'EVENT CHECK';
+    END IF;
+    -- A deploy stopped during a trial leaves its event, switched off.
+    IF p_WhatIf = 0 AND v_trial_live = 1 AND v_trial_ours > 0 THEN
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT 1, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, '`');
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            SELECT CONNECTION_ID(), CONCAT('  Drop event `', v_trial, '` (left by a stopped deploy)');
+    END IF;
+    IF p_WhatIf = 0 AND v_trial_ours > 0 THEN
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement) VALUES (2, 'DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = ''EVENT CHECK''');
+    END IF;
     DROP TEMPORARY TABLE _SchemaSmith_LiveEvents;
     UPDATE _SchemaSmith_Events SET Status = 'ENABLE' WHERE Status IS NULL;
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -199,26 +229,30 @@ BEGIN
     -- Rebuilding the string separately in two places is how an object ends up churning forever.
     -- The comment is quoted for the mode the CREATE runs under, which may read a backslash as it is.
     UPDATE _SchemaSmith_Events
-    SET DdlScript = CONCAT(
-        'CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '` ON SCHEDULE ',
+    SET DdlSchedule = CONCAT(
+        '` ON SCHEDULE ',
         CASE WHEN ScheduleType = 'AT'
              THEN CONCAT('AT ''', COALESCE(ExecuteAt, ''), '''')
              ELSE CONCAT('EVERY ', `Interval`,
                          CASE WHEN NULLIF(Starts, '') IS NOT NULL THEN CONCAT(' STARTS ''', Starts, '''') ELSE '' END,
                          CASE WHEN NULLIF(Ends, '') IS NOT NULL THEN CONCAT(' ENDS ''', Ends, '''') ELSE '' END)
              END,
-        ' ON COMPLETION ', CASE WHEN Preserve = 1 THEN 'PRESERVE' ELSE 'NOT PRESERVE' END,
-        ' ', CASE Status WHEN 'DISABLE' THEN 'DISABLE'
+        ' ON COMPLETION ', CASE WHEN Preserve = 1 THEN 'PRESERVE' ELSE 'NOT PRESERVE' END),
+        DdlStatus = CASE Status WHEN 'DISABLE' THEN 'DISABLE'
                          -- MySQL 8.4 deprecates the SLAVE spelling (warning 1287) and 8.0 does not accept REPLICA;
                          -- MariaDB accepts SLAVE without complaint back to the 10.2 floor.
                          WHEN 'DISABLE ON SLAVE' THEN IF(VERSION() NOT LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 804,
                                                          'DISABLE ON REPLICA', 'DISABLE ON SLAVE')
                          ELSE 'ENABLE' END,
+        DdlTail = CONCAT(
         CASE WHEN NULLIF(Comment, '') IS NOT NULL
              THEN CONCAT(' COMMENT ', IF(FIND_IN_SET('NO_BACKSLASH_ESCAPES', COALESCE(SqlModeCanonical, SessionMode, '')) > 0,
                                          CONCAT('''', REPLACE(LEFT(Comment, COALESCE(v_comment_kept, 2048)), '''', ''''''), ''''),
                                          QUOTE(LEFT(Comment, COALESCE(v_comment_kept, 2048)))), '') ELSE '' END,
         ' DO ', COALESCE(Definition, ''));
+    UPDATE _SchemaSmith_Events
+    SET DdlScript = CONCAT('CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), DdlSchedule, ' ', DdlStatus, DdlTail),
+        TrialScript = CONCAT('CREATE EVENT `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, DdlSchedule, ' DISABLE', DdlTail);
 
     -- The caller fills this from SHOW CREATE EVENT, which a procedure cannot read; an event it does not list is compared
     -- with the catalog's text. Dropped below, so a later call never compares with this call's bodies.
@@ -233,6 +267,11 @@ BEGIN
                                                      Comment, Definition, TimeZone, SqlModeCanonical,
                                                      (SELECT l.Definition FROM _SchemaSmith_LiveEventBodies l WHERE l.Name = e.Name COLLATE utf8mb4_bin)) = 1 THEN 0 ELSE 1 END;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LiveEventBodies;
+
+    IF v_trial_live = 1 AND v_trial_ours = 0 AND EXISTS (SELECT 1 FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1) THEN
+        SET @ss_msg = CONCAT('No event was changed: `', v_trial, '`, the name a new definition is tried under, is an event no deploy left. Rename it.');
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+    END IF;
 
     -- One line per event the deploy changes, previewed or not: the DDL runs from the caller, which logs nothing per event.
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -283,8 +322,24 @@ BEGIN
             SELECT Id * 100 + 23, CONCAT('SET SESSION sql_mode = ', QUOTE(COALESCE(SqlMode, SessionMode)), '')
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND COALESCE(SqlMode, SessionMode) IS NOT NULL;
 
+        -- The server reads the new definition here, before the event it replaces is dropped: refused, the deploy stops
+        -- with that one as it was. Created switched off, so it never runs. Its row carries the event's name for the caller.
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
-            SELECT Id * 100 + 25, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '`')
+            SELECT Id * 100 + 19, CONCAT('INSERT INTO SchemaSmith_ProductOwnership (ObjectType, ObjectSchema, ObjectName, ProductName, TemplateName) ',
+                                         'VALUES (''EVENT CHECK'', DATABASE(), ', QUOTE(v_trial), ', ', QUOTE(p_ProductName), ', ', QUOTE(COALESCE(p_TemplateName, '')), ')')
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement, TrialOf)
+            SELECT Id * 100 + 25, TrialScript, Name
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT Id * 100 + 26, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', v_trial, '`')
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT Id * 100 + 27, 'DELETE FROM SchemaSmith_ProductOwnership WHERE ObjectType = ''EVENT CHECK'''
+              FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1 AND IsLive = 1;
+
+        INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
+            SELECT Id * 100 + 28, CONCAT('DROP EVENT IF EXISTS `', SchemaSmith_EscapeBackticks(p_DatabaseName), '`.`', SchemaSmith_EscapeBackticks(Name), '`')
               FROM _SchemaSmith_Events WHERE ShouldApply = 1 AND Changed = 1;
 
         INSERT INTO _SchemaSmith_EventStatements (Seq, Statement)
@@ -413,7 +468,7 @@ BEGIN
     END IF;
 
     -- The caller executes these in order. An empty set means nothing to do, the common case.
-    SELECT Statement FROM _SchemaSmith_EventStatements ORDER BY Seq;
+    SELECT Statement, TrialOf FROM _SchemaSmith_EventStatements ORDER BY Seq;
 END //
 
 DELIMITER ;

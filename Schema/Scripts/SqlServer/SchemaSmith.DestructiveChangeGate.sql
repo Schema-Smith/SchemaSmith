@@ -81,8 +81,12 @@ BEGIN
                                                             THEN '(' + CAST(v.NumScale AS VARCHAR(10)) + ')'
                                                        WHEN TYPE_NAME(v.TypeId) = 'float'
                                                             THEN '(' + CAST(v.NumPrecision AS VARCHAR(10)) + ')'
+                                                       WHEN v.TypeId = 255
+                                                            THEN '(' + CAST((v.MaxLength - 8) / CASE WHEN v.NumScale = 1 THEN 2 ELSE 4 END AS VARCHAR(10))
+                                                                 + CASE WHEN v.NumScale = 1 THEN ', FLOAT16' ELSE '' END + ')'
                                                        ELSE '' END
-                               FROM (VALUES ('live', sc.system_type_id, sc.max_length, sc.[precision], sc.scale),
+                               -- vector (255) is listed as an alias of varbinary, so it is read by its own id.
+                               FROM (VALUES ('live', CASE WHEN sc.user_type_id = 255 THEN sc.user_type_id ELSE sc.system_type_id END, sc.max_length, sc.[precision], sc.scale),
                                             ('alias', alias.system_type_id, alias.max_length, alias.[precision], alias.scale)) v([Side], TypeId, MaxLength, NumPrecision, NumScale)) ty) lt
         WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
           AND ((cc.MustDropAndRecreate = 1

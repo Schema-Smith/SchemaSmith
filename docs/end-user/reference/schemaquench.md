@@ -1504,6 +1504,28 @@ Most of a package does not change between two deployments, yet every view, funct
 
 > **A module the engine rewrites is still unchanged.** The rendering is compared only with the engine's own earlier rendering of the same object, never with the script text, so an engine that reformats a body, expands a `*` or re-quotes identifiers does not cause a re-run. Only a rendering that differs from the one recorded after the script last applied does.
 
+## Changed Triggers and Routines on MySQL and MariaDB
+
+MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a `DROP` and a `CREATE`. If the server then refuses the `CREATE`, the old object is already gone. So before a changed script runs, SchemaQuench gives the server the new definition under a name of its own, `SchemaSmith_Check`, and drops that again.
+
+**When the server refuses it**, the script is not run. The object stays as it was, with its grants, the log says `The server refused the new definition of trigger ...`, and the deploy ends with exit code `2`.
+
+**A trigger's table is locked for the check.** A second trigger on the table would fire too, so the check holds `LOCK TABLES ... WRITE` on it for the moment it takes. If another session holds the table, the deploy waits for it, as it would for the `DROP TRIGGER` itself. With `Target:LockTimeoutSeconds` unset it waits as long as the server lets it, by default a year on MySQL and a day on MariaDB, so a deploy can seem stuck there. Set `Target:LockTimeoutSeconds`: when that time is up the deploy fails, names the script and the setting, and the trigger is still in place.
+
+**The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it the new trigger is tried over the old one instead. MariaDB finds the same errors that way. MySQL finds only errors of syntax, so a trigger that names a column its table does not have is still lost, and the deploy logs a warning, with the grant, before it runs the script.
+
+**What the check does not cover.**
+
+- A run that is killed between the script's `DROP` and `CREATE` leaves the object missing until the next deploy runs the script again.
+- A hand-written script that does more before its `CREATE` than drop that object and `SET` variables runs as written, without a check. So does one that drops and creates a view; use `CREATE OR REPLACE VIEW`.
+- On MySQL before 5.7.23, on MariaDB before 10.2.17, and where the server has `automatic_sp_privileges` off, a routine or package is tried over the one that is there, which finds errors of syntax.
+- A script's own event is tried over the event that is there, which finds errors of syntax.
+- `--WhatIf` sends no definition to the server, so it does not find such an error.
+
+When a script does drop its object and then fails, the log says that the object is gone.
+
+**The name `SchemaSmith_Check`.** A run killed during the check can leave an object of that name. The next deploy drops it and says so, by the row it wrote in `SchemaSmith_ScriptStamp`. A trigger or routine of your own with that name is never dropped: the script that would need the name is not run, and the error names it.
+
 ## Preserved Permissions
 
 Some changes can only be made by replacing an object: a table whose declared shape needs a rebuild is replaced under its own name, and an indexed view or materialized view whose definition changed is dropped and created again. The replacement is built from the package, and the package does not declare who may read the table or what its columns are documented as -- so everything of that kind used to be gone after the deploy, with a successful exit code.
