@@ -25,16 +25,44 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     private const string Marks = "SchemaSmith_ScriptStamp";
 
     private readonly HashSet<string> _warned = new(StringComparer.Ordinal);
+    private readonly HashSet<ModuleKind> _marked = [];
+    private readonly Dictionary<ModuleKind, HashSet<string>> _thereAtTheStart = [];
     private HashSet<string> _notOurs;
+    private bool? _creatorMayDropARoutine;
 
     internal Action During { get; set; }
 
     public static bool IsLive(IDbCommand command, ModuleScriptIdentity module) => Exists(command, module.Kind, module.Schema, module.Name);
 
+    /// <summary>
+    /// Whether the module is there, before its script first runs. On a new database nothing is, and asking for each script
+    /// was a tenth of the deploy: one read per kind says which names cannot be. What it lists is asked for by itself.
+    /// </summary>
+    public bool WasLive(IDbCommand command, ModuleScriptIdentity module)
+    {
+        // The server compares names by its own collation, where an accent may count for nothing.
+        if (module.Schema != null || !System.Text.Ascii.IsValid(module.Name)) return IsLive(command, module);
+        if (!_thereAtTheStart.TryGetValue(module.Kind, out var there))
+        {
+            _thereAtTheStart[module.Kind] = there = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            command.CommandText = module.Kind switch
+            {
+                ModuleKind.Trigger => "SELECT TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE()",
+                ModuleKind.Event => "SELECT EVENT_NAME FROM information_schema.EVENTS WHERE EVENT_SCHEMA = DATABASE()",
+                _ => $"SELECT ROUTINE_NAME FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_TYPE = '{Word(module.Kind)}'"
+            };
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) there.Add(reader.GetString(0));
+        }
+        // An accented name on the server can be this one to it.
+        return (there.Contains(module.Name) || there.Any(n => !System.Text.Ascii.IsValid(n))) && IsLive(command, module);
+    }
+
     /// <summary>Drops what a stopped deploy left of its check, which on a table is a trigger that still fires.</summary>
     public void DropWhatAStoppedDeployLeft(IDbCommand command)
     {
         if (_notOurs != null) return;
+        _marked.Clear();
         var marked = Marked(command);
         var notOurs = new HashSet<string>(StringComparer.Ordinal);
         foreach (var kind in new[] { ModuleKind.Trigger, ModuleKind.Procedure, ModuleKind.Function, ModuleKind.Package })
@@ -52,15 +80,25 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
         _notOurs = notOurs;
     }
 
-    /// <exception cref="DataException">The server refused the new definition; the module is as it was.</exception>
-    public void Run(IDbCommand command, IReadOnlyList<string> batches)
+    /// <summary>Gives the check's name back to the user, after the last script of a list.</summary>
+    public void Finish(IDbCommand command)
     {
-        if (ModuleTrial.Of(batches, platform) is not { } trial || !IsLive(command, trial.Module)) return;
+        _thereAtTheStart.Clear();
+        if (command.Connection is { State: not ConnectionState.Open }) return;
+        foreach (var kind in _marked.Where(kind => !Exists(command, kind, null, ModuleTrial.Name))) Unmark(command, kind);
+        _marked.Clear();
+    }
+
+    /// <param name="live">Whether the module is there, when the caller has just asked.</param>
+    /// <exception cref="DataException">The server refused the new definition; the module is as it was.</exception>
+    public void Run(IDbCommand command, IReadOnlyList<string> batches, bool? live = null)
+    {
+        if (live == false || ModuleTrial.Of(batches, platform) is not { } trial || !(live ?? IsLive(command, trial.Module))) return;
         DropWhatAStoppedDeployLeft(command);
 
         var module = trial.Module;
         var here = module.Schema == null || string.Equals(module.Schema, databaseName, StringComparison.OrdinalIgnoreCase);
-        var renamed = trial.CanBeRenamed && here && (module.Kind == ModuleKind.Trigger || CreatorMayDropARoutine(command));
+        var renamed = trial.CanBeRenamed && here && (module.Kind == ModuleKind.Trigger || (_creatorMayDropARoutine ??= CreatorMayDropARoutine(command)));
         if (renamed && _notOurs.Contains(Word(module.Kind)))
             throw new DataException($"The deploy checks a new definition under the name `{ModuleTrial.Name}`, and a {Said(module.Kind)} `{ModuleTrial.Name}` is in {databaseName} "
                                     + $"that no deploy left there. The script was not run and {Said(module.Kind)} `{module.Name}` is unchanged. Rename or drop `{ModuleTrial.Name}`.");
@@ -83,8 +121,6 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
                     command.ExecuteNonQuery();
                 }
             }
-            // Refused or accepted, the name is the user's again.
-            if (renamed && command.Connection is { State: ConnectionState.Open } && !Exists(command, module.Kind, null, ModuleTrial.Name)) Unmark(command, module.Kind);
         }
     }
 
@@ -168,7 +204,6 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
         }
         catch (MySqlException e) when (IsAnAnswer(e))
         {
-            Unmark(command, module.Kind);
             // Once, though a failing script is tried again on every pass.
             if (platform != Platform.MariaDb && _warned.Add(module.Name))
                 warn($"The new definition of trigger `{module.Name}` cannot be checked in full before the old one is dropped, because this account cannot lock {table} "
@@ -217,9 +252,11 @@ internal sealed class NewDefinitionCheck(Platform platform, string databaseName,
     }
 
     // The check's object carries no text of its own the server would keep, so a row says it is the deploy's. An account that
-    // cannot write one still checks; what a stopped run of it leaves is then taken for the user's, and named.
-    private static void MarkAsOurs(IDbCommand command, ModuleKind kind)
+    // cannot write one still checks; what a stopped run of it leaves is then taken for the user's, and named. One row serves
+    // every check of a list of scripts: writing and removing it for each took longer than the check.
+    private void MarkAsOurs(IDbCommand command, ModuleKind kind)
     {
+        if (!_marked.Add(kind)) return;
         Unmark(command, kind);
         TryWrite(command, $"INSERT INTO {Marks} (ProductName, TemplateName, PathHash, ScriptPath, TextHash, DefinitionHash) VALUES ('', '', '{Mark(kind)}', '{Mark(kind)}', '', '')");
     }

@@ -180,6 +180,32 @@ public abstract class OpenTransactionSharedTests : ObjectScriptDeployFixture
         Assert.That(Steps(), Is.EqualTo("first,second"), Lines(run));
     }
 
+    // SQL Server fails the script itself, because the EXEC left a transaction open. No PostgreSQL routine can.
+    [Test]
+    public void ATransactionAProcedureOpened_IsTheOneOfTheScriptThatCalledIt()
+    {
+        if (Platform.GetBasePlatform() == Platform.PostgreSQL) Assert.Ignore("No routine opens a transaction that outlives it on PostgreSQL.");
+        var sqlServer = Platform.GetBasePlatform() == Platform.SqlServer;
+        Exec(sqlServer ? $"CREATE PROCEDURE otx_opens AS BEGIN {Begin} {Row("first")} END" : $"CREATE PROCEDURE otx_opens() BEGIN {Begin} {Row("first")} END");
+        try
+        {
+            WriteFile("Before Scripts", "01_calls.sql", sqlServer ? "EXEC otx_opens;" : "CALL otx_opens();");
+            WriteFile("Before Scripts", "02_second.sql", Row("second"));
+
+            var run = Deploy(expectSuccess: false, settings: TimeBound);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Failure?.Error, Does.Contain(sqlServer ? "Transaction count after EXECUTE" : "01_calls.sql left a transaction open"), Lines(run));
+                Assert.That(Count("SELECT COUNT(*) FROM otx_log WHERE step = 'first'"), Is.Zero, "nothing the procedure did is stored");
+            });
+        }
+        finally
+        {
+            Exec("DROP PROCEDURE otx_opens");
+        }
+    }
+
     // The transaction is the first script's, so it is not the second one's to end.
     [Test]
     public void AScriptThatFailsInAnEarlierScriptsTransaction_NamesBoth()
