@@ -29,7 +29,8 @@ public static class DataScript
     /// <param name="preview">True when the script is listed and not run: data that still holds a query token is then not judged.</param>
     /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written or that this server misreads, or has a key that differs from its column only in case.</exception>
     /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly, or an earlier release wrote it to turn a PostgreSQL table's rules off in a way that cannot deliver on this server.</exception>
-    public static IReadOnlyList<string> Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false)
+    public static IReadOnlyList<string> Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false,
+        Func<string, string, Table> declaredTable = null)
     {
         batches = [.. batches.Select(b => ModuleScriptIdentity.StatementsThatRun(b, platform))];
         var name = string.IsNullOrWhiteSpace(scriptPath) ? GeneratedScriptContent.UnnamedScript : System.IO.Path.GetFileName(scriptPath);
@@ -41,7 +42,7 @@ public static class DataScript
             if (MergeScriptHelper.JsonTableMisreadsScalarsMySql(version) && !batches.Any(b => b.Contains(MergeScriptHelper.TypedRowSourceOpenMySql, StringComparison.Ordinal)))
                 misreading = version;
         }
-        var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command);
+        var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command, declaredTable);
         if (platform.GetBasePlatform() != Platform.PostgreSQL) return emptied;
         var (cannotDeliver, warning) = MergeScriptHelper.OlderSwitchesPostgreSql(command, name, batches);
         if (cannotDeliver != null) throw new InvalidOperationException(cannotDeliver);

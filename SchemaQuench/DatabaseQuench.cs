@@ -3467,10 +3467,28 @@ ORDER BY po.ObjectName"
     // The deploy would refuse this script and fail the target, so the preview does the same after it has listed the others.
     private bool RefusedInPreview(IDbCommand command, SqlScript script)
     {
-        try { WarnOf(script, DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true)); }
+        try { WarnOf(script, DataScript.Check(command, _product.Platform, script.LogPath, script.Batches, preview: true, TableTheRunCreates)); }
         catch (DataException ex) { script.Error = ex; }
         catch (InvalidOperationException ex) { script.Error = ex; }
         return script.Error != null;
+    }
+
+    // By the name a script gives it. Two files for one table are variants, and which of them applies is the deploy's to find out.
+    private Table TableTheRunCreates(string schema, string table)
+    {
+        var platform = _product.Platform;
+        var named = _template.Tables.Where(t => string.Equals(Bare(t.Name), table, StringComparison.OrdinalIgnoreCase) && InSchema(t)).ToList();
+        return named is [{ ShouldApplyExpression: null or "" } only] ? only : null;
+
+        string Bare(string name) => platform.GetBasePlatform() == Platform.PostgreSQL
+            ? PostgreSqlStoredNames.OfIdentifier(Identifier.Unwrap((name ?? "").Trim(), platform)) : Identifier.Unwrap((name ?? "").Trim(), platform);
+
+        bool InSchema(Table t)
+        {
+            if (platform.GetBasePlatform() == Platform.MySQL) return string.IsNullOrEmpty(schema) || string.Equals(schema, _databaseName, StringComparison.OrdinalIgnoreCase);
+            var own = DataDeliveryProcessor.GetSchemaOrDb((IDeliverableTable)t, _databaseName, platform.ToString(), _schemaName);
+            return string.Equals(Bare(own), string.IsNullOrEmpty(schema) ? DataDeliveryHelper.GetDefaultSchema(platform.ToString()) : schema, StringComparison.OrdinalIgnoreCase);
+        }
     }
 
     private void WarnOf(SqlScript script, IReadOnlyList<string> warnings)

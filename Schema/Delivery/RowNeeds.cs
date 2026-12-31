@@ -82,24 +82,17 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
             : "has no column in any of its rows, so the delivery replaces the table's rows with rows of NULLs. If the table's rows are not all NULL, restore the file from version control, or extract the table again.";
     }
 
-    private static string Quoted(Platform platform, string name)
+    internal static string Quoted(Platform platform, string name)
     {
         var escaped = Identifier.EscapeDelimited(name, platform);
         return platform.GetBasePlatform() switch { Platform.SqlServer => $"[{escaped}]", Platform.PostgreSQL => $"\"{escaped}\"", _ => $"`{escaped}`" };
     }
 
-    /// <summary>
-    /// What a preview goes by. The run may still make a declared column nullable, or create the table: then only a match column the package
-    /// names is asked for, and only of a row where another row has it, since the package does not say here what the server would fill.
-    /// </summary>
-    internal static RowNeeds ForPreview(Platform platform, IReadOnlyCollection<IDeliverableColumn> columns, string matchColumns, RowNeeds onServer)
+    /// <summary>What a preview goes by for a table the server has: the run may still make a declared column nullable.</summary>
+    internal RowNeeds ForPreview(Platform platform, IReadOnlyCollection<IDeliverableColumn> columns)
     {
-        var declared = (columns ?? []).ToLookup(c => c.Nullable, c => Identifier.Unwrap(c.Name.Trim(), platform));
-        if (onServer.Exists)
-            return onServer with { NotNull = Names(onServer.NotNull.Except(declared[true], StringComparer.OrdinalIgnoreCase)) };
-        var match = Columns(matchColumns, platform);
-        var needed = Names(match.Intersect(declared[false], StringComparer.OrdinalIgnoreCase));
-        return new RowNeeds(needed, needed, match);
+        var nullable = (columns ?? []).Where(c => c.Nullable).Select(c => Identifier.Unwrap(c.Name.Trim(), platform));
+        return this with { NotNull = Names(NotNull.Except(nullable, StringComparer.OrdinalIgnoreCase)) };
     }
 
     /// <summary>The names in a list of match columns, without the mark of one compared NULL-safely.</summary>

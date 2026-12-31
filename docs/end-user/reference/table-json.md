@@ -842,6 +842,8 @@ When every row is without a column and the delivery is `Insert/Update/Delete`, S
 
 A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, an alias type or a domain, and for a row without its key or without any column, where only the server knows the table.
 
+A preview of a table that is not in the database yet checks the rows against the table's file. It cannot do that when no table file declares the table a merge script fills, or when the file has no primary key and the delivery names no `MatchColumns`, or when the key is under a `ShouldApplyExpression`. The preview then gives a warning that the data was not checked for rows without their key; the deploy checks it.
+
 You don't have to hand-author this shape: `DataTongs --DeliveryEncoding=Xml` extracts a table's data directly in it and stamps `"ContentEncoding": "Xml"` on the delivery for you, on every source engine (see [DataTongs](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)) -- SQL Server extracts XML natively, and PostgreSQL/MySQL/MariaDB convert their normal JSON extraction into the identical shape.
 
 ### Multiple Deliveries

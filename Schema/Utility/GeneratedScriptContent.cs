@@ -73,8 +73,10 @@ internal static class GeneratedScriptContent
     /// <param name="preview">A preview resolves no query token, so data that still holds a token is left to the deploy.</param>
     /// <param name="misreadingMySql">The version of a MySQL server whose JSON_TABLE misreads a null, for a script that is sent as written; null otherwise.</param>
     /// <param name="command">A command in the target database, to read the table a script fills; without one its rows are not held to the table's key.</param>
+    /// <param name="declaredTable">The table the run would create, by its schema (null for the session's) and name; null when the package has none.</param>
     /// <returns>What to warn of, one text each.</returns>
-    internal static IReadOnlyList<string> RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null, IDbCommand command = null)
+    internal static IReadOnlyList<string> RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null, IDbCommand command = null,
+        Func<string, string, Table> declaredTable = null)
     {
         var (data, rowSource) = Released[platform.GetBasePlatform()];
         if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
@@ -115,6 +117,16 @@ internal static class GeneratedScriptContent
             var ownStatements = statements.ToString(at, next - at);
             var (schema, table) = FilledTable(platform, ownStatements);
             var needs = table == null ? RowNeeds.None() : RowNeeds.OnServer(platform, command, schema, table, () => MatchedColumns(platform, command, schema, table, ownStatements));
+            if (preview && command != null && table != null && !needs.Exists)
+            {
+                var compared = MatchedInScript(platform, ownStatements);
+                var declared = declaredTable?.Invoke(schema, table) is { } created
+                    ? DeclaredRowNeeds.Of(platform, created, compared.Count == 0 ? null : string.Join(",", compared.Select(c => RowNeeds.Quoted(platform, c))), isXml ? null : MergeScriptHelper.GetJsonDataKeys(content)) : null;
+                var notChecked = $"{source} is not checked for rows without their key: it fills {RowNeeds.Quoted(platform, table)}, which is not in the database yet, and no table file here says for certain " +
+                                 "which columns its rows are matched by. The deploy checks it.";
+                if (declared == null && !warnings.Contains(notChecked)) warnings.Add(notChecked);
+                needs = declared ?? needs;
+            }
             if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)
                 throw new DataException($"{source} {keyless} No row was changed.");
             if (DeletesRows.IsMatch(ownStatements) && needs.EmptyRowsWarning(platform, command, schema, table, content, isXml) is { } emptied && !warnings.Contains($"{source} {emptied}"))
@@ -142,10 +154,13 @@ internal static class GeneratedScriptContent
         return filled.Success ? (Unescaped(platform, filled.Groups["schema"].Value), Unescaped(platform, filled.Groups["table"].Value)) : (null, null);
     }
 
+    private static List<string> MatchedInScript(Platform platform, string statements) =>
+        [.. Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase)];
+
     // A script that lets MySQL find the row itself (ON DUPLICATE KEY UPDATE, INSERT IGNORE) compares nothing: there it is the primary key.
     private static List<string> MatchedColumns(Platform platform, IDbCommand command, string schema, string table, string statements)
     {
-        var compared = Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var compared = MatchedInScript(platform, statements);
         if (compared.Count > 0 || platform.GetBasePlatform() != Platform.MySQL) return compared;
         if (string.IsNullOrEmpty(schema))
         {

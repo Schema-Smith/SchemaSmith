@@ -451,7 +451,13 @@ public class DataDeliveryProcessor : IDataDelivery
                 : MergeScriptHelper.KeysMatchedByMySql(context.Command, schemaOrDb, table.Name, keys, content, IsXml(delivery), delivery.Columns);
             return [.. RowNeeds.Columns(keys, platform).Union(RowNeeds.Columns(instead, platform), StringComparer.OrdinalIgnoreCase)];
         });
-        return context.WhatIf ? RowNeeds.ForPreview(platform, table.DeliverableColumns, delivery.MatchColumns, needs) : needs;
+        if (!context.WhatIf || context.Command == null) return needs;
+        if (needs.Exists) return needs.ForPreview(platform, table.DeliverableColumns);
+        var declared = (table is PostgreSqlStoredTable stored ? stored.Declared : table) as Table;
+        if (declared != null && DeclaredRowNeeds.Of(platform, declared, delivery.MatchColumns, IsXml(delivery) ? null : MergeScriptHelper.GetJsonDataKeys(content)) is { } asDeclared) return asDeclared;
+        (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {DataDeliveryHelper.GetTableKey(table, context.Platform)}: Content file '{delivery.ContentFile}' is not checked for rows without their key: " +
+            "the table is not in the database yet, and its file does not say for certain which columns the rows are matched by. The deploy checks it. Name them in MatchColumns to have the preview check them too.");
+        return needs;
     }
 
     // Only a table with references needs them; a key read from the server costs a query.

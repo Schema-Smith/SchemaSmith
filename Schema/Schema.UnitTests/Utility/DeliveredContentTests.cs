@@ -213,18 +213,15 @@ public class DeliveredContentTests
         return RowNeeds.OnServer(platform, command, "s", "t", () => []).EmptyRowsWarning(platform, command, "s", "t", content, isXml);
     }
 
-    // The run can still change the table, or create it.
-    [TestCase("id", "", "id", "[{\"id\":1},{\"w\":2}]", true, TestName = "Preview_AKeyTheServerHasNotNull")]
-    [TestCase("id", "id", "id", "[{\"id\":1},{\"w\":2}]", false, TestName = "Preview_AKeyThePackageMakesNullable")]
-    [TestCase("", "", "id", "[{\"id\":1},{\"w\":2}]", true, TestName = "Preview_ANewTable_AKeyOneRowLacks")]
-    [TestCase("", "", "id", "[{\"w\":1},{\"w\":2}]", false, TestName = "Preview_ANewTable_AKeyTheServerMayFill")]
-    [TestCase("", "", null, "[{\"id\":1},{\"w\":2}]", false, TestName = "Preview_ANewTable_WithoutNamedMatchColumns")]
-    public void APreview_AsksOnlyForWhatTheDeployWillAskFor(string onServer, string declaredNullable, string match, string content, bool refused)
+    // The run can still make the column nullable.
+    [TestCase("", true, TestName = "Preview_AKeyTheServerHasNotNull")]
+    [TestCase("id", false, TestName = "Preview_AKeyThePackageMakesNullable")]
+    public void APreview_AsksOnlyForWhatTheDeployWillAskFor(string declaredNullable, bool refused)
     {
         var columns = new[] { "id", "w" }.Select(n => (IDeliverableColumn)new Column(n, n == "w" || n == declaredNullable)).ToList();
-        var needs = RowNeeds.ForPreview(Platform.MySQL, columns, match, Needs(onServer, "", onServer));
+        var needs = Needs("id", "", "id").ForPreview(Platform.MySQL, columns);
 
-        Assert.That(DeliveredContent.RowProblem(content, false, Platform.MySQL, needs), refused ? Does.Contain("no value for 'id'") : Is.Null);
+        Assert.That(DeliveredContent.RowProblem("[{\"id\":1},{\"w\":2}]", false, Platform.MySQL, needs), refused ? Does.Contain("no value for 'id'") : Is.Null);
     }
 
     private sealed record Column(string Name, bool Nullable) : IDeliverableColumn;

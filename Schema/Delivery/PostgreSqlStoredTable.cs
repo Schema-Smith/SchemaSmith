@@ -10,6 +10,9 @@ namespace Schema.Delivery;
 /// <summary>A declared table with its names as PostgreSQL stores them, so that a delivery finds a table or column whose name was cut.</summary>
 internal sealed class PostgreSqlStoredTable(IDeliverableTable declared) : IDeliverableTable
 {
+    /// <summary>The table as its file has it.</summary>
+    internal IDeliverableTable Declared => declared;
+
     public string Name { get; } = PostgreSqlStoredNames.OfIdentifier(declared.Name);
     public string Schema { get; } = PostgreSqlStoredNames.OfIdentifier(declared.Schema);
 

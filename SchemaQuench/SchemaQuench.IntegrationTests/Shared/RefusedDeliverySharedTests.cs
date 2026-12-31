@@ -346,6 +346,23 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         });
     }
 
+    [Test]
+    public void APreviewOfAScript_ForATableTheDatabaseLacks_GoesByItsFile_AndWarnsWithoutOne()
+    {
+        DeployGeneratedScript(tokenized: false, isXml: false, TwoRows, expectSuccess: false,
+            text => Regex.Replace(text, @"\[\{""id"".*?\}\]", "[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]"));
+        DropTables();
+        var declared = Deploy(whatIf: true, expectSuccess: false);
+        File.Delete(Path.Join(TemplateDir, "Tables", "row.json"));
+        var undeclared = Deploy(whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(declared.Log.Where(l => l != null), Has.Some.Contains("Unable to quench").And.Match("has no value for 'id'.* in row 2"), string.Join("\n", declared.Log));
+            Assert.That(undeclared.Log.Where(l => l != null), Has.Exactly(1).StartsWith("WARN ").And.Contains("is not checked for rows without their key"), string.Join("\n", undeclared.Log));
+        });
+    }
+
     // Xml, and SQL Server's Json, leave a NULL out, so there such a file can be right: it is delivered, with a warning.
     [Test]
     public void RowsWithoutAColumn_ForATableOfNullableColumns([Values("Json", "Xml")] string encoding)
@@ -385,7 +402,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
 
     // The server fills such a key on MySQL and MariaDB. The MERGE of the others compares it, and failed on a column its source does not have.
     [Test]
-    public void AFileWithoutTheKeyTheServerFills_IsDeliveredOnTheMySqlFamily_AndRefusedElsewhere([Values] bool generated)
+    public void AFileWithoutTheKeyTheServerFills_IsDeliveredOnTheMySqlFamily_AndRefusedElsewhere([Values] bool generated, [Values] bool tableIsNew)
     {
         var delivered = Platform.GetBasePlatform() == Platform.MySQL;
         var key = !generated ? "\"DataType\": \"INT\", \"Default\": \"7\"" : Platform switch
@@ -399,20 +416,26 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             { {{Identity("keyed")}}, "Columns": [ { "Name": "k", {{key}}, "Nullable": false }, { "Name": "w", "DataType": "INT", "Nullable": true } ],
               "Indexes": [ { "Name": "{{PrimaryKey("keyed")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "k" } ]{{delivery}} }
             """);
-        // A preview of a table that is not there yet does not know what the server fills.
-        Write("");
-        Deploy();
+        if (!tableIsNew)
+        {
+            Write("");
+            Deploy();
+        }
         Write(""", "DataDelivery": { "ContentFile": "keyed.tabledata", "MergeType": "Insert/Update" }""");
         WriteFile("", "keyed.tabledata", "[{\"w\":5}]");
         try
         {
-            foreach (var whatIf in new[] { true, false })
+            // Both are looked at: a preview that says the wrong thing does not hide what the deploy does.
+            Assert.Multiple(() =>
             {
-                var run = Deploy(expectSuccess: delivered, whatIf: whatIf, deliverData: true);
+                foreach (var whatIf in new[] { true, false })
+                {
+                    var run = Deploy(expectSuccess: delivered, whatIf: whatIf, deliverData: true);
 
-                if (!delivered) Assert.That(run.Log, Has.Some.Contains("keyed.tabledata").And.Contains("has no value for 'k'"), $"whatIf {whatIf}: {string.Join("\n", run.Log)}");
-            }
-            Assert.That(Count($"SELECT COUNT(*) FROM {Table("keyed")} WHERE k > 0 AND w = 5"), Is.EqualTo(delivered ? 1 : 0));
+                    if (!delivered) Assert.That(run.Log, Has.Some.Contains("keyed.tabledata").And.Contains("has no value for 'k'"), $"whatIf {whatIf}: {string.Join("\n", run.Log)}");
+                }
+                Assert.That(Count($"SELECT COUNT(*) FROM {Table("keyed")} WHERE k > 0 AND w = 5"), Is.EqualTo(delivered ? 1 : 0));
+            });
         }
         finally
         {
