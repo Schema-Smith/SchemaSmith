@@ -148,8 +148,15 @@ internal static class GeneratedScriptContent
 
     internal static bool RepeatsAKey(Platform platform, string batch)
     {
-        if (MarkedLiteral.Match(batch) is not { Success: true } match) return false;
-        var content = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL).Text;
+        // A script for a server without a JSON_TABLE it can use holds its rows in several parts.
+        var parts = new List<string>();
+        for (var from = 0; MarkedLiteral.Match(batch, from) is { Success: true } match;)
+        {
+            (var part, from) = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
+            parts.Add(part);
+        }
+        if (parts.Count == 0) return false;
+        var content = parts.Count == 1 ? parts[0] : MergeScriptHelper.JsonArrayOf(parts.SelectMany(MergeScriptHelper.SplitJsonArrayRows));
         return DeliveredContent.RepeatsAKey(content, content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<'), MatchedInScript(platform, batch));
     }
 
@@ -173,7 +180,17 @@ internal static class GeneratedScriptContent
     }
 
     private static List<string> MatchedInScript(Platform platform, string statements) =>
-        [.. Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase)];
+        [.. ComparedInScript(platform, statements).Union(platform.GetBasePlatform() == Platform.MySQL ? CheckedForTwoRows(statements) : [], StringComparer.OrdinalIgnoreCase)];
+
+    private static IEnumerable<string> ComparedInScript(Platform platform, string statements) =>
+        Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase);
+
+    // For MySQL a match column that can be NULL is compared with <=>, as every value is. The check for two rows of one key names it.
+    private static readonly Regex RowsOfOneKey = Pattern(@"\b(PARTITION BY (?<keys>[^\r\n]*?) ORDER BY jt\.`_ss_row`|GROUP BY (?<keys>[^\r\n]*)\n\s*HAVING COUNT\(\*\) > 1)");
+    private static readonly Regex DeliveredColumn = Pattern(@"\b(jt|K)\.`(?<name>([^`]|``)+)`");
+
+    private static IEnumerable<string> CheckedForTwoRows(string statements) =>
+        RowsOfOneKey.Match(statements) is { Success: true } check ? DeliveredColumn.Matches(check.Groups["keys"].Value).Select(m => Unescaped(Platform.MySQL, m.Groups["name"].Value)) : [];
 
     // The comparisons in which a NULL equals a NULL. MySQL has an operator for it, which the pattern of its match columns leaves out.
     private static readonly Dictionary<Platform, Regex> NullSafe = new()
@@ -186,7 +203,7 @@ internal static class GeneratedScriptContent
     private static IEnumerable<string> MatchedByEquals(Platform platform, string statements)
     {
         var nullSafe = NullSafe.TryGetValue(platform.GetBasePlatform(), out var pattern) ? pattern.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)) : [];
-        return MatchedInScript(platform, statements).Except(nullSafe, StringComparer.OrdinalIgnoreCase);
+        return ComparedInScript(platform, statements).Except(nullSafe, StringComparer.OrdinalIgnoreCase);
     }
 
     // A script that lets MySQL find the row itself (ON DUPLICATE KEY UPDATE, INSERT IGNORE) compares nothing: there it is the primary key.

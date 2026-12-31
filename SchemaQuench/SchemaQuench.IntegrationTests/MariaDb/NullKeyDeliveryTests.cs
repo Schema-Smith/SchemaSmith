@@ -38,6 +38,9 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     [TestCase(false, 5)]
     public void ASmallFileForALargeTable_IsDeliveredFast(bool indexOnTheKey, double seconds) => ASmallFile_IntoALargeTable(indexOnTheKey, seconds);
 
+    [Test]
+    public void APreviewThatCannotCompareAScriptsRows_WarnsOfIt([Values(0, 60)] int others) => APreviewThatCannotCheckAScript_SaysSo(others);
+
     // The server is told to use the index, and must still compare the whole key. A hidden index cannot be named.
     [Test]
     public void AnIndexOfThisKind_ChangesNoRowThatIsFound([Values("", "(c)", "(c(3))", "(c DESC, x)", "FULLTEXT", "ignored")] string kind, [Values] bool byScript) =>

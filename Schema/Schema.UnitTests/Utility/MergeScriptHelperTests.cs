@@ -2917,6 +2917,19 @@ public class MergeScriptHelperTests
         Assert.That(lookups, Is.Not.Empty.And.All.Contains("IFNULL(Target.`k`, NULL)"));
     }
 
+    // A preview that cannot compare such rows with the table warns of them, so it has to see them in every part.
+    [Test]
+    public void TwoRowsOfOneKey_AreSeenInAnyPartOfAScript([Values(1005, 1006)] int mariaDb, [Values(10, 290)] int second, [Values] bool repeated)
+    {
+        var command = CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null), new("a", "int", null, 10L, 0L, null, "int", "", null)]);
+        command.ExecuteScalar().Returns(_ => command.CommandText == "SELECT VERSION()" ? "10.6.28-MariaDB" : command.CommandText.Contains("CHECK_CONSTRAINTS") ? 0 : "");
+        var rows = "[" + string.Join(",", Enumerable.Range(1, 300).Select(i => $"{{\"k\":{(repeated && i == second ? 3 : i)},\"a\":{i}}}")) + "]";
+        var script = MergeScriptHelper.BuildMergeScript(Platform.MariaDb, command, "db", "t", rows, "k", mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false,
+            mergeFilter: null, mySqlServerVersionNum: mariaDb, contentFileToken: "t.tabledata");
+
+        Assert.That(GeneratedScriptContent.RepeatsAKey(Platform.MariaDb, script), Is.EqualTo(repeated));
+    }
+
     // It runs later, and maybe on a server that lacks the index, where naming one is an error.
     [Test]
     public void AScriptDataTongsWrites_NamesNoIndex([Values] bool tokenized, [Values(Platform.MySQL, Platform.MariaDb)] Platform platform, [Values(1005, 1006)] int mariaDb)

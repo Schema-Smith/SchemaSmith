@@ -544,6 +544,18 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds));
     }
 
+    /// <summary>The server refuses the check for two rows of one key, for a reason of its own: the preview says that it could not compare them.</summary>
+    protected void APreviewThatCannotCheckAScript_SaysSo(int others)
+    {
+        _asDataTongsWritesIt = true;
+        DeployTheTable();
+
+        var preview = Deliver(true, "Insert/Update", "id", Among(others, "{\"id\":5,\"w\":50,\"x\":5}", "{\"id\":5,\"w\":51,\"x\":6}"), whatIf: true,
+            edit: script => script.EditedByPattern("(?m)^-- SchemaSmith: every row is checked", "DO no_such_function();\n-- SchemaSmith: every row is checked"));
+
+        Assert.That(preview.Log.Where(l => l != null), Has.Some.Contains("two rows with one key, and they cannot be compared with the table as it is now").And.Some.Contains("no_such_function"), string.Join("\n", preview.Log));
+    }
+
     /// <summary>Delivers by a text key under an index of this kind, which must change neither the rows that are found nor the exit code.</summary>
     protected void DeliverUnderAnIndex(string createIndex, bool byScript)
     {
