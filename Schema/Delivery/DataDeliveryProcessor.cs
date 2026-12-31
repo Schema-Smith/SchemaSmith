@@ -473,7 +473,7 @@ public class DataDeliveryProcessor : IDataDelivery
         var keys = named ? delivery.MatchColumns : context.ScriptHelper?.GetKeyColumns(context.Command, schemaOrDb, table.Name);
         // A key that is not named is the table's unique one, which only NULLs can repeat.
         return !named && RowNeeds.Columns(keys, platform).All(needs.NotNull.Contains) ? null
-            : needs.MoreRowsWarning(platform, context.Command, schemaOrDb, table.Name, keys, delivery.MergeUpdateDescendents, content, IsXml(delivery));
+            : needs.MoreRowsWarning(platform, context.Command, schemaOrDb, table.Name, keys, delivery.MergeUpdateDescendents, [content], IsXml(delivery));
     }
 
     private static RowNeeds NeedsOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)

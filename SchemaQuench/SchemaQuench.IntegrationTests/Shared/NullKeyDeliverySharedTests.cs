@@ -446,6 +446,25 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(new[] { Kids("k = 5"), Kids("k = 6 AND up = 3") }, Is.EqualTo(new long[] { 0, 1 }));
     }
 
+    // The first and the last row are in different parts of the script where the server reads it in parts.
+    [Test]
+    public void ARowOfASharedKey_GoneFromTheData_StaysInTheTable_AndIsWarnedOf([Values] bool byScript, [Values(0, 60)] int others)
+    {
+        DeployTheTable();
+        const string first = "{\"id\":5,\"w\":50,\"x\":5}", last = "{\"id\":5,\"w\":52,\"x\":7}";
+        var kept = $"has 2 rows where id = 5, and the table has 3. The {(byScript ? "script" : "delivery")} deletes by the match columns, so it keeps them all. Add the column that tells such rows apart to " +
+                   (byScript ? "KeyColumns of the table in the DataTongs settings, and generate the script again." : "MatchColumns.");
+        string[] Warned(string rows, bool whatIf = false) =>
+            [.. Deliver(byScript, "Insert/Update/Delete", "id", rows, whatIf: whatIf).Log.Where(l => l != null && l.Contains("so it keeps them all", StringComparison.Ordinal))];
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+            Assert.That(Warned(Among(others, first, "{\"id\":5,\"w\":51,\"x\":6}", last)), Is.Empty, $"deploy {deploy}");
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Warned(Among(others, first, last), whatIf), Has.Length.EqualTo(1).And.All.Contains(kept), $"preview: {whatIf}");
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id = 5"), Is.EqualTo(3));
+    }
+
     private void AssertTheAlikeRows() =>
         Assert.That(new[] { "k = 5 AND v = 1 AND up = 1", "k = 5 AND v = 1 AND up = 2", "k = 5 AND v = 1 AND up IS NULL", "k = 5 AND v = 2 AND up = 3", "k = 6 AND up = 3", "1 = 1" }.Select(Kids),
             Is.EqualTo(new long[] { 1, 2, 1, 1, 1, 6 }));

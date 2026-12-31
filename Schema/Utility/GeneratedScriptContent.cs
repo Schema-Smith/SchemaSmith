@@ -101,6 +101,7 @@ internal static class GeneratedScriptContent
         var types = TypesRead(platform, statements.ToString());
         var keysRead = misreadingMySql == null ? null : JsonTablePath.Matches(statements.ToString()).Select(m => KeyOf(m.Groups["key"].Value)).ToHashSet(StringComparer.Ordinal);
         var warnings = new List<string>();
+        var filled = new List<(string Source, string Schema, string Table, RowNeeds Needs, string Content, bool IsXml, string Statements)>();
         foreach (var (content, mark, at) in literals.Where(l => !preview || !HoldsAQueryToken(l.Content, queryTokens)))
         {
             var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
@@ -136,11 +137,53 @@ internal static class GeneratedScriptContent
             if ((needs.Exists || needs.NotNull.Count > 0) &&
                 DeliveredContent.NullKeyProblem(content, isXml, MatchedByEquals(platform, ownStatements).Except(needs.NotNull, StringComparer.OrdinalIgnoreCase)) is { } unmatched)
                 throw new DataException($"{source} {unmatched} No row was changed. Generate the script again with this release's DataTongs.");
+            if (needs.Exists && table != null) filled.Add((source, schema, table, needs, content, isXml, ownStatements));
             if (DeletesRows.IsMatch(ownStatements) && needs.EmptyRowsWarning(platform, command, schema, table, content, isXml) is { } emptied && !warnings.Contains($"{source} {emptied}"))
                 warnings.Add($"{source} {emptied}");
+            if (platform.GetBasePlatform() == Platform.MySQL && ServerFindsTheRow.IsMatch(ownStatements) &&
+                (needs.Exists ? UniqueKeysMySql(command, schema, table) : declaredTable?.Invoke(schema, table) is { } made ? DeclaredUniqueKeys(platform, made) : null) is { } unique)
+            {
+                var delivered = (isXml ? MergeScriptHelper.GetXmlDataKeys(content) : MergeScriptHelper.GetJsonDataKeys(content)) ?? [];
+                var addsAgain = $"{source} is delivered by a script that DataTongs 2026.12.0 or earlier wrote. It finds a row of {RowNeeds.Quoted(platform, table)} only by a primary key or a unique index, and the table has none on the " +
+                                "columns the data holds: a row that is there can be added again beside the old one. Generate the script again with this release's DataTongs, or give the match columns a unique index.";
+                if (!unique.Any(k => k.All(c => delivered.Contains(c, StringComparer.OrdinalIgnoreCase))) && !warnings.Contains(addsAgain)) warnings.Add(addsAgain);
+            }
+        }
+        // A script in parts deletes once, by the keys of all of them.
+        foreach (var parts in filled.GroupBy(f => (f.Source, f.Schema, f.Table, f.IsXml)).Where(g => g.Any(f => DeletesRows.IsMatch(f.Statements))))
+        {
+            var statementsOfTable = string.Concat(parts.Select(p => p.Statements));
+            var keys = string.Join(",", MatchedInScript(platform, statementsOfTable).Select(c => RowNeeds.Quoted(platform, c)));
+            if (parts.First().Needs.MoreRowsWarning(platform, command, parts.Key.Schema, parts.Key.Table, keys, !statementsOfTable.Contains(" ONLY ", StringComparison.Ordinal),
+                    parts.Select(p => p.Content), parts.Key.IsXml, script: true) is { } kept)
+                warnings.Add($"{parts.Key.Source} {kept}");
         }
         return warnings;
     }
+
+    // How DataTongs 2026.12.0 and earlier left it to MySQL and MariaDB to find a row that is there. Later scripts compare the match columns.
+    private static readonly Regex ServerFindsTheRow = Pattern(@"\bINSERT IGNORE INTO (?!`_ss_)|^\s*ON DUPLICATE KEY UPDATE\b", RegexOptions.Multiline);
+
+    private static List<List<string>> UniqueKeysMySql(IDbCommand command, string schema, string table)
+    {
+        MergeScriptHelper.BindIdentifierParameters(command, ("@db", schema ?? ""), ("@table", table));
+        command.CommandText = $"""
+SELECT s.INDEX_NAME, COALESCE(s.COLUMN_NAME, '') FROM INFORMATION_SCHEMA.STATISTICS s
+ WHERE s.NON_UNIQUE = 0 AND {MySqlNameMatch.Folded("s.TABLE_SCHEMA", "COALESCE(NULLIF(@db, ''), DATABASE())")} AND {MySqlNameMatch.Folded("s.TABLE_NAME", "@table")}
+""";
+        var columns = new List<(string Index, string Column)>();
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) columns.Add((reader.GetString(0), reader.GetString(1)));
+        command.Parameters.Clear();
+        return [.. columns.GroupBy(c => c.Index, StringComparer.OrdinalIgnoreCase).Select(g => g.Select(c => c.Column).ToList())];
+    }
+
+    // A column can carry a length or a direction: `name`(10) DESC.
+    private static List<List<string>> DeclaredUniqueKeys(Platform platform, Table table) =>
+        [.. table.Indexes.Where(i => i.PrimaryKey || i.Unique || i.UniqueConstraint)
+            .Select(i => RowNeeds.Columns(IndexColumnExtras.Replace(i.IndexColumns ?? "", ""), platform))];
+
+    private static readonly Regex IndexColumnExtras = Pattern(@"\s*\(\s*\d+\s*\)|\s+(ASC|DESC)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static bool HoldsAQueryToken(string text, IReadOnlyCollection<string> queryTokens) =>
         queryTokens == null ? Token.IsMatch(text) : queryTokens.Any(t => text.Contains($"{{{{{t}}}}}", StringComparison.OrdinalIgnoreCase));

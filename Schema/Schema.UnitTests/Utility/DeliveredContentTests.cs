@@ -280,13 +280,13 @@ public class DeliveredContentTests
         var json = new JArray(file.Select(k => new JObject(new JProperty("K", k)))).ToString();
         var xml = new XElement("rows", file.Select(k => new XElement("row", k == null ? null : new XElement("c", new XAttribute("n", "k"), k)))).ToString(SaveOptions.DisableFormatting);
 
-        foreach (var warning in new[] { DeliveredContent.MoreRowsThanTheFile(json, false, ["k"], [([held], rows)]), DeliveredContent.MoreRowsThanTheFile(xml, true, ["k"], [([held], rows)]) })
+        foreach (var warning in new[] { DeliveredContent.MoreRowsThanTheFile([json], false, ["k"], [([held], rows)]), DeliveredContent.MoreRowsThanTheFile([xml], true, ["k"], [([held], rows)]) })
             Assert.That(warning, warned == null ? Is.Null : Does.StartWith(warned + " The delivery deletes by the match columns, so it keeps them all."));
     }
 
     [Test]
     public void MoreRowsInTheTable_NamesOneKey_AndCountsTheOthers() =>
-        Assert.That(DeliveredContent.MoreRowsThanTheFile("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null},{\"a\":3}]", false, ["a", "b"], [([1, "x"], 2), ([2, DBNull.Value], 3), ([3, DBNull.Value], 4), ([9, "x"], 5)]),
+        Assert.That(DeliveredContent.MoreRowsThanTheFile(["[{\"a\":1,\"b\":\"x\"}]", "[{\"a\":2,\"b\":null},{\"a\":3}]"], false, ["a", "b"], [([1, "x"], 2), ([2, DBNull.Value], 3), ([3, DBNull.Value], 4), ([9, "x"], 5)]),
             Does.StartWith("has 1 row where a = 1 and b = x, and the table has 2, and more rows of 2 other keys too."));
 
     private sealed record Column(string Name, bool Nullable) : IDeliverableColumn;

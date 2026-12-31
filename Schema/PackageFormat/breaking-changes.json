@@ -68,7 +68,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MySQL and MariaDB: five more warnings count under `--ExitNonZeroOnWarning`",
+      "entry": "MySQL and MariaDB: six more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },
     {

@@ -178,12 +178,13 @@ internal static class DeliveredContent
     }
 
     /// <summary>What to warn of where the table holds more rows of one key than the file: a delete by key keeps them all. Null when it does not.</summary>
+    /// <param name="content">The rows, which a script can hold in parts.</param>
     /// <param name="held">The keys that more than one row of the table has, and how many have it.</param>
-    internal static string MoreRowsThanTheFile(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    internal static string MoreRowsThanTheFile(IEnumerable<string> content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held, bool script = false)
     {
         if (held.Count == 0) return null;
         var types = columns.Select((_, i) => held.Select(h => h.Key[i]).FirstOrDefault(v => v is not null and not DBNull)).ToList();
-        var delivered = RowsOf(content, isXml).GroupBy(r => string.Join("\u0001", columns.Select((c, i) => r.TryGetValue(c, out var value) ? AsStored(value, types[i]) : "\u0000")), StringComparer.Ordinal)
+        var delivered = content.SelectMany(c => RowsOf(c, isXml)).GroupBy(r => string.Join("\u0001", columns.Select((c, i) => r.TryGetValue(c, out var value) ? AsStored(value, types[i]) : "\u0000")), StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.LongCount(), StringComparer.Ordinal);
         // A key the file does not have goes with all its rows.
         var more = held.Select(h => (h.Key, h.Rows, File: delivered.GetValueOrDefault(string.Join("\u0001", h.Key.Select(Stored))))).Where(h => h.File > 0 && h.Rows > h.File).ToList();
@@ -191,7 +192,8 @@ internal static class DeliveredContent
         var (key, rows, file) = more[0];
         var others = more.Count == 1 ? "" : $", and more rows of {more.Count - 1} other {(more.Count == 2 ? "key" : "keys")} too";
         return $"has {file} {(file == 1 ? "row" : "rows")} where {string.Join(" and ", columns.Select((c, i) => key[i] is null or DBNull ? $"{c} is NULL" : $"{c} = {Shown(key[i])}"))}, " +
-               $"and the table has {rows}{others}. The delivery deletes by the match columns, so it keeps them all. Add the column that tells such rows apart to MatchColumns.";
+               $"and the table has {rows}{others}. The {(script ? "script" : "delivery")} deletes by the match columns, so it keeps them all. Add the column that tells such rows apart to " +
+               (script ? "KeyColumns of the table in the DataTongs settings, and generate the script again." : "MatchColumns.");
     }
 
     private static string Shown(object value) => value switch

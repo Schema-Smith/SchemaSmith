@@ -83,7 +83,7 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
     }
 
     /// <summary>What to warn of before a delivery that deletes: the table has more rows of a key than the file. Null when it has not.</summary>
-    internal string MoreRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string matchColumns, bool withDescendents, string content, bool isXml)
+    internal string MoreRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string matchColumns, bool withDescendents, IEnumerable<string> content, bool isXml, bool script = false)
     {
         var columns = Columns(matchColumns, platform);
         if (!Exists || command == null || columns.Count == 0) return null;
@@ -100,7 +100,7 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
         }
         // A column of a type the server does not group by, or one that the run has yet to add.
         catch (System.Data.Common.DbException) { return null; }
-        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, held);
+        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, held, script);
     }
 
     internal static string Quoted(Platform platform, string name)
