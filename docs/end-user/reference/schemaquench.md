@@ -1471,6 +1471,16 @@ The grants that satisfy both are `SELECT`, `INSERT` and `DELETE` on the tracking
 
 ---
 
+## Transactions in Scripts
+
+SchemaQuench runs scripts on one session and opens no transaction around them. A script may open one, and should end it itself.
+
+- **A script that fails or [skips itself](#script-level-runtime-skip)** with its transaction open: SchemaQuench rolls it back at once. The next script starts clean, and so does a second attempt of an object script.
+- **A script that ends with its transaction open:** the scripts after it in the same slot run inside it, and one of them may commit it. If it is still open after the slot's last script, SchemaQuench rolls it back and the deploy fails with exit code `2`. The error names the script that opened it and the scripts that ran after it, because their work is gone too. `--ResumeQuench` runs that slot's scripts again.
+- **`SET autocommit = 0`** (MySQL, MariaDB) and **`SET IMPLICIT_TRANSACTIONS ON`** (SQL Server) open a transaction with the next statement, the deploy's own included. Turn them back in the script that sets them.
+
+A transaction cannot span two slots: the steps between them run on other sessions too, and would wait for its locks.
+
 ## Dependency Retry Loop
 
 You shouldn't have to name your files in dependency order just so they deploy correctly. Scripts in the `Objects`, `AfterTablesObjects`, and `TableData` slots execute using a dependency retry loop rather than simple sequential execution:
@@ -1973,7 +1983,7 @@ The match is trimmed and case-insensitive. The message must be the entire error 
 
 ### Batch semantics
 
-The sentinel may appear in any batch of a multi-batch script, not only at the top. When the sentinel fires, SchemaQuench stops processing the remaining batches. Earlier batches that already ran are committed -- the engine does not wrap the script in a transaction. The user owns the partial-work semantics.
+The sentinel may appear in any batch of a multi-batch script, not only at the top. When the sentinel fires, SchemaQuench stops processing the remaining batches. Earlier batches that already ran are committed -- the engine does not wrap the script in a transaction. The user owns the partial-work semantics. If the script opened a transaction itself and has not ended it, SchemaQuench rolls that transaction back and logs `Rolled back the transaction that <path> left open`.
 
 ### Tracking behavior
 

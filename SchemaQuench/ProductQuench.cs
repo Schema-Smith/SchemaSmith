@@ -2750,6 +2750,7 @@ public class ProductQuench
         var serverMsg = string.IsNullOrWhiteSpace(server) ? "" : $"[{server}].";
         var slot = isBefore ? "Before" : "After";
         var failingBatchIndexes = new Dictionary<SqlScript, int>();
+        var openTransaction = new OpenTransaction(_product.Platform);
         void WarnOf(IReadOnlyList<string> warnings) { foreach (var warning in warnings) _progressLog.Warn($"{serverMsg}[{initDb}]    {warning}"); }
 
         foreach (var script in scriptList)
@@ -2768,6 +2769,7 @@ public class ProductQuench
 
             _progressLog.Info($"{serverMsg}[{initDb}]    Quenching {script.LogPath}");
             var needDBReset = false;
+            var refused = false;
             var currentBatchIndex = -1;
             try
             {
@@ -2791,6 +2793,7 @@ public class ProductQuench
 
                 script.HasBeenQuenched = true;
                 script.Error = null;
+                openTransaction.AfterApplied(destCmd, script);
                 _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""));
             }
             // As in a template's script folders: the script says it does not apply, and is recorded as done.
@@ -2802,6 +2805,7 @@ public class ProductQuench
                 DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
                 _progressLog.Info($"{serverMsg}[{initDb}]    Skipped (ShouldNotApply): {script.LogPath}");
                 _migrationScripts.Record(server, "", "", "", slot, MakeScriptPathRelative(script.LogPath, Path.GetDirectoryName(_product.FilePath) ?? ""), "Skipped");
+                refused = openTransaction.AfterStopped(destCmd, script, skipped: true, l => _progressLog.Info($"{serverMsg}[{initDb}]{l}"));
             }
             catch (Exception ex)
             {
@@ -2813,6 +2817,7 @@ public class ProductQuench
                     RenewLockTimeout(destCmd);
                 }
                 else DataScript.EndFailed(destCmd, _product.Platform, script.Batches);
+                refused = openTransaction.AfterStopped(destCmd, script, skipped: false, l => _progressLog.Info($"{serverMsg}[{initDb}]{l}"));
                 // currentBatchIndex is the batch that was executing when the exception was thrown;
                 // -1 (never entered the batch loop, e.g. token-check threw first) falls back to the last batch.
                 failingBatchIndexes[script] = currentBatchIndex >= 0 ? currentBatchIndex : script.Batches.Count - 1;
@@ -2821,13 +2826,18 @@ public class ProductQuench
             {
                 if (needDBReset) ResetDb(destCmd);
             }
+            if (refused) break;
         }
+
+        // The scripts after the one that failed in it did not run; without an error of their own they are not reported.
+        SqlScript culprit = null;
+        if (openTransaction.IsLeftOpen(destCmd)) culprit = openTransaction.Refuse(destCmd);
 
         if (scriptList.Any(x => !x.HasBeenQuenched))
         {
             var directory = ResolveArtifactDirectory();
 
-            foreach (var sqlScript in scriptList.Where(s => !s.HasBeenQuenched))
+            foreach (var sqlScript in scriptList.Where(s => !s.HasBeenQuenched && (culprit == null || s.Error != null)))
             {
                 // A mid-script server drop (restart/crash/OOM) lands in sqlScript.Error as a raw
                 // provider disconnect. Lead with the purpose-built message naming THIS server (the

@@ -106,7 +106,7 @@ public abstract class ConcurrentDeploySharedTests : ConcurrentDeployFixture
         if (Platform.GetBasePlatform() == Platform.SqlServer) Assert.Ignore("SQL Server ends a gone client's session itself.");
         var postgres = Platform.GetBasePlatform() == Platform.PostgreSQL;
         WritePackage("""{ "FolderPath": "Before Scripts", "QuenchSlot": "Before" }""", "Before Scripts");
-        WriteFile("Before Scripts", "001_wait.sql", postgres ? "SELECT pg_sleep(120);" : "SELECT SLEEP(120);");
+        WriteFile("Before Scripts", "001_wait_to_be_stopped.sql", postgres ? "SELECT pg_sleep(120);" : "SELECT SLEEP(120);");
         using var watcher = Watcher();
         using var watch = watcher.CreateCommand();
         var deploy = StartHoldingTheDeployLock(() => Deploy(expectSuccess: false));
@@ -116,7 +116,8 @@ public abstract class ConcurrentDeploySharedTests : ConcurrentDeployFixture
         var waiting = System.Diagnostics.Stopwatch.StartNew();
         while (System.Convert.ToInt64(watch.ExecuteScalar()) == 0 && waiting.Elapsed < System.TimeSpan.FromSeconds(60) && !deploy.IsCompleted)
             System.Threading.Thread.Sleep(200);
-        Assert.That(System.Convert.ToInt64(watch.ExecuteScalar()), Is.EqualTo(1), "setup: the deploy is running its waiting script");
+        Assert.That(System.Convert.ToInt64(watch.ExecuteScalar()), Is.EqualTo(1),
+            () => $"setup: the deploy is running its waiting script; {(deploy.IsCompleted ? $"it ended first: {deploy.Result.Failure?.Error}\n{string.Join("\n", deploy.Result.Log)}" : "it is still running")}");
 
         var ended = LiveDeploySessions.EndAll();
         // A stop holds for the rest of its run; this process runs further tests, so the next one starts unstopped.
