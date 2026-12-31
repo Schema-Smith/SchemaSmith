@@ -46,6 +46,7 @@ BEGIN
     -- A failure in the creates, held until the keys a table rebuild set aside are back (STEP 2b).
     DECLARE v_FkFailErrno INT DEFAULT 0;
     DECLARE v_FkFailError VARCHAR(512) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+    DECLARE v_FkFailWhat VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
 
     DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_Done = TRUE;
 
@@ -636,9 +637,9 @@ BEGIN
         );
 
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKCreateStmts;
-        CREATE TEMPORARY TABLE _SchemaSmith_FKCreateStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
+        CREATE TEMPORARY TABLE _SchemaSmith_FKCreateStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT, What VARCHAR(100))
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_FKCreateStmts (Stmt)
+        INSERT INTO _SchemaSmith_FKCreateStmts (Stmt, What)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', f.TableName, ' ',
                       GROUP_CONCAT(
                           CONCAT(
@@ -652,7 +653,9 @@ BEGIN
                               f.RelatedTable, ' (', f.RelatedColumns, ')',
                               ' ON DELETE ', f.DeleteAction,
                               ' ON UPDATE ', f.UpdateAction)
-                          ORDER BY f.KeyName COLLATE utf8mb4_unicode_ci, f.KeyName SEPARATOR ', '))
+                          ORDER BY f.KeyName COLLATE utf8mb4_unicode_ci, f.KeyName SEPARATOR ', ')),
+               IF(COUNT(*) = 1, CONCAT('Foreign key ', MAX(SchemaSmith_StripBacktickWrapping(f.KeyName)), ' was'),
+                  CONCAT('A foreign key of ', SchemaSmith_StripBacktickWrapping(f.TableName), ' was'))
         FROM _SchemaSmith_ForeignKeys f
         WHERE NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_FkExist fe
@@ -684,7 +687,7 @@ BEGIN
             END;
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateStmts) INTO @v_fkcreate_id;
             WHILE @v_fkcreate_id IS NOT NULL DO
-                SELECT Stmt INTO @exec_sql FROM _SchemaSmith_FKCreateStmts WHERE RowId = @v_fkcreate_id;
+                SELECT Stmt, What INTO @exec_sql, v_FkFailWhat FROM _SchemaSmith_FKCreateStmts WHERE RowId = @v_fkcreate_id;
                 PREPARE stmt FROM @exec_sql;
                 EXECUTE stmt;
                 DEALLOCATE PREPARE stmt;
@@ -698,9 +701,9 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKCreateOne;
         CREATE TEMPORARY TABLE _SchemaSmith_FKCreateOne (
             RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
-            TableKey VARCHAR(260) COLLATE utf8mb4_bin, KeyNameKey VARCHAR(260) COLLATE utf8mb4_bin, AuditName VARCHAR(300)
+            TableKey VARCHAR(260) COLLATE utf8mb4_bin, KeyNameKey VARCHAR(260) COLLATE utf8mb4_bin, AuditName VARCHAR(300), KeyName VARCHAR(64)
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
-        INSERT INTO _SchemaSmith_FKCreateOne (Stmt, TableKey, KeyNameKey, AuditName)
+        INSERT INTO _SchemaSmith_FKCreateOne (Stmt, TableKey, KeyNameKey, AuditName, KeyName)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', f.TableName,
                       ' ADD CONSTRAINT ', f.KeyName,
                       ' FOREIGN KEY (', f.Columns, ')',
@@ -713,7 +716,7 @@ BEGIN
                       ' ON DELETE ', f.DeleteAction,
                       ' ON UPDATE ', f.UpdateAction),
                f.TableKey, f.KeyNameKey,
-               CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName))
+               CONCAT(SchemaSmith_StripBacktickWrapping(f.TableName), '.', SchemaSmith_StripBacktickWrapping(f.KeyName)), SchemaSmith_StripBacktickWrapping(f.KeyName)
         FROM _SchemaSmith_ForeignKeys f
         WHERE NOT EXISTS (
             SELECT 1 FROM _SchemaSmith_FkExist fe
@@ -729,7 +732,7 @@ BEGIN
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FKCreateOne) INTO @v_fkone_id;
         WHILE @v_fkone_id IS NOT NULL DO
-            SELECT Stmt, TableKey, KeyNameKey, AuditName INTO @exec_sql, @v_fkone_table, @v_fkone_key, @v_fkone_audit
+            SELECT Stmt, TableKey, KeyNameKey, AuditName, KeyName INTO @exec_sql, @v_fkone_table, @v_fkone_key, @v_fkone_audit, @v_fkone_name
               FROM _SchemaSmith_FKCreateOne WHERE RowId = @v_fkone_id;
             IF EXISTS (SELECT 1 FROM SchemaSmith_RebuildSetAsideForeignKeys sa
                         WHERE SchemaSmith_IdentifierKey(sa.ChildSchema) = v_DbKey AND SchemaSmith_IdentifierKey(sa.ChildTable) = @v_fkone_table
@@ -770,6 +773,7 @@ BEGIN
                         IF v_FkFailErrno = 0 THEN
                             SET v_FkFailErrno = v_OneErrno;
                             SET v_FkFailError = v_OneError;
+                            SET v_FkFailWhat = CONCAT('Foreign key ', @v_fkone_name, ' was');
                         END IF;
                     END IF;
                 END IF;
@@ -794,7 +798,7 @@ BEGIN
     -- What STEP 2 held back, now that the keys a table rebuild set aside are back. SIGNAL carries 128 characters; the deploy
     -- log keeps the whole error.
     IF v_FkFailErrno <> 0 THEN
-        SET @ss_msg = LEFT(v_FkFailError, 128);
+        SET @ss_msg = IF(CHAR_LENGTH(v_FkFailError) <= 128, v_FkFailError, CONCAT(v_FkFailWhat, ' refused (error ', v_FkFailErrno, '). See the deploy log.'));
         SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = @ss_msg, MYSQL_ERRNO = v_FkFailErrno;
     END IF;
     IF v_FkRefused > 0 AND p_WhatIf = 0 THEN

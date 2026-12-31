@@ -8,6 +8,9 @@ DROP PROCEDURE IF EXISTS SchemaSmith_RestoreSetAsideForeignKeys//
 
 -- Puts back the foreign keys recorded in SchemaSmith_RebuildSetAsideForeignKeys. SchemaSmith_ForeignKeyQuench calls it once the
 -- declared keys are added; SchemaQuench calls it with p_AfterFailure when a deploy fails after taking keys off.
+-- A key goes back whatever the rows hold, so that it refuses the next bad row, and these engines keep no mark that it was not
+-- checked. One that stored rows break keeps its record: PutBack is 1 while the key goes back and 2 once it is there over such
+-- rows. Later deploys look at the rows again, and one that declares the key fails while they are there.
 CREATE PROCEDURE SchemaSmith_RestoreSetAsideForeignKeys(
     IN p_ProductName VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
     IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci,
@@ -46,6 +49,12 @@ BEGIN
     DECLARE v_SaParentReady INT DEFAULT 0;
     DECLARE v_SaRemoved TINYINT DEFAULT 0;
     DECLARE v_SaRowsBreak TINYINT DEFAULT 0;
+    DECLARE v_SaPutBack TINYINT DEFAULT 0;
+    DECLARE v_SaDeclared TINYINT DEFAULT 0;
+    DECLARE v_SaQuery TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaHelp TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_SaBroken VARCHAR(64) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci DEFAULT NULL;
+    DECLARE v_SaBrokenCount INT DEFAULT 0;
     DECLARE v_SaRecorded INT DEFAULT 0;
     DECLARE v_SaThisFailed TINYINT DEFAULT 0;
     DECLARE v_SavedChecks INT DEFAULT 1;
@@ -72,9 +81,9 @@ BEGIN
         SET v_SavedChecks = @@SESSION.foreign_key_checks;
         SET v_SaId = (SELECT MIN(Id) FROM SchemaSmith_RebuildSetAsideForeignKeys);
         WHILE v_SaId IS NOT NULL DO
-            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, SessionId
+            SELECT ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, SessionId, PutBack
               INTO v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaParentSchema, v_SaParentTable, v_SaChildNames, v_SaRefNames,
-                   v_SaDeleteRule, v_SaUpdateRule, v_SaSession
+                   v_SaDeleteRule, v_SaUpdateRule, v_SaSession, v_SaPutBack
               FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
             -- A key this run set aside is restored from this session's own copy, read from the catalog. Any other row -- left
             -- by a run that stopped, or written by someone else -- is only ever rebuilt from checked parts, below.
@@ -185,7 +194,35 @@ BEGIN
                AND (CHAR_LENGTH(x.Cols) = CHAR_LENGTH(v_SaRefColumns)
                     OR CAST(SUBSTRING(x.Cols, CHAR_LENGTH(v_SaRefColumns) + 1, 1) AS BINARY) = CAST(',' AS BINARY));
 
-            IF v_SaRecorded = 0 OR v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 THEN
+            SET v_SaHelp = CONCAT(' To accept them: DELETE FROM ', SchemaSmith_SafeBacktickWrap(p_DatabaseName), '.SchemaSmith_RebuildSetAsideForeignKeys WHERE ChildSchema = ', QUOTE(v_SaChildSchema),
+                                  ' AND ChildTable = ', QUOTE(v_SaChildTable), ' AND KeyName = ', QUOTE(v_SaKeyName), ';');
+            IF v_SaRecorded > 0 AND v_SaChildExists > 0 AND v_SaKeyExists > 0 AND v_SaPutBack > 0 AND v_SaRemoved = 0 THEN
+                -- After a failure the record is left for the next deploy: this one has failed already.
+                IF p_AfterFailure = 0 THEN
+                    CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaRowsBreak, v_SaQuery);
+                    SELECT COUNT(*) > 0 INTO v_SaDeclared FROM _SchemaSmith_ForeignKeys f
+                     WHERE SchemaSmith_IdentifierKey(v_SaChildSchema) = v_DbKey AND f.TableKey = SchemaSmith_IdentifierKey(v_SaChildTable) AND f.KeyNameKey = SchemaSmith_NameKeyCI(v_SaKeyName);
+                    IF v_SaRowsBreak = 0 THEN
+                        IF p_WhatIf = 0 THEN
+                            DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+                        END IF;
+                    ELSEIF v_SaRowsBreak = 2 THEN
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                        VALUES (CONNECTION_ID(), CONCAT('WARNING: Foreign key ', v_SaLabel, ' was put back by an earlier deploy without a check of the stored rows, and they could not be read now. To find rows it would refuse: ',
+                                v_SaQuery, ';', v_SaHelp));
+                    ELSE
+                        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                        VALUES (CONNECTION_ID(), CONCAT(CASE WHEN v_SaDeclared = 0 THEN 'WARNING: ' WHEN p_WhatIf = 1 THEN 'WARNING: The deploy would fail. ' ELSE '  ' END,
+                                'Foreign key ', v_SaLabel, ' was put back by an earlier deploy over stored rows that have no matching row in ',
+                                v_SaParentSchema, '.', v_SaParentTable, ', and they are still there. Correct them. To find them: ', v_SaQuery, ';', v_SaHelp));
+                        IF v_SaDeclared = 1 AND p_WhatIf = 0 THEN
+                            SET v_SaBroken = COALESCE(v_SaBroken, v_SaKeyName);
+                            SET v_SaBrokenCount = v_SaBrokenCount + 1;
+                        END IF;
+                    END IF;
+                END IF;
+            -- A key put back once and gone since was dropped on purpose, so it is not added again.
+            ELSEIF v_SaRecorded = 0 OR v_SaChildExists = 0 OR v_SaKeyExists > 0 OR v_SaRemoved = 1 OR v_SaPutBack = 2 THEN
                 IF v_SaChildExists = 0 THEN
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                     VALUES (CONNECTION_ID(), CONCAT('  Not restoring foreign key ', v_SaLabel, ': the table no longer exists'));
@@ -209,7 +246,7 @@ BEGIN
             ELSEIF v_SaParentReady = 0 THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                 VALUES (CONNECTION_ID(), IF(p_AfterFailure = 1,
-                        CONCAT('WARNING: Foreign key ', v_SaLabel, ' is off until the next deploy that succeeds, which adds it: the deploy failed while ', v_SaParentSchema, '.', v_SaParentTable,
+                        CONCAT('WARNING: Foreign key ', v_SaLabel, ' is off until a later deploy reaches its foreign-key step, which puts it back: the deploy failed while ', v_SaParentSchema, '.', v_SaParentTable,
                                ' has no index for it to reference'),
                         CONCAT('WARNING: Foreign key ', v_SaLabel, ' is off, because ', v_SaParentSchema, '.', v_SaParentTable, ' has no index for it to reference. The next deploy after it has one adds it; to give it up, delete its row from SchemaSmith_RebuildSetAsideForeignKeys')));
             ELSE
@@ -229,32 +266,29 @@ BEGIN
                             SET SESSION foreign_key_checks = v_SavedChecks;
                             SET v_SaThisFailed = 1;
                         END;
-                        SET v_SaRowsBreak = 0;
-                        IF p_AfterFailure = 1 THEN
-                            -- The deploy may have written rows while the key was off: checked first, so that is said.
-                            BEGIN
-                                DECLARE EXIT HANDLER FOR 1452 SET v_SaRowsBreak = 1;
-                                SET SESSION foreign_key_checks = 1;
-                                PREPARE stmt FROM @exec_sql;
-                                EXECUTE stmt;
-                                DEALLOCATE PREPARE stmt;
-                            END;
-                        END IF;
-                        IF p_AfterFailure = 0 OR v_SaRowsBreak = 1 THEN
-                            SET SESSION foreign_key_checks = 0;
-                            PREPARE stmt FROM @exec_sql;
-                            EXECUTE stmt;
-                            DEALLOCATE PREPARE stmt;
-                        END IF;
+                        -- Marked first, so a deploy killed in between leaves the look at the rows to the next one.
+                        REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (Id, ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, CapturedAt, SessionId, PutBack)
+                        SELECT Id, ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, CapturedAt, NULL, 1 FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+                        SET SESSION foreign_key_checks = 0;
+                        PREPARE stmt FROM @exec_sql;
+                        EXECUTE stmt;
+                        DEALLOCATE PREPARE stmt;
                         SET SESSION foreign_key_checks = v_SavedChecks;
-                        IF v_SaRowsBreak = 1 THEN
+                        -- Looked at with the key in force, when no more such rows can come.
+                        CALL SchemaSmith_RowsBreakingForeignKey(v_SaChildSchema, v_SaChildTable, v_SaKeyName, v_SaRowsBreak, v_SaQuery);
+                        IF v_SaRowsBreak = 0 THEN
+                            DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
+                        ELSE
+                            REPLACE INTO SchemaSmith_RebuildSetAsideForeignKeys (Id, ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, CapturedAt, SessionId, PutBack)
+                            SELECT Id, ChildSchema, ChildTable, KeyName, ParentSchema, ParentTable, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule, Declared, CapturedAt, NULL, 2 FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
                             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                            VALUES (CONNECTION_ID(), CONCAT('WARNING: Foreign key ', v_SaLabel, ' is back as it was before this deploy, over stored rows that have no matching row in ',
-                                    v_SaParentSchema, '.', v_SaParentTable, '. It refuses such a row from now on; correct the stored ones.'));
+                            VALUES (CONNECTION_ID(), IF(v_SaRowsBreak = 2,
+                                    CONCAT('WARNING: Foreign key ', v_SaLabel, ' is back as it was before this deploy, without a check of the stored rows, which could not be read. To find rows it would refuse: ', v_SaQuery, ';', v_SaHelp),
+                                    CONCAT('WARNING: Foreign key ', v_SaLabel, ' is back as it was before this deploy, over stored rows that have no matching row in ',
+                                           v_SaParentSchema, '.', v_SaParentTable, '. It refuses such a row from now on. Correct the stored ones: until then a deploy that declares the key fails. To find them: ', v_SaQuery, ';', v_SaHelp)));
                         END IF;
                         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
                         VALUES (CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'created');
-                        DELETE FROM SchemaSmith_RebuildSetAsideForeignKeys WHERE Id = v_SaId;
                         DELETE FROM _SchemaSmith_SetAsideThisRun
                          WHERE CAST(ChildSchema AS BINARY) = CAST(v_SaChildSchema AS BINARY) AND CAST(ChildTable AS BINARY) = CAST(v_SaChildTable AS BINARY)
                            AND CAST(KeyName AS BINARY) = CAST(v_SaKeyName AS BINARY);
@@ -287,7 +321,14 @@ BEGIN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT('  Foreign keys set aside by a table rebuild could not be restored, and stay recorded for the next run: ', v_SaFailed,
                     '. To give one up, delete its row from SchemaSmith_RebuildSetAsideForeignKeys.'));
-            SET @ss_msg = LEFT(CONCAT('Foreign keys set aside by a table rebuild could not be restored: ', v_SaFailed), 128);
+            SET @ss_msg = CONCAT('Foreign keys set aside by a table rebuild could not be restored: ', v_SaFailed);
+            IF CHAR_LENGTH(@ss_msg) > 128 THEN
+                SET @ss_msg = 'Foreign keys set aside by a table rebuild could not be restored. See the deploy log.';
+            END IF;
+            SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
+        END IF;
+        IF v_SaBroken IS NOT NULL THEN
+            SET @ss_msg = CONCAT('Stored rows break foreign key ', v_SaBroken, IF(v_SaBrokenCount > 1, CONCAT(' and ', v_SaBrokenCount - 1, ' more'), ''), '. See the deploy log.');
             SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
         END IF;
     END IF;

@@ -187,7 +187,7 @@ BEGIN
           -- its index pass, and this may be another product's deploy. Its record waits for the run that puts that key back.
           WHEN invalid_foreign_key THEN
             IF p_AfterFailure THEN
-              RAISE NOTICE 'WARNING: Foreign key %.%.% is off until the next deploy that succeeds, which adds it: the deploy failed while %.% has no key for it to reference', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
+              RAISE NOTICE 'WARNING: Foreign key %.%.% is off until a later deploy reaches its foreign-key step, which puts it back: the deploy failed while %.% has no key for it to reference', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
             ELSE
               RAISE NOTICE 'WARNING: Foreign key %.%.% is off, because %.% has no key for it to reference. The next deploy after it has one adds it; to give it up, delete its row from "SchemaSmith"."RebuildSetAsideForeignKeys"', v_Key."ChildSchema", v_Key."ChildTable", v_Key."KeyName", v_Key."ParentSchema", v_Key."ParentTable";
             END IF;

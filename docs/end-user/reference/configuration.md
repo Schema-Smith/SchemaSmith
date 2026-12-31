@@ -1005,8 +1005,9 @@ guessing:
   `NOT VALID` on PostgreSQL if it was, and over the rows it had on MySQL and MariaDB — including keys your
   package does not declare, such as another product's, or one from another database on MySQL and MariaDB.
   On MySQL and MariaDB a key is put back without checking rows (`foreign_key_checks = 0`), so a child row written
-  between the swap and that step with no matching parent row is kept, where on SQL Server and PostgreSQL a key that
-  checked its rows stops the deploy on it.
+  between the swap and that step with no matching parent row is kept. The deploy warns about it, and
+  [later deploys that declare the key fail](schemaquench.md#changed-keys-and-constraints) until it is corrected. On SQL Server and
+  PostgreSQL a key that checked its rows stops the deploy on it.
   A deploy that fails before that step puts them back before it ends, or warns that one is off when the rebuilt table
   has no key for it yet. If the deploy is killed instead, the next one puts them back, on SQL Server enabled and trusted and on
   PostgreSQL validated and enforced, whatever state they had. For each key that comes back stronger than it was it

@@ -337,7 +337,7 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(run.Failure, Is.Not.Null, "the script fails");
             Assert.That(isBack, Is.EqualTo(Platform is Schema.Domain.Platform.MySQL or Schema.Domain.Platform.MariaDb), "only MySQL and MariaDB have the rebuilt table's key this early");
-            if (!isBack) Assert.That(run.Log, Has.Some.Match($"^WARN .*{Child}.*{Key}.* is off until the next deploy that succeeds"), string.Join(" | ", run.Log));
+            if (!isBack) Assert.That(run.Log, Has.Some.Match($"^WARN .*{Child}.*{Key}.* is off until a later deploy reaches its foreign-key step, which puts it back"), string.Join(" | ", run.Log));
             Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the next deploy adds it");
             Assert.That(RefusesChild(2, 99), Is.True, "in force");
         });

@@ -282,7 +282,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "Two new warnings count under `--ExitNonZeroOnWarning`",
+      "entry": "New warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },
     {
