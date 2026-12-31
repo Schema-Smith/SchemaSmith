@@ -183,17 +183,53 @@ internal static class DeliveredContent
     internal static string MoreRowsThanTheFile(IEnumerable<string> content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held, bool script = false)
     {
         if (held.Count == 0) return null;
-        var types = columns.Select((_, i) => held.Select(h => h.Key[i]).FirstOrDefault(v => v is not null and not DBNull)).ToList();
-        var delivered = content.SelectMany(c => RowsOf(c, isXml)).GroupBy(r => string.Join("\u0001", columns.Select((c, i) => r.TryGetValue(c, out var value) ? AsStored(value, types[i]) : "\u0000")), StringComparer.Ordinal)
-            .ToDictionary(g => g.Key, g => g.LongCount(), StringComparer.Ordinal);
+        var delivered = ByHeldKey([.. content.SelectMany(c => RowsOf(c, isXml))], columns, held);
         // A key the file does not have goes with all its rows.
-        var more = held.Select(h => (h.Key, h.Rows, File: delivered.GetValueOrDefault(string.Join("\u0001", h.Key.Select(Stored))))).Where(h => h.File > 0 && h.Rows > h.File).ToList();
+        var more = held.Select(h => (h.Key, h.Rows, File: delivered[StoredKey(h.Key)].LongCount())).Where(h => h.File > 0 && h.Rows > h.File).ToList();
         if (more.Count == 0) return null;
         var (key, rows, file) = more[0];
         var others = more.Count == 1 ? "" : $", and more rows of {more.Count - 1} other {(more.Count == 2 ? "key" : "keys")} too";
-        return $"has {file} {(file == 1 ? "row" : "rows")} where {string.Join(" and ", columns.Select((c, i) => key[i] is null or DBNull ? $"{c} is NULL" : $"{c} = {Shown(key[i])}"))}, " +
+        return $"has {file} {(file == 1 ? "row" : "rows")} where {ShownKey(columns, key)}, " +
                $"and the table has {rows}{others}. The {(script ? "script" : "delivery")} deletes by the match columns, so it keeps them all. Add the column that tells such rows apart to " +
                (script ? "KeyColumns of the table in the DataTongs settings, and generate the script again." : "MatchColumns.");
+    }
+
+    // The indexes of the file's rows, by their key as the server would return it.
+    private static ILookup<string, int> ByHeldKey(List<Dictionary<string, string>> rows, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    {
+        var types = columns.Select((_, i) => held.Select(h => h.Key[i]).FirstOrDefault(v => v is not null and not DBNull)).ToList();
+        return Enumerable.Range(0, rows.Count).ToLookup(r => string.Join("\u0001", columns.Select((c, i) => rows[r].TryGetValue(c, out var value) ? AsStored(value, types[i]) : "\u0000")), StringComparer.Ordinal);
+    }
+
+    private static string StoredKey(object[] key) => string.Join("\u0001", key.Select(Stored));
+
+    private static string ShownKey(IReadOnlyList<string> columns, object[] key) =>
+        string.Join(" and ", columns.Select((c, i) => key[i] is null or DBNull ? $"{c} is NULL" : $"{c} = {Shown(key[i])}"));
+
+    /// <summary>True when the file has one row, and no more, of one of the keys that several rows of the table have.</summary>
+    internal static bool NamesSeveralRows(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held) =>
+        held.Count > 0 && ByHeldKey(RowsOf(content, isXml), columns, held) is var delivered && held.Any(h => delivered[StoredKey(h.Key)].Count() == 1);
+
+    /// <summary>
+    /// The content with each row that is the only one of such a key written twice, and what to warn of; null when there is none. Which of the
+    /// table's rows such a row is, nothing says. Two rows of one key change none of them where the table holds the row, and are refused where it does not.
+    /// </summary>
+    /// <param name="held">The keys that several rows of the table have, which differ from each other in a delivered column.</param>
+    /// <returns><c>Alone</c>: no other key of the file is in it twice.</returns>
+    internal static (string Content, string Warning, bool Alone)? WithRowsTwice(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    {
+        if (held.Count == 0) return null;
+        var delivered = ByHeldKey(RowsOf(content, isXml), columns, held);
+        var several = held.Where(h => delivered[StoredKey(h.Key)].Count() == 1).ToList();
+        if (several.Count == 0) return null;
+        var twice = several.Select(h => delivered[StoredKey(h.Key)].Single()).ToHashSet();
+        var others = several.Count == 1 ? "" : $", and {several.Count - 1} other {(several.Count == 2 ? "key has" : "keys have")} several such rows too";
+        var warning = $"has 1 row where {ShownKey(columns, several[0].Key)}, and the table has {several[0].Rows}, which differ from each other{others}. Nothing says which of them the file's row is, so none is changed: " +
+                      "the delivery goes on where one of them is as the file has it, and is refused where none is. Add the column that tells such rows apart to MatchColumns.";
+        return (isXml
+                ? $"<rows>{string.Concat(XmlRows(content).SelectMany((r, i) => Enumerable.Repeat(r.ToString(SaveOptions.DisableFormatting), twice.Contains(i) ? 2 : 1)))}</rows>"
+                : MergeScriptHelper.JsonArrayOf(MergeScriptHelper.SplitJsonArrayRows(JsonText.Minify(content.TrimStart('\uFEFF').Trim())).SelectMany((r, i) => Enumerable.Repeat(r, twice.Contains(i) ? 2 : 1))),
+            warning, !RepeatsAKey(content, isXml, columns));
     }
 
     private static string Shown(object value) => value switch

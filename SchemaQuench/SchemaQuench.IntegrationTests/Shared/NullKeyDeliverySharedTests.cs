@@ -450,6 +450,56 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(new[] { Kids("k = 5"), Kids("k = 6 AND up = 3") }, Is.EqualTo(new long[] { 0, 1 }));
     }
 
+    // One row of the file names two of the table: its values would go into both, and the reference of one of them is lost.
+    [Test]
+    public void ARowOfTheFile_ThatNamesTwoRowsOfTheTable_ChangesNeither([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool numbered)
+    {
+        WriteKidAndParent(mergeType, numbered, "{\"k\":5,\"v\":1,\"up\":1},{\"k\":5,\"v\":1,\"up\":2},{\"k\":6,\"v\":1,\"up\":3}");
+        Deploy(deliverData: true);
+
+        WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":1,\"up\":1},{\"k\":6,\"v\":2,\"up\":3}]");
+        foreach (var whatIf in new[] { true, false, false })
+        {
+            Assert.That(Deploy(whatIf: whatIf, deliverData: true).Log.Where(l => l != null), Has.Some.Match("nkd_kid: .*kid.tabledata' has 1 row where k = 5, and the table has 2, which differ from each other\\."), $"preview: {whatIf}");
+            Assert.That(new[] { Kids("k = 5 AND v = 1 AND up = 1"), Kids("k = 5 AND v = 1 AND up = 2"), Kids("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 3 }), $"preview: {whatIf}");
+        }
+
+        Assert.That(Kids("k = 6 AND v = 2"), Is.EqualTo(1), "the other row is updated");
+
+        WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":7,\"up\":1},{\"k\":6,\"v\":3,\"up\":3}]");
+        Assert.That(Deploy(whatIf: true, deliverData: true).Log.Where(l => l != null), Has.Some.Match("^WARN .*The deploy would fail\\. One row of the data would change several rows of .*nkd_kid"));
+        Assert.That(Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null), Has.Some.Match("[Oo]ne row of the data would change several rows of .*nkd_kid"));
+
+        Assert.That(new[] { Kids("k = 5 AND v = 1 AND up = 1"), Kids("k = 5 AND v = 1 AND up = 2"), Kids("k = 6 AND v = 2"), Kids("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 1, 3 }));
+    }
+
+    // Which of them is meant makes no difference, so they are updated together, as before.
+    [Test]
+    public void ARowOfTheFile_ThatNamesTwoRowsThatAreTheSame_ChangesBoth([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool numbered)
+    {
+        WriteKidAndParent(mergeType, numbered, "{\"k\":5,\"v\":1,\"up\":1},{\"k\":5,\"v\":1,\"up\":1},{\"k\":6,\"v\":null,\"up\":null},{\"k\":6,\"v\":null,\"up\":null}");
+        Deploy(deliverData: true);
+
+        WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":7,\"up\":2},{\"k\":6,\"v\":7,\"up\":null}]");
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Deploy(whatIf: whatIf, deliverData: true).Log.Where(l => l != null && l.Contains("differ from each other", StringComparison.Ordinal)), Is.Empty, $"preview: {whatIf}");
+
+        Assert.That(new[] { Kids("k = 5 AND v = 7 AND up = 2"), Kids("k = 6 AND v = 7 AND up IS NULL"), Kids("1 = 1") }, Is.EqualTo(new long[] { 2, 2, 4 }));
+    }
+
+    // NULL in one of them, and nothing else, tells them apart as well.
+    [Test]
+    public void ARowOfTheFile_ThatNamesTwoRows_OneOfThemWithANull_ChangesNeither()
+    {
+        WriteKidAndParent("Insert/Update", false, "{\"k\":5,\"v\":null,\"up\":1},{\"k\":5,\"v\":2,\"up\":1}");
+        Deploy(deliverData: true);
+
+        WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":2,\"up\":1}]");
+        Deploy(deliverData: true);
+
+        Assert.That(new[] { Kids("k = 5 AND v IS NULL"), Kids("k = 5 AND v = 2") }, Is.EqualTo(new long[] { 1, 1 }));
+    }
+
     // The first and the last row are in different parts of the script where the server reads it in parts.
     [Test]
     public void ARowOfASharedKey_GoneFromTheData_StaysInTheTable_AndIsWarnedOf([Values] bool byScript, [Values(0, 60)] int others)

@@ -113,6 +113,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "One row of a content file that matches several different rows of the table changes none of them",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: `SelectColumns` applies to `Xml` extraction too",
       "packageFormat": false
     },

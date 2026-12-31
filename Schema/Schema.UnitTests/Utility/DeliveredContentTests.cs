@@ -289,5 +289,25 @@ public class DeliveredContentTests
         Assert.That(DeliveredContent.MoreRowsThanTheFile(["[{\"a\":1,\"b\":\"x\"}]", "[{\"a\":2,\"b\":null},{\"a\":3}]"], false, ["a", "b"], [([1, "x"], 2), ([2, DBNull.Value], 3), ([3, DBNull.Value], 4), ([9, "x"], 5)]),
             Does.StartWith("has 1 row where a = 1 and b = x, and the table has 2, and more rows of 2 other keys too."));
 
+    [Test]
+    public void ARowThatIsTheOnlyOneOfAKeyOfSeveral_IsWrittenTwice()
+    {
+        const string json = "[{\"K\":5,\"v\":1.10},{\"K\":6,\"v\":2},{\"K\":7},{\"K\":7,\"v\":3}]";
+        const string xml = "<rows><row><c n=\"k\">5</c></row><row><c n=\"k\">6</c></row></rows>";
+        List<(object[], long)> held = [([5], 2), ([7], 3), ([9], 2)];
+
+        var twice = DeliveredContent.WithRowsTwice(json, false, ["k"], held);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(twice?.Content, Is.EqualTo("[{\"K\":5,\"v\":1.10},{\"K\":5,\"v\":1.10},{\"K\":6,\"v\":2},{\"K\":7},{\"K\":7,\"v\":3}]"));
+            Assert.That(twice?.Warning, Does.StartWith("has 1 row where k = 5, and the table has 2, which differ from each other. "));
+            Assert.That(twice?.Alone, Is.False, "7 is in the file twice");
+            Assert.That(DeliveredContent.WithRowsTwice(xml, true, ["k"], held)?.Content, Is.EqualTo("<rows><row><c n=\"k\">5</c></row><row><c n=\"k\">5</c></row><row><c n=\"k\">6</c></row></rows>"));
+            Assert.That(DeliveredContent.WithRowsTwice(json, false, ["k"], [([7], 3), ([9], 2)]), Is.Null);
+            Assert.That(DeliveredContent.WithRowsTwice(json, false, ["k"], [([5], 2), ([6], 2)])?.Warning, Does.Contain(", and 1 other key has several such rows too."));
+        });
+    }
+
     private sealed record Column(string Name, bool Nullable) : IDeliverableColumn;
 }

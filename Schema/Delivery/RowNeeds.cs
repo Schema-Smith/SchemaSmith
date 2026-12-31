@@ -86,12 +86,20 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
     internal string MoreRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string matchColumns, bool withDescendents, IEnumerable<string> content, bool isXml, bool script = false)
     {
         var columns = Columns(matchColumns, platform);
-        if (!Exists || command == null || columns.Count == 0) return null;
+        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, KeysOfSeveralRows(platform, command, schemaOrDb, tableName, columns, withDescendents), script);
+    }
+
+    /// <summary>The keys that more than one row of the table has, and how many have it; none where the server cannot say.</summary>
+    /// <param name="differIn">Only the keys whose rows differ from each other in one of these columns.</param>
+    internal List<(object[] Key, long Rows)> KeysOfSeveralRows(Platform platform, IDbCommand command, string schemaOrDb, string tableName, List<string> columns, bool withDescendents, IReadOnlyCollection<MergeColumnInfo> differIn = null)
+    {
+        if (!Exists || command == null || columns.Count == 0 || differIn is { Count: 0 }) return [];
         var names = string.Join(", ", columns.Select(c => Quoted(platform, c)));
         var table = string.Join(".", new[] { schemaOrDb, tableName }.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => Quoted(platform, Identifier.Unwrap(n.Trim(), platform))));
         var held = new List<(object[] Key, long Rows)>();
         command.Parameters.Clear();
-        command.CommandText = $"SELECT {names}, COUNT(*) FROM {(platform.GetBasePlatform() == Platform.PostgreSQL && !withDescendents ? "ONLY " : "")}{table} GROUP BY {names} HAVING COUNT(*) > 1";
+        command.CommandText = $"SELECT {names}, COUNT(*) FROM {(platform.GetBasePlatform() == Platform.PostgreSQL && !withDescendents ? "ONLY " : "")}{table} GROUP BY {names} HAVING COUNT(*) > 1" +
+                              (differIn == null ? "" : $" AND ({string.Join(" OR ", differIn.Select(c => Differ(platform, Quoted(platform, c.Name), c.DataType ?? "")))})");
         try
         {
             using var reader = command.ExecuteReader();
@@ -99,8 +107,28 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
                 held.Add(([.. columns.Select((_, i) => reader.GetValue(i))], Convert.ToInt64(reader.GetValue(columns.Count), CultureInfo.InvariantCulture)));
         }
         // A column of a type the server does not group by, or one that the run has yet to add.
-        catch (System.Data.Common.DbException) { return null; }
-        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, held, script);
+        catch (System.Data.Common.DbException) { return []; }
+        return held;
+    }
+
+    // By their bytes, or their text: xml and the like have no = of their own, and a collation can call two texts equal that are not.
+    private static string Differ(Platform platform, string column, string type)
+    {
+        var value = platform.GetBasePlatform() switch
+        {
+            Platform.PostgreSQL => $"md5({column}::text)",
+            Platform.SqlServer => type.ToLowerInvariant() switch
+            {
+                "xml" or "json" or "vector" or "ntext" => $"CAST(CAST({column} AS NVARCHAR(MAX)) AS VARBINARY(MAX))",
+                "text" => $"CAST(CAST({column} AS VARCHAR(MAX)) AS VARBINARY(MAX))",
+                _ => $"CAST({column} AS VARBINARY(MAX))"
+            },
+            // The server compares no more than the start of a long value.
+            _ => $"SHA2({(type.ToLowerInvariant() is "json" or "date" or "time" or "datetime" or "timestamp" or "year" or "decimal" or "double" ? $"CAST({column} AS CHAR)" : type.Equals("float", StringComparison.OrdinalIgnoreCase) ? $"CAST({column} + 0e0 AS CHAR)" : $"HEX({column})")}, 256)"
+        };
+        // The bytes 0x01 and 0x0100 are equal to SQL Server.
+        var length = platform.GetBasePlatform() == Platform.SqlServer ? $" OR MIN(DATALENGTH({column})) <> MAX(DATALENGTH({column}))" : "";
+        return $"MIN({value}) <> MAX({value}){length} OR SUM(CASE WHEN {column} IS NULL THEN 1 ELSE 0 END) NOT IN (0, COUNT(*))";
     }
 
     internal static string Quoted(Platform platform, string name)

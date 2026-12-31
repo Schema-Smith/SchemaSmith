@@ -619,6 +619,13 @@ public static class MergeScriptHelper
         };
     }
 
+    /// <summary>The columns of the data that an update of a row by <paramref name="matchColumns"/> writes.</summary>
+    internal static List<MergeColumnInfo> GetUpdatedColumns(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName, IReadOnlyCollection<string> matchColumns, HashSet<string> dataKeys)
+    {
+        var updated = RowNeeds.Columns(GetUpdateColumns(platform, cmd, schemaOrDb, tableName, dataKeys), platform);
+        return GetColumnMetadata(platform, cmd, schemaOrDb, tableName, dataKeys).Where(c => updated.Contains(c.Name) && !matchColumns.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
+    }
+
     private static List<MergeColumnInfo> GetColumnMetadataSqlServer(IDbCommand cmd, string schemaOrDb, string tableName, HashSet<string> jsonKeys)
         => ReadTableShapeSqlServer(cmd, schemaOrDb, tableName, jsonKeys).Columns;
 

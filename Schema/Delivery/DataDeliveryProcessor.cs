@@ -245,13 +245,20 @@ public class DataDeliveryProcessor : IDataDelivery
                         (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {emptied}");
                     if (Deletes(delivery) && MoreRowsWarning(context, table, delivery, needs, content) is { } kept)
                         (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {kept}");
+                    var oneForSeveral = "";
+                    if (OneRowForSeveral(context, table, delivery, needs, content) is { } several)
+                    {
+                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {several.Warning}");
+                        content = several.Content;
+                        oneForSeveral = several.Alone ? "One row of the data would change several rows of" : "One row of the data would change several rows, or two rows the same row, of";
+                    }
                     if (gateTokenPlatform.GetBasePlatform() == Platform.SqlServer && !IsXml(delivery)) content = ContentKeys.WithoutBase64LineBreaks(content, types.Binary);
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
                         ? new DeliveryContent(MergeScriptHelper.JsonPayloadToXml(content), "Xml", $" (converted to Xml for compatibility level {context.SqlServerCompatibilityLevel})",
                             string.Join(",", MergeScriptHelper.DeclaredColumnNames(delivery.Columns ?? "", Platform.SqlServer).Union(MergeScriptHelper.GetJsonDataKeys(content) ?? [])
-                                .Select(c => $"[{Identifier.EscapeDelimited(c, Platform.SqlServer)}]")))
-                        : new DeliveryContent(content, delivery.ContentEncoding ?? "Json");
+                                .Select(c => $"[{Identifier.EscapeDelimited(c, Platform.SqlServer)}]")), oneForSeveral)
+                        : new DeliveryContent(content, delivery.ContentEncoding ?? "Json", OneForSeveral: oneForSeveral);
                 }
                 catch (XmlCannotHoldCharacterException ex)
                 {
@@ -361,7 +368,8 @@ public class DataDeliveryProcessor : IDataDelivery
                 var detail = lastDeliveries.TryGetValue(failedKey, out var failed)
                     ? RefusalDetail(context, failed, root, ex) + StoredRows(context, failed.TableName)
                     : "";
-                logError($"    Error delivering {failedKey}: {root.Message}{detail}");
+                var said = lastDeliveries.TryGetValue(failedKey, out var last) ? last.Content.Said(root.Message) : root.Message;
+                logError($"    Error delivering {failedKey}: {said}{detail}");
                 permanentFailures.Add(failedKey);
                 firstRoot ??= root;
             }
@@ -414,7 +422,7 @@ public class DataDeliveryProcessor : IDataDelivery
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
                         var detail = RefusalDetail(context, new LastDelivery(delivery, schemaOrDb, table.Name, content, keyColumns), ex);
                         var takenBack = insertOnly || sharedKeys.ContainsKey((table, index));
-                        logError($"    Error in pass 2 for {tableKey}: {ex.Message}{detail}" + (takenBack ? "" : " The rows pass 1 added are in the table, " +
+                        logError($"    Error in pass 2 for {tableKey}: {content.Said(ex.Message)}{detail}" + (takenBack ? "" : " The rows pass 1 added are in the table, " +
                                  $"with {string.Join(", ", deferred)} still NULL."));
                         if (insertOnly) fillFailed.Add(tableKey);
                         else if (takenBack) TakeBackAddedRows(context, [(table, index, delivery, deferred)], logError);
@@ -464,7 +472,27 @@ public class DataDeliveryProcessor : IDataDelivery
         return MatchColumnTypes.Problem(platform, RowNeeds.Columns(keys, platform), context.WhatIf ? MatchColumnTypes.ForPreview(platform, table.DeliverableColumns, types) : types);
     }
 
+    // For an update. Rows of the table that are the same in every delivered column are still updated together.
+    private static (string Content, string Warning, bool Alone)? OneRowForSeveral(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content)
+    {
+        if (context.Command == null || !(delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase) || MatchedBy(context, table, delivery, needs) is not { } keys) return null;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
+        var columns = RowNeeds.Columns(keys, platform);
+        if (!DeliveredContent.NamesSeveralRows(content, IsXml(delivery), columns, needs.KeysOfSeveralRows(platform, context.Command, schemaOrDb, table.Name, columns, delivery.MergeUpdateDescendents))) return null;
+        var updated = MergeScriptHelper.GetUpdatedColumns(platform, context.Command, schemaOrDb, table.Name, columns, IsXml(delivery) ? MergeScriptHelper.GetXmlDataKeys(content) : MergeScriptHelper.GetJsonDataKeys(content));
+        return DeliveredContent.WithRowsTwice(content, IsXml(delivery), columns, needs.KeysOfSeveralRows(platform, context.Command, schemaOrDb, table.Name, columns, delivery.MergeUpdateDescendents, updated));
+    }
+
     private static string MoreRowsWarning(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content)
+    {
+        if (MatchedBy(context, table, delivery, needs) is not { } keys) return null;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        return needs.MoreRowsWarning(platform, context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name, keys, delivery.MergeUpdateDescendents, [content], IsXml(delivery));
+    }
+
+    // The match columns of a table that is there, or null where no two of its rows can have the same.
+    private static string MatchedBy(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs)
     {
         if (!needs.Exists) return null;
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
@@ -472,8 +500,7 @@ public class DataDeliveryProcessor : IDataDelivery
         var named = !string.IsNullOrWhiteSpace(delivery.MatchColumns);
         var keys = named ? delivery.MatchColumns : context.ScriptHelper?.GetKeyColumns(context.Command, schemaOrDb, table.Name);
         // A key that is not named is the table's unique one, which only NULLs can repeat.
-        return !named && RowNeeds.Columns(keys, platform).All(needs.NotNull.Contains) ? null
-            : needs.MoreRowsWarning(platform, context.Command, schemaOrDb, table.Name, keys, delivery.MergeUpdateDescendents, [content], IsXml(delivery));
+        return !named && RowNeeds.Columns(keys, platform).All(needs.NotNull.Contains) ? null : keys;
     }
 
     private static RowNeeds NeedsOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)
@@ -641,7 +668,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: Content file '{delivery.ContentFile}' has two rows with one match key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
             return;
         }
-        if (refused != null) (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {MergeScriptHelper.TheDeployWouldFail(refused)}");
+        if (refused != null) (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {MergeScriptHelper.TheDeployWouldFail(content.Said(refused))}");
     }
 
     // The columns the deploy would deliver to: as the package declares them, which is how the table step leaves them, with
@@ -787,7 +814,12 @@ public class DataDeliveryProcessor : IDataDelivery
     // A delivery's content as read, and the encoding it is delivered in, which differs from the declared one when a JSON
     // delivery was converted to XML for a target below compatibility level 130.
     // Xml leaves out a NULL, so there Columns names every column the JSON held.
-    internal readonly record struct DeliveryContent(string Data, string Encoding, string Note = "", string Columns = null);
+    internal readonly record struct DeliveryContent(string Data, string Encoding, string Note = "", string Columns = null, string OneForSeveral = "")
+    {
+        // A row that names several of the table's is delivered twice, and the refusal of two rows of one key is its own.
+        internal string Said(string message) =>
+            string.IsNullOrEmpty(OneForSeveral) ? message : message.Replace("Two rows of the data would change the same row of", OneForSeveral, StringComparison.OrdinalIgnoreCase);
+    }
 
     private static bool IsXml(DataDelivery delivery) =>
         string.Equals(delivery.ContentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
