@@ -1216,7 +1216,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
             memoryOptimized ? " WITH (SNAPSHOT)" : "", mergeUpdate);
         // An append-only ledger table has no update: the rows that differ are counted and reported.
         if (mergeUpdate && !appendOnlyLedger)
-            declareLine += RefuseTwoRowsOfOneKeySqlServer(columns, sourceSelect, keyColumns, SqlServerObjectName(destSchema, tableName), memoryOptimized ? " WITH (SNAPSHOT)" : "");
+            declareLine += RefuseTwoRowsOfOneKeySqlServer(columns, sourceSelect, keyColumns, SqlServerObjectName(destSchema, tableName), memoryOptimized ? " WITH (SNAPSHOT)" : "") + $"-- {RowsChecked}\r\n";
 
         if (memoryOptimized || appendOnlyLedger)
             return (string.IsNullOrEmpty(unsupportedComments) ? "" : unsupportedComments + "\r\n") +
@@ -1502,6 +1502,48 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
                $"  RAISERROR(N'The text for {target.Replace("'", "''").Replace("%", "%%")} has a character that its column''s code page does not have, and would be stored as another one.', 16, 1);\r\n" +
                "  RETURN;\r\nEND;\r\n";
     }
+
+    // Ends the part of a script that only reads. A preview runs that part, so that it refuses what the deploy will, in the same words.
+    private const string RowsChecked = "SchemaSmith: every row is checked by here, and none is changed yet.";
+
+    /// <summary>The part of a merge script that checks its rows against the table and changes nothing; null for a script without one.</summary>
+    internal static string RowCheckOf(Platform platform, string script)
+    {
+        var at = script.LastIndexOf($"-- {RowsChecked}", StringComparison.Ordinal);
+        if (at < 0) return null;
+        var check = script[..at];
+        return platform.GetBasePlatform() switch
+        {
+            Platform.PostgreSQL => $"{check}\nEND {PostgreSqlBlockTag.Match(check).Groups["tag"].Value} LANGUAGE plpgsql;",
+            Platform.MySQL => check.Replace(ScriptTransactionMySql, "", StringComparison.Ordinal),
+            _ => check
+        };
+    }
+
+    /// <summary>Asks the server, for a preview, whether a merge script would refuse its rows because two of them have one key. Nothing is changed.</summary>
+    /// <returns>The error the script would end with, and what it was compared with; null when it would not, and when it does not check that.</returns>
+    /// <exception cref="DbException">The rows could not be compared with the table as it is now.</exception>
+    internal static string TwoRowsOfOneKey(Platform platform, IDbCommand command, string script)
+    {
+        if (command == null || string.IsNullOrEmpty(script) || RowCheckOf(platform, script) is not { } check) return null;
+        command.Parameters?.Clear();
+        command.CommandText = check;
+        try
+        {
+            command.ExecuteNonQuery();
+        }
+        catch (System.Data.Common.DbException ex) when (ex.Message.Contains("two rows of the data", StringComparison.OrdinalIgnoreCase))
+        {
+            return ex.Message + AsTheTableIsNow;
+        }
+        if (platform.GetBasePlatform() != Platform.MySQL) return null;
+        command.CommandText = $"SELECT {RowMergeMySql.KeysToRefuse}";
+        return command.ExecuteScalar() is { } keys and not DBNull && Convert.ToInt64(keys, CultureInfo.InvariantCulture) > 0 ? RowMergeMySql.SameKeyMessage + AsTheTableIsNow : null;
+    }
+
+    private const string AsTheTableIsNow = " (compared with the table as it is now; a script earlier in this run that changes these rows is not counted)";
+
+    private static readonly Regex PostgreSqlBlockTag = new(@"^DO (?<tag>\$\w*\$)", RegexOptions.Multiline | RegexOptions.CultureInvariant | RegexOptions.Compiled);
 
     // MERGE refuses to change a row twice, but not when one of the two rows is what the table holds: then it takes the other,
     // and the next deploy takes the first again. The rows are compared with the table only when two of them have one key.
@@ -1802,8 +1844,8 @@ DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
 {HeldRowsDeclarePostgreSql}{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
-{switchesOff}
 {RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, rowSource, keyColumns, isXml)}
+{switchesOff}
 MERGE INTO {(updateDescendents ? "" : "ONLY ")}{PgObjectName(destSchema, tableName)} AS ""Target""
 USING (
     {(mergeUpdate && UpdatableColumnsPostgreSql(shape).Count > 0 ? NumberedRowsPostgreSql(rowSource) : rowSource)}
@@ -1954,7 +1996,7 @@ END IF;
         // gives them the table's collation, in which two spellings may be one key.
         var keyNames = Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), Platform.PostgreSQL)).ToList();
         var keys = shape.Columns.Where(c => keyNames.Contains(c.Name)).ToList();
-        if (keys.Count != keyNames.Count || !keys.All(c => GroupableKeyTypesPostgreSql.Contains(c.DataType))) return check;
+        if (keys.Count != keyNames.Count || !keys.All(c => GroupableKeyTypesPostgreSql.Contains(c.DataType))) return $"{check}\n-- {RowsChecked}";
         var names = string.Join(", ", keys.Select(c => PgQuote(c.Name)));
         var keyRows = isXml
             ? $"SELECT {BuildXmlColumnExpressionsPostgreSql(keys)} FROM xmltable('/rows/row' PASSING v_xml COLUMNS {BuildXmlColumnsPostgreSql(keys)}) AS \"x\""
@@ -1963,6 +2005,7 @@ END IF;
 IF EXISTS (SELECT 1 FROM (SELECT {names} FROM {table} WHERE FALSE UNION ALL {keyRows}) AS "Keys" GROUP BY {names} HAVING COUNT(*) > 1) THEN
 {check}
 END IF;
+-- {RowsChecked}
 """;
     }
 
@@ -2003,7 +2046,6 @@ END IF;
             var setClause = string.Join(",\n", updateColumns.Select(c => $"    {PgQuote(c.Name)} = \"Source\".{PgQuote(c.Name)}"));
             var whereChanged = UpdateComparePostgreSql(shape, updateColumns);
             updateSql = $@"
-{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, rowSource, keyColumns, isXml)}
 UPDATE {only}{PgObjectName(destSchema, tableName)} AS ""Target""
    SET
 {setClause}
@@ -2025,6 +2067,7 @@ DO {tag}
 DECLARE
 {dataDeclareLine}  nextval BIGINT;
 {HeldRowsDeclarePostgreSql}{(switchesOff.Length > 0 ? "  back_on TEXT;\n" : "")}BEGIN
+{RefuseTwoRowsOfOneKeyPostgreSql(shape, destSchema, tableName, updateDescendents, mergeUpdate, rowSource, keyColumns, isXml)}
 {switchesOff}{updateSql}
 INSERT INTO {PgObjectName(destSchema, tableName)} (
 {insertColumns}
@@ -2531,11 +2574,15 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // Where the table holds each of a key's rows as delivered, there is nothing to do: a table without a key of its own is
         // delivered again as it was extracted.
         private static string OnlyRowOfItsKey(string match) => $"IF(jt.`_ss_same_key` > 1 AND {match}, IF({KeysToRefuse} = 0, 0, {SameKeyError}jt.`_ss_same_key` UNION ALL SELECT 0)), 1)";
-        private const string KeysToRefuse = "@_ss_same_key";
+        internal const string KeysToRefuse = "@_ss_same_key";
 
         private string Known(string source) => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match(source)})";
         private string HeldAsDelivered => $"EXISTS (SELECT 1 FROM {_table} Target WHERE {Match("jt")} AND {string.Join("\n      AND ", Updatable.Select(Unchanged))})";
-        private const string SameKeyError = "CAST('two rows of the data have the same key' AS DECIMAL) + (SELECT ";
+        private const string SameKey = "two rows of the data have the same key";
+        private const string SameKeyError = $"CAST('{SameKey}' AS DECIMAL) + (SELECT ";
+
+        /// <summary>The server's message for <see cref="SameKeyError"/>.</summary>
+        internal const string SameKeyMessage = $"Truncated incorrect DECIMAL value: '{SameKey}'";
 
         private List<MySqlColumnInfo> Updatable => _columns.Where(c => !_keys.Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
 
@@ -2562,7 +2609,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             var match = !paired ? Match("jt") : string.Join(" AND ", _keys.Select((k, i) => $"Target.{MyQuote(k)} {(_nullSafe.Contains(k) ? "<=>" : "=")} jt.`_ss_key_{i}`"));
             var held = _portableCollation ? [] : updatable.Where(IsHeldAsText).Select(c => HeldAsTextMySql($"Target.{MyQuote(c.Name)}", Value(c))).ToList();
             var count = held.Count == 0 ? "" : $"SET {HeldAsTextRows} = {HeldAsTextRows} + (SELECT COUNT(*) FROM {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n WHERE {string.Join(" OR ", held)});\n";
-            var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE jt.`_ss_same_key` > 1 AND {Known("jt")}\n   AND NOT {HeldAsDelivered});\n";
+            var refuse = $"SET {KeysToRefuse} = (SELECT COUNT(*) FROM {source}\n WHERE jt.`_ss_same_key` > 1 AND {Known("jt")}\n   AND NOT {HeldAsDelivered});\n-- {RowsChecked}\n";
             return count + refuse + $"UPDATE {rows}\nSTRAIGHT_JOIN {_table} Target\n  ON {match}\n " +
                    $"SET {string.Join(",\n    ", updatable.Select(c => $"Target.{MyQuote(c.Name)} = {UpdateValue(c)}"))}\n " +
                    $"WHERE IF({string.Join("\n      AND ", updatable.Select(Unchanged))}, 0, {OnlyRowOfItsKey(match)});\n";
@@ -2658,7 +2705,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         public string RefuseOrCountKeysTwice()
         {
             string Keys(string having) => $"(SELECT COUNT(*) FROM (SELECT 1 FROM `{MySqlDeleteKeyTable}` K\n  GROUP BY {string.Join(", ", _keys.Select(k => KeyPartOf(k, "K").Delivered))}\n  HAVING COUNT(*) > 1{having}) d)";
-            return $"SET {KeysToRefuse} = {Keys($" AND MAX(K.{KnownColumn}) = 1 AND MIN(K.{HeldColumn}) = 0")};\n" +
+            return $"SET {KeysToRefuse} = {Keys($" AND MAX(K.{KnownColumn}) = 1 AND MIN(K.{HeldColumn}) = 0")};\n-- {RowsChecked}\n" +
                    $"UPDATE `{MySqlDeleteKeyTable}` SET {HeldColumn} = IF({KeysToRefuse} > 0, {SameKeyError}{KeysToRefuse} UNION ALL SELECT 0), {HeldColumn}) LIMIT 1;\n" +
                    $"SET {KeysTwice} = {Keys("")};\n";
         }

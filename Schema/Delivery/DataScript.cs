@@ -43,10 +43,32 @@ public static class DataScript
                 misreading = version;
         }
         var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command, declaredTable);
+        if (preview) emptied = [.. emptied, .. RefuseTwoRowsOfOneKeyInPreview(command, platform, name, batches)];
         if (platform.GetBasePlatform() != Platform.PostgreSQL) return emptied;
         var (cannotDeliver, warning) = MergeScriptHelper.OlderSwitchesPostgreSql(command, name, batches);
         if (cannotDeliver != null) throw new InvalidOperationException(cannotDeliver);
         return warning == null ? emptied : [.. emptied, warning];
+    }
+
+    private static List<string> RefuseTwoRowsOfOneKeyInPreview(IDbCommand command, Platform platform, string name, IReadOnlyList<string> batches)
+    {
+        var warnings = new List<string>();
+        foreach (var batch in batches.Where(b => GeneratedScriptContent.FillsATableThatIsThere(platform, command, b)))
+        {
+            string refused;
+            try
+            {
+                refused = MergeScriptHelper.TwoRowsOfOneKey(platform, command, BatchFor(command, platform, batch));
+            }
+            catch (System.Data.Common.DbException ex)
+            {
+                if (GeneratedScriptContent.RepeatsAKey(platform, batch))
+                    warnings.Add($"The data of {name} has two rows with one key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
+                continue;
+            }
+            if (refused != null) throw new DataException(refused);
+        }
+        return warnings;
     }
 
     /// <summary>The text to send for one batch. Call it just before sending: it can read the columns of the table the batch fills.</summary>

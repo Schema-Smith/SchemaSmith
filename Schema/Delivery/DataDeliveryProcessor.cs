@@ -514,6 +514,7 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 var content = ContentOf(tableDataMap, table, index, delivery);
                 ContentKeys.Align(content.Data, string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase), PreviewColumns(context, table, schemaOrDb), tableKey);
+                RefuseTwoRowsOfOneKeyInPreview(context, table, delivery, content, schemaOrDb, tableKey);
                 log($"    Would DELIVER: {tableKey}{VariantSuffix(delivery)}");
                 context.RecordDelivery?.Invoke($"{tableKey}{VariantSuffix(delivery)}");
             }
@@ -586,6 +587,31 @@ public class DataDeliveryProcessor : IDataDelivery
         }
 
         delivered.Add(tableKey);
+    }
+
+    // The deploy's script makes this check before it changes a row, so the preview runs that part of the script. Rows that are not
+    // comparable with the table as it is now, because the run changes the table first, are left to the deploy.
+    private static void RefuseTwoRowsOfOneKeyInPreview(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string schemaOrDb, string tableKey)
+    {
+        if (context.Command == null || (delivery.MergeType ?? "").IndexOf("Update", StringComparison.OrdinalIgnoreCase) < 0) return;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        if (ContentKeys.ColumnNames(platform, context.Command, schemaOrDb, table.Name).Count == 0) return;   // a new table holds no row
+        var keyColumns = string.IsNullOrWhiteSpace(delivery.MatchColumns) ? context.ScriptHelper.GetKeyColumns(context.Command, schemaOrDb, table.Name) : delivery.MatchColumns;
+        string refused;
+        try
+        {
+            using var zone = PinsTimeZone(context, delivery) ? MySqlSessionSettings.UseTimeZone(context.Command, delivery.TimeZone) : null;
+            refused = MergeScriptHelper.TwoRowsOfOneKey(platform, context.Command, context.ScriptHelper.BuildMergeScript(context.Command, schemaOrDb, table.Name, content.Data, keyColumns,
+                mergeUpdate: true, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, disableRules: false, delivery.MergeUpdateDescendents,
+                context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum, content.Encoding, content.Columns ?? delivery.Columns));
+        }
+        catch (Exception ex) when (ex is System.Data.Common.DbException or InvalidOperationException or System.Data.DataException)
+        {
+            if (DeliveredContent.RepeatsAKey(content.Data, string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase), RowNeeds.Columns(keyColumns, platform)))
+                (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: Content file '{delivery.ContentFile}' has two rows with one match key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
+            return;
+        }
+        if (refused != null) throw new System.Data.DataException(refused);
     }
 
     // The columns the deploy would deliver to: as the package declares them, which is how the table step leaves them, with

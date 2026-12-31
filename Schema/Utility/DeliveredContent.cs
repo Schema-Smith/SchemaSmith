@@ -112,6 +112,19 @@ internal static class DeliveredContent
             : null).FirstOrDefault(p => p != null);
     }
 
+    /// <summary>True when two rows spell the same text in every one of the columns; one the server calls equal to another is not found.</summary>
+    internal static bool RepeatsAKey(string content, bool isXml, IReadOnlyCollection<string> columns)
+    {
+        var text = content.TrimStart('\uFEFF').Trim();
+        var keys = isXml
+            ? XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => columns.Select(k => r.Elements().FirstOrDefault(c => Is((string)c.Attribute("n"), k))?.Value))
+            : JsonText.ParseArray(text).Cast<JObject>().Select(r => columns.Select(k => r.Properties().FirstOrDefault(p => Is(p.Name, k)) is { Value: { Type: not JTokenType.Null } value } ? value.ToString() : null));
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        return columns.Count > 0 && keys.Any(k => !seen.Add(string.Join("\u0001", k.Select(v => v ?? "\u0000"))));
+
+        static bool Is(string name, string column) => string.Equals(name, column, StringComparison.OrdinalIgnoreCase);
+    }
+
     /// <summary>True when there are rows and none of them has a column: each is delivered as a row of NULLs.</summary>
     internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content.TrimStart('\uFEFF').Trim(), isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
 

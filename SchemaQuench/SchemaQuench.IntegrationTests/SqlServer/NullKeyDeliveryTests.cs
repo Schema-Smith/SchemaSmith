@@ -28,6 +28,15 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string ComparedWithEquals(string script) =>
         script.Replace("(Source.[id] = Target.[id] OR (Source.[id] IS NULL AND Target.[id] IS NULL))", "Source.[id] = Target.[id]");
 
+    [Test]
+    public void APreview_TurnsNoTriggerOff_AndWritesNothing([Values] bool byScript, [Values("8", "9")] string x) => APreviewLeavesTheTableAlone(byScript, x, () =>
+    {
+        using var cmd = Connection.CreateCommand();
+        cmd.CommandText = $"SELECT CONCAT((SELECT [name], is_disabled, CONVERT(VARCHAR(30), modify_date, 121) AS at FROM {MainDb}.sys.triggers WHERE parent_id = OBJECT_ID(N'{Table("t")}') FOR XML PATH('')), " +
+                          $"(SELECT * FROM {Table("t")} ORDER BY w FOR XML PATH('')))";
+        return cmd.ExecuteScalar()?.ToString();
+    });
+
     // FOR JSON leaves a NULL out as well.
     [Test]
     public void AJsonFileInWhichEveryKeyIsNull_FindsTheRow([Values] bool byScript)

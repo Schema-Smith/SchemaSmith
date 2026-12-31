@@ -171,7 +171,10 @@ public abstract class ObjectScriptDeployFixture
         File.WriteAllText(Path.Join(PackageDir, "After", fileName), text);
     }
 
-    /// <param name="expectSuccess">False for a deploy that is meant to stop: the result is returned instead of asserted on.</param>
+    /// <summary>True for a class whose deploys with expectSuccess false must fail, a preview included. Without it such a deploy may also succeed.</summary>
+    protected virtual bool ExpectedFailuresMustFail => false;
+
+    /// <param name="expectSuccess">False for a deploy that is meant to stop: the result is returned instead of asserted on, unless <see cref="ExpectedFailuresMustFail"/>.</param>
     /// <param name="checkpointDir">A checkpoint directory the caller owns and keeps between deploys, for a resumed run.</param>
     /// <param name="resume">Adopt the checkpoint a previous deploy left, as --ResumeQuench does.</param>
     /// <param name="configure">Adjusts the deploy before it runs, for a test that needs a step to behave otherwise.</param>
@@ -234,6 +237,7 @@ public abstract class ObjectScriptDeployFixture
                 var errors = scripts.Where(s => s.Error != null).Select(s => $"{Path.GetFileName(s.LogPath)}: {s.Error.Message}");
                 if (expectSuccess) Assert.That(quench.QuenchSuccessful, Is.True, "the deploy must succeed; script errors: " + string.Join(" | ", errors)
                     + "\nlog: " + string.Join("\n", log.Where(l => l != null && (l.StartsWith("ERROR") || l.StartsWith("WARN") || l.Contains("Quenching")))));
+                else if (ExpectedFailuresMustFail) Assert.That(quench.QuenchSuccessful, Is.False, $"the {(whatIf ? "preview" : "deploy")} must fail\nlog: " + string.Join("\n", log.Where(l => l != null)));
 
                 var outcomes = new Dictionary<string, ScriptOutcome>();
                 foreach (var script in scripts)

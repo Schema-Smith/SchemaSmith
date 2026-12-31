@@ -24,6 +24,8 @@ namespace SchemaQuench.IntegrationTests.Shared;
 [NonParallelizable]
 public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
 {
+    protected override bool ExpectedFailuresMustFail => true;
+
     private const string Prefix = "rfd_";
 
     protected virtual string Identity(string name) => $"\"Name\": \"{Prefix}{name}\"";
@@ -1032,7 +1034,7 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         var before = TriggerStates();
         WriteTables("Insert/Update", $"[ {{ \"id\": 2, \"n\": 2, {value} }} ]", ", \"MergeDisableTriggers\": true");
 
-        var run = Deploy(expectSuccess: false, deliverData: true);
+        var run = Deploy(expectSuccess: succeeds, deliverData: true);
 
         Assert.That(run.Log.Any(l => l != null && l.Contains("Error delivering")), Is.EqualTo(!succeeds));
         Assert.That(TriggerStates(), Is.EqualTo(before));

@@ -72,6 +72,16 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Assert.That(Scalar($"SELECT string_agg(w::text, ',' ORDER BY w) FROM {Table("t")}"), Is.EqualTo("1,3"));
     }
 
+    // The check of the rows runs in a preview, and stands before the statement that turns the triggers off. xmin changes even when they are on again.
+    [Test]
+    public void APreview_TurnsNoTriggerOff_AndWritesNothing([Values] bool byScript, [Values("8", "9")] string x) => APreviewLeavesTheTableAlone(byScript, x, () =>
+    {
+        using var cmd = Connection.CreateCommand();
+        cmd.CommandText = $"SELECT (SELECT string_agg(tgname || tgenabled::text || xmin::text, ',' ORDER BY tgname) FROM pg_trigger WHERE tgrelid = '{Table("t")}'::regclass) || '|' || " +
+                          $"(SELECT string_agg(xmin::text || ctid::text, ',' ORDER BY ctid) FROM {Table("t")})";
+        return cmd.ExecuteScalar()?.ToString();
+    });
+
     // The preview said "Would DELIVER", and the deploy stopped at "column Source.id does not exist" or "operator does not exist".
     [Test]
     public void AMatchColumnOfATypeThatCannotBeOne_IsRefusedByName([Values("money", "json", "nkd_pt")] string type, [Values] bool whatIf)

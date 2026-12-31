@@ -141,6 +141,18 @@ internal static class GeneratedScriptContent
         return warnings;
     }
 
+    // A batch whose data a preview can read, for a table that is in the database.
+    internal static bool FillsATableThatIsThere(Platform platform, IDbCommand command, string batch) =>
+        MergeScriptHelper.RowCheckOf(platform, batch) is { } check && !Token.IsMatch(check) && FilledTable(platform, batch) is { Table: { } table } filled &&
+        RowNeeds.OnServer(platform, command, filled.Schema, table, () => []).Exists;
+
+    internal static bool RepeatsAKey(Platform platform, string batch)
+    {
+        if (MarkedLiteral.Match(batch) is not { Success: true } match) return false;
+        var content = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL).Text;
+        return DeliveredContent.RepeatsAKey(content, content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<'), MatchedInScript(platform, batch));
+    }
+
     private static readonly Regex DeletesRows = Pattern(@"\bDELETE (Target )?FROM |\bWHEN NOT MATCHED BY SOURCE\b[^\r\n]* THEN");
 
     // The statement that writes the rows, and the comparison that finds a row by a column, in every release's spelling.
