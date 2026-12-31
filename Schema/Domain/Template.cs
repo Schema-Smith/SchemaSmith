@@ -629,7 +629,7 @@ namespace Schema.Domain
             // These have no effect outside the schema-template fan-out path; surface the likely-mistake
             // through the progress log instead of failing the load (the user may be experimenting).
             template.WarnIfSchemaOnlyFieldsSetOnRegularTemplate();
-            template.SpellingNotices = template.FindOtherSpellings();
+            template.SpellingNotices = [.. template.FindOtherSpellings(), .. template.FindUnreadFolders(templatePath)];
 
             return template;
         }
@@ -644,6 +644,14 @@ namespace Schema.Domain
                 PackageSpelling.ObjectFolders(Product.Platform).Concat(ScriptFolders.Select(f => f.FolderPath)).Select(f => $"{folder}/{f}"),
                 new[] { "Template.json", SettingsFile.DatabaseFileName }.Concat(TokenHelper.FilesNamedBy(LoggableTokens.Values)).Concat(contents)
                     .Where(f => !Path.IsPathRooted(f ?? "")).Select(f => $"{folder}/{f}"));
+        }
+
+        private List<LoadNotice> FindUnreadFolders(string templatePath)
+        {
+            // A product's file tokens are relative to the package, and may name a file inside a template.
+            var ofProduct = Product.TokenFiles.Select(f => Path.GetRelativePath(templatePath, Path.Join(Path.GetDirectoryName(Product.FilePath), f)));
+            return new UnreadFolders(Product.Platform, templatePath, $"Templates/{Path.GetFileName(templatePath)}").Notices(ScriptFolders.Select(f => f.FolderPath),
+                Tables.SelectMany(t => t.DataDeliveries).Select(d => d.ContentFile).Concat(TokenHelper.FilesNamedBy(LoggableTokens.Values)).Concat(ofProduct));
         }
 
         /// <summary>

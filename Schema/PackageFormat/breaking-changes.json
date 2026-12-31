@@ -48,6 +48,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A template folder that nothing reads is a warning",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: a script that raises an error of its own and then `SCHEMASMITH: SHOULD NOT APPLY` fails the run",
       "packageFormat": false
     },
