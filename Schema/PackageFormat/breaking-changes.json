@@ -48,6 +48,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "PostgreSQL: a package's scripts read a backslash in an ordinary string as a backslash",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: four more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },

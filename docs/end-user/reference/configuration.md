@@ -324,6 +324,8 @@ Each tool has one connection section. SchemaQuench uses a `Target` section (it w
 
 Whatever you put in `ConnectionProperties` is appended to the connection string for that platform's client library. Consult the corresponding driver documentation for the exhaustive list.
 
+**On PostgreSQL, a backslash in an ordinary string is a backslash.** SchemaQuench, SchemaTongs and DataTongs run every session with `standard_conforming_strings = on`, whatever the role, the database or the server sets, so a package means the same everywhere. That covers your own scripts: write `E'...'` where you mean an escape. The setting of the database itself is not changed.
+
 **Every pooled connection is reset before it is reused.** A script can change its session (`SET foreign_key_checks = 0`, `SET session_replication_role = replica`, a user variable), and the next step of the deploy must not inherit that. `ConnectionReset=False` (MySQL, MariaDB) and `No Reset On Close=true` (PostgreSQL) would turn the reset off, so they are ignored, whether they come from `ConnectionProperties` or a full connection string, in SchemaQuench, SchemaTongs and DataTongs alike. The first connection of a run that sets one logs, for example:
 
 ```text
