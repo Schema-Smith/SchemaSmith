@@ -655,6 +655,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
             ProgressLogError = SafeProgressLogError,
             RecordDowngrade = (type, name) => ChangeAudit?.Record(type, name, "downgraded", target: AuditTarget),
             RecordDelivery = RecordDataDelivery,
+            WarningLog = WarnOfDelivery,
             WhatIf = IsWhatIf,
             PostgreSqlServerVersionNum = _postgreSqlServerVersionNum,
             MySqlServerVersionNum = _mySqlServerVersionNum,
@@ -691,6 +692,11 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
         });
     }
 
+    private void WarnOfDelivery(string message)
+    {
+        lock (_lockObject) _progressLog.Warn($"{LogPrefix} {message}");
+    }
+
     // A preview builds every delivery script and runs none of them, on the main command.
     private void DeliverTableDataPreview(IDbCommand command)
     {
@@ -715,6 +721,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
             ProgressLogError = SafeProgressLogError,
             RecordDowngrade = (type, name) => ChangeAudit?.Record(type, name, "downgraded", target: AuditTarget),
             RecordDelivery = RecordDataDelivery,
+            WarningLog = WarnOfDelivery,
             WhatIf = true
         });
     }

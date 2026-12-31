@@ -296,6 +296,174 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero, "an empty list is a list, and this delivery deletes");
     }
 
+    // A row without its key matched no row of the table. On MySQL and MariaDB a deleting delivery then emptied it, at exit 0.
+    [Test]
+    public void ARowWithoutItsKey_IsRefusedInPreviewAndDeploy_AndTheTableKeepsItsRow()
+    {
+        DeployWithOneRow();
+        foreach (var (content, encoding, says) in new[]
+                 {
+                     ("[{},{}]", "Json", Platform == Platform.SqlServer ? "has no column at all in row 1 and in 1 more" : "holds 2 row(s), and none of them has a column"),
+                     ("[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]", "Json", "has no value for 'id' (missing or null), which its rows are matched by and which cannot be NULL, in row 2"),
+                     ("[{\"id\":null,\"u\":5,\"n\":9}]", "Json", "has no value for 'id'"),
+                     ("<rows><row/><row/></rows>", "Xml", "has no column at all in row 1 and in 1 more"),
+                     ("<rows><row><c n=\"id\">1</c><c n=\"n\">9</c></row><row><c n=\"n\">2</c></row></rows>", "Xml", "has no value for 'id'"),
+                 })
+            foreach (var mergeType in new[] { "Insert/Update", "Insert/Update/Delete" })
+            {
+                WriteTables(mergeType, content, $", \"ContentEncoding\": \"{encoding}\"");
+                foreach (var whatIf in new[] { true, false })
+                {
+                    var run = Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                    Assert.That(RowsStored(), Is.EqualTo("1 row(s), row 1 is u=1 n=1"), $"{content}, {mergeType}, whatIf {whatIf}");
+                    Assert.That(run.Log, Has.Some.Contains("row.tabledata").And.Contains(says), $"{content}, {mergeType}, whatIf {whatIf}");
+                }
+            }
+    }
+
+    [Test]
+    public void AGeneratedScriptWithARowWithoutItsKey_IsRefused_AndTheTableKeepsItsRow([Values] bool tokenized, [Values] bool ofAnEarlierRelease,
+        [Values("[{},{}]", "[{\"id\":1,\"u\":5,\"n\":9},{\"u\":6,\"n\":2}]")] string data)
+    {
+        var refused = DeployGeneratedScript(tokenized, isXml: false, TwoRows, expectSuccess: false, text =>
+            {
+                // MariaDB before 10.6 is given the numbers as strings.
+                var edited = Regex.Replace(text, @"\[\{""id"".*?\}\]", data);
+                Assert.That(edited, Is.Not.EqualTo(text), "setup: the script holds the rows");
+                return edited;
+            },
+            editScript: script => ofAnEarlierRelease ? Regex.Replace(script, @"/\*ss-content-keys:[^*]+\*/", "") : script);
+        var afterDeploy = RowsStored();
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+
+        var says = Does.Contain("Unable to quench").And.Contain("No row was changed.").And.Match("has no column at all in row 1|none of them has a column|has no value for 'id'.* in row 2");
+        Assert.Multiple(() =>
+        {
+            Assert.That(afterDeploy, Is.EqualTo("1 row(s), row 1 is u=1 n=1"));
+            Assert.That(refused.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", refused.Log));
+            Assert.That(preview.Log.Where(l => l != null), Has.Some.Matches(says), string.Join("\n", preview.Log));
+        });
+    }
+
+    // Xml, and SQL Server's Json, leave a NULL out, so there such a file can be right: it is delivered, with a warning.
+    [Test]
+    public void RowsWithoutAColumn_ForATableOfNullableColumns([Values("Json", "Xml")] string encoding)
+    {
+        var refused = encoding == "Json" && Platform != Platform.SqlServer;
+        DeployWithOneRow();
+        void Write(string rows)
+        {
+            WriteFile("Tables", "loose.json", $$"""
+                { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ]
+                  {{(rows == null ? "" : $$""", "DataDelivery": { "ContentFile": "loose.tabledata", "MergeType": "Insert/Update/Delete", "MatchColumns": "a", "ContentEncoding": "{{encoding}}" }""")}} }
+                """);
+            if (rows != null) WriteFile("", "loose.tabledata", rows);
+        }
+        Write(null);
+        Deploy();
+        Exec($"INSERT INTO {Table("loose")} (a, b) VALUES (1, 1)");
+        try
+        {
+            Write(encoding == "Json" ? "[{},{}]" : "<rows><row/><row/></rows>");
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: !refused, whatIf: whatIf, deliverData: true, updateTables: false);
+
+                Assert.That(run.Log.Where(l => l != null), refused ? Has.Some.Contains("loose.tabledata").And.Contains("holds 2 row(s), and none of them has a column")
+                    : Has.Exactly(1).StartsWith("WARN ").And.Contains("loose.tabledata").And.Contains("has no column in any of its rows"), $"whatIf {whatIf}: {string.Join("\n", run.Log)}");
+                if (refused || whatIf) Assert.That(Count($"SELECT COUNT(*) FROM {Table("loose")} WHERE a = 1 AND b = 1"), Is.EqualTo(1), $"whatIf {whatIf}");
+            }
+            if (refused) return;
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("loose")} WHERE a = 1"), Is.Zero, "the delivery deletes");
+        }
+        finally
+        {
+            Exec($"DROP TABLE {Table("loose")}");
+        }
+    }
+
+    // The server fills such a key on MySQL and MariaDB. The MERGE of the others compares it, and failed on a column its source does not have.
+    [Test]
+    public void AFileWithoutTheKeyTheServerFills_IsDeliveredOnTheMySqlFamily_AndRefusedElsewhere([Values] bool generated)
+    {
+        var delivered = Platform.GetBasePlatform() == Platform.MySQL;
+        var key = !generated ? "\"DataType\": \"INT\", \"Default\": \"7\"" : Platform switch
+        {
+            Platform.SqlServer => "\"DataType\": \"INT IDENTITY(7, 1)\"",
+            Platform.PostgreSQL => "\"DataType\": \"SERIAL\"",
+            _ => "\"DataType\": \"INT\", \"AutoIncrement\": true"
+        };
+        DeployWithOneRow();
+        void Write(string delivery) => WriteFile("Tables", "keyed.json", $$"""
+            { {{Identity("keyed")}}, "Columns": [ { "Name": "k", {{key}}, "Nullable": false }, { "Name": "w", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("keyed")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "k" } ]{{delivery}} }
+            """);
+        // A preview of a table that is not there yet does not know what the server fills.
+        Write("");
+        Deploy();
+        Write(""", "DataDelivery": { "ContentFile": "keyed.tabledata", "MergeType": "Insert/Update" }""");
+        WriteFile("", "keyed.tabledata", "[{\"w\":5}]");
+        try
+        {
+            foreach (var whatIf in new[] { true, false })
+            {
+                var run = Deploy(expectSuccess: delivered, whatIf: whatIf, deliverData: true);
+
+                if (!delivered) Assert.That(run.Log, Has.Some.Contains("keyed.tabledata").And.Contains("has no value for 'k'"), $"whatIf {whatIf}: {string.Join("\n", run.Log)}");
+            }
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("keyed")} WHERE k > 0 AND w = 5"), Is.EqualTo(delivered ? 1 : 0));
+        }
+        finally
+        {
+            Exec($"DROP TABLE IF EXISTS {Table("keyed")}");
+        }
+    }
+
+    // Rows of one key that match no row of the table are all new. Without an index on the key, MariaDB 10.2 looked at the refusal before the match.
+    [Test]
+    public void TwoRowsOfOneKeyThatIsNotInTheTable_AreBothDelivered()
+    {
+        DeployWithOneRow();
+        WriteFile("Tables", "loose.json", $$"""
+            { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ] }
+            """);
+        Deploy();
+        try
+        {
+            Exec($"INSERT INTO {Table("loose")} (a, b) VALUES (1, 1)");
+            WriteFile("Tables", "loose.json", $$"""
+                { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ],
+                  "DataDelivery": { "ContentFile": "loose.tabledata", "MergeType": "Insert/Update", "MatchColumns": "a" } }
+                """);
+            WriteFile("", "loose.tabledata", "[{\"a\":1,\"b\":2},{\"a\":5,\"b\":5},{\"a\":5,\"b\":6}]");
+
+            Deploy(deliverData: true, updateTables: false);
+
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("loose")} WHERE (a = 1 AND b = 2) OR (a = 5 AND b IN (5, 6))"), Is.EqualTo(3));
+        }
+        finally
+        {
+            Exec($"DROP TABLE {Table("loose")}");
+        }
+    }
+
+    // PostgreSQL, MySQL and MariaDB write a NULL out, SQL Server leaves it out: a row is delivered as it was written either way.
+    [Test]
+    public void ARowWithSomeColumnsNull_IsDeliveredAsWritten()
+    {
+        DeployWithOneRow();
+        foreach (var row in new[] { "{\"id\":1,\"u\":null,\"n\":9}", "{\"id\":1,\"n\":9}" })
+        {
+            Exec($"DELETE FROM {Table("row")} WHERE id = 2");
+            Exec($"UPDATE {Table("row")} SET u = 1, n = 1");
+            WriteTables("Insert/Update/Delete", $"[{row},{{\"id\":2,\"u\":6,\"n\":2}}]");
+            Deploy(deliverData: true, updateTables: false);
+
+            Assert.That(RowsStored(), Is.EqualTo("2 row(s), row 1 is u= n=9"), row);
+        }
+    }
+
     // SQL Server stored it as NULL over the bytes already there, or as other bytes, at exit 0.
     [Test]
     public void ABinaryValueThatIsNotBase64_IsRefused_AndTheBytesStay([Values("Json", "Xml")] string encoding)
@@ -846,33 +1014,5 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(run.Log.Any(l => l != null && l.Contains("Error delivering")), Is.EqualTo(!succeeds));
         Assert.That(TriggerStates(), Is.EqualTo(before));
         Assert.That(before, Does.Contain("rfd_on").And.Contain("rfd_off"));
-    }
-
-    // Rows of one key that match no row of the table are all new. Without an index on the key, MariaDB 10.2 looked at the refusal before the match.
-    [Test]
-    public void TwoRowsOfOneKeyThatIsNotInTheTable_AreBothDelivered()
-    {
-        DeployWithOneRow();
-        WriteFile("Tables", "loose.json", $$"""
-            { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ] }
-            """);
-        Deploy();
-        try
-        {
-            Exec($"INSERT INTO {Table("loose")} (a, b) VALUES (1, 1)");
-            WriteFile("Tables", "loose.json", $$"""
-                { {{Identity("loose")}}, "Columns": [ { "Name": "a", "DataType": "INT", "Nullable": true }, { "Name": "b", "DataType": "INT", "Nullable": true } ],
-                  "DataDelivery": { "ContentFile": "loose.tabledata", "MergeType": "Insert/Update", "MatchColumns": "a" } }
-                """);
-            WriteFile("", "loose.tabledata", "[{\"a\":1,\"b\":2},{\"a\":5,\"b\":5},{\"a\":5,\"b\":6}]");
-
-            Deploy(deliverData: true, updateTables: false);
-
-            Assert.That(Count($"SELECT COUNT(*) FROM {Table("loose")} WHERE (a = 1 AND b = 2) OR (a = 5 AND b IN (5, 6))"), Is.EqualTo(3));
-        }
-        finally
-        {
-            Exec($"DROP TABLE {Table("loose")}");
-        }
     }
 }

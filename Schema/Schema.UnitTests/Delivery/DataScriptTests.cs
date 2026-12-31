@@ -242,4 +242,70 @@ public class DataScriptTests
         });
         closed.DidNotReceive().ExecuteNonQuery();
     }
+
+    // How this release and earlier ones write the table a script fills, and the comparison its rows are found by.
+    private static readonly object[] MergeForms =
+    [
+        new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'~';\r\nMERGE INTO [s].[t]]x] AS Target\r\nUSING (\r\n  SELECT [id]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n [id] INT)\r\n) AS Source\r\nON Source.[id] = Target.[id]\r\n WHEN NOT MATCHED BY SOURCE THEN\r\n   DELETE" },
+        new object[] { Platform.SqlServer, "DECLARE @v_json NVARCHAR(MAX) = N'~';\r\nSELECT * INTO #v_ss_Source FROM (\r\n  SELECT [id]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n [id] INT)\r\n) AS Source;\r\nDELETE Target FROM [s].[t]]x] AS Target\r\n WHERE NOT EXISTS (SELECT 1 FROM #v_ss_Source AS Source WHERE Source.[id] = Target.[id]);" },
+        new object[] { Platform.PostgreSQL, "DO $$\nDECLARE\n  v_json JSON = '~';\nBEGIN\nMERGE INTO ONLY \"s\".\"t]x\" AS \"Target\"\nUSING (WITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT 1) AS \"Source\"\nON \"Source\".\"id\" = \"Target\".\"id\"\nEND $$;" },
+        new object[] { Platform.PostgreSQL, "WITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT 1; DELETE FROM \"s\".\"t]x\" AS \"Target\" WHERE NOT EXISTS (SELECT 1 FROM (WITH my_tables(arr) AS (VALUES('~'::JSON)) SELECT 1) AS \"DeleteSource\"\n    WHERE \"DeleteSource\".\"id\" = \"Target\".\"id\");\nDELETE FROM \"s\".\"t]x\" AS \"Target\"" },
+        new object[] { Platform.MySQL, "SET @json_data = '~';\nINSERT INTO `s`.`t]x` (`id`, `w`)\nSELECT jt.`id`, jt.`w` FROM JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (`id` INT PATH '$.id')) AS jt\nON DUPLICATE KEY UPDATE `w` = jt.`w`;\nINSERT INTO `_ss_merge_keys` (`id`) SELECT 1;\nDELETE Target FROM `s`.`t]x` Target\nLEFT JOIN `_ss_merge_keys` K\n  ON Target.`id` = K.`id`\nWHERE K.`id` IS NULL;" },
+        new object[] { Platform.MySQL, "SET @json_data = '~';\nINSERT IGNORE INTO `s`.`t]x` (`id`, `w`)\nSELECT jt.`id`, jt.`w` FROM JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (`id` INT PATH '$.id')) AS jt;" },
+        new object[] { Platform.MariaDb, "SET @json_data = '~';\nUPDATE JSON_TABLE(\n  @json_data,\n  '$[*]' COLUMNS (`id` INT PATH '$.id')) AS jt\nSTRAIGHT_JOIN `s`.`t]x` Target\n  ON CONVERT(Target.`id` USING utf8mb4) COLLATE utf8mb4_unicode_ci = CONVERT(jt.`id` USING utf8mb4) COLLATE utf8mb4_unicode_ci\n SET Target.`w` = jt.`w`;\nINSERT INTO `s`.`t]x` (`id`, `w`) SELECT 1;" },
+    ];
+
+    [TestCaseSource(nameof(MergeForms))]
+    public void Check_RefusesARowWithoutItsKey_InEveryFormOfScript(Platform platform, string script)
+    {
+        List<(string, bool, bool)> table = [("id", true, true), ("w", true, false)];
+        void Run(string data, bool preview) => DataScript.Check(OnTable(platform, table), platform, @"C:\p\Populate t.sql", [script.Replace("~", data)], preview);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var preview in new[] { true, false })
+            {
+                Assert.That(() => Run("[{\"id\":1,\"w\":2},{\"w\":3}]", preview),
+                    Throws.TypeOf<DataException>().With.Message.EqualTo("The data in Populate t.sql has no value for 'id' (missing or null), which its rows are matched by and which cannot be NULL, in row 2. Generate the script again from the table. No row was changed."));
+                Assert.That(() => Run("[{},{}]", preview), Throws.TypeOf<DataException>().With.Message.Contains("column").And.Message.EndsWith("No row was changed."));
+                Assert.DoesNotThrow(() => Run("[{\"id\":1},{\"id\":3,\"w\":null}]", preview), "w is not what a row is found by");
+                Assert.That(() => Run("[{\"w\":1},{\"w\":3}]", preview), platform.GetBasePlatform() == Platform.MySQL ? Throws.Nothing : Throws.TypeOf<DataException>().With.Message.Contains("'id' (missing or null)"), "the server fills id");
+            }
+        });
+    }
+
+    [Test]
+    public void Check_WarnsOfRowsWithoutAColumn_WhereTheyCanBeRight([Values] bool deletes)
+    {
+        var script = ((string)((object[])MergeForms[0])[1]).Replace("~", "[{},{}]");
+        if (!deletes) script = script.Replace(" WHEN NOT MATCHED BY SOURCE THEN\r\n   DELETE", "");
+
+        var warnings = DataScript.Check(OnTable(Platform.SqlServer, [("id", false, false)]), Platform.SqlServer, "Populate t.sql", [script]);
+
+        Assert.That(warnings, deletes ? Has.Count.EqualTo(1).And.Some.StartsWith("The data in Populate t.sql has no column in any of its rows") : Is.Empty);
+    }
+
+    private static IDbCommand OnTable(Platform platform, IReadOnlyList<(string Name, bool NotNull, bool Filled)> columns)
+    {
+        var command = Substitute.For<IDbCommand>();
+        command.Parameters.Returns(Substitute.For<IDataParameterCollection>());
+        command.ExecuteScalar().Returns(_ => command.CommandText switch
+        {
+            "SELECT VERSION()" => platform == Platform.MariaDb ? "10.6.28-MariaDB" : "8.0.36",
+            "SHOW server_version_num" => "160000",
+            { } sql when sql.Contains("GROUP_CONCAT") => "`id`",
+            _ => 1
+        });
+        command.ExecuteReader().Returns(_ =>
+        {
+            var table = new DataTable();
+            table.Columns.Add("name");
+            table.Columns.Add("notnull", typeof(bool));
+            table.Columns.Add("filled", typeof(bool));
+            if (command.CommandText.Contains("GeneratedAlwaysType") || command.CommandText.Contains("attnotnull") || command.CommandText.Contains("'%auto_increment%'"))
+                foreach (var (name, notNull, filled) in columns) table.Rows.Add(name, notNull, filled);
+            return table.CreateDataReader();
+        });
+        return command;
+    }
 }

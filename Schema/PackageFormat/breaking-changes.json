@@ -482,6 +482,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A row without its key is refused",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "content files (.tabledata)",
+      "properties": ["ContentFile", "MatchColumns"],
+      "fingerprint": "A row that leaves out a NOT NULL match column or has null for it, unless, on MySQL and MariaDB, no row has it and the server fills it; a row without a column ({} or <row/>) for a table with a NOT NULL column; on PostgreSQL, MySQL and MariaDB a Json file whose every row is {}. Until 2027.1.0 such a row matched nothing, and a delivery with Insert/Update/Delete could delete the table's rows; from 2027.1.0 the delivery is refused.",
+      "rewrite": "Restore the file from version control, or extract the table again with its key among the columns."
+    },
+    {
+      "release": "Unreleased",
       "entry": "Content that is not a list of rows is refused",
       "packageFormat": true,
       "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],

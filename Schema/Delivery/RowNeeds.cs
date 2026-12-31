@@ -1,0 +1,108 @@
+// Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
+
+using System;
+using System.Collections.Generic;
+using System.Data;
+using System.Globalization;
+using System.Linq;
+using Schema.Domain;
+using Schema.Utility;
+
+namespace Schema.Delivery;
+
+/// <summary>
+/// What a table asks of each row delivered to it. A row without its key was read as one whose key is NULL: it matched nothing,
+/// so a deleting delivery removed the rows it stood for, or the server gave it a new key at each deploy.
+/// </summary>
+/// <param name="NotNull">The columns that hold no NULL and that the server does not compute.</param>
+/// <param name="Filled">Those of them the server can fill when no row has a value: an identity, or a column with a default.</param>
+/// <param name="Match">The columns the delivery finds a row by.</param>
+internal sealed record RowNeeds(HashSet<string> NotNull, HashSet<string> Filled, IReadOnlyCollection<string> Match)
+{
+    /// <summary>The server has the table.</summary>
+    internal bool Exists { get; init; }
+
+    internal static RowNeeds None() => new(Names([]), Names([]), []);
+
+    private static HashSet<string> Names(IEnumerable<string> names) => names.ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>As the server has the table; nothing is asked where it does not have it.</summary>
+    /// <param name="schemaOrDb">Null or empty for the one the session is in.</param>
+    /// <param name="match">Reads the match columns, by the columns that hold no NULL; asked only of a table that has some.</param>
+    internal static RowNeeds OnServer(Platform platform, IDbCommand command, string schemaOrDb, string tableName, Func<IReadOnlyCollection<string>> match)
+    {
+        var needs = None();
+        if (command == null) return needs;
+        MergeScriptHelper.BindIdentifierParameters(command, ("@schema", Identifier.Unwrap((schemaOrDb ?? "").Trim(), platform)), ("@table", Identifier.Unwrap(tableName.Trim(), platform)));
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            // Hidden columns are the server's own, and so are a rowversion and the period of a temporal table.
+            Platform.SqlServer => """
+SELECT c.[name], CAST(1 - c.is_nullable AS BIT), CAST(CASE WHEN c.is_identity = 1 OR c.default_object_id <> 0 THEN 1 ELSE 0 END AS BIT)
+  FROM sys.columns c
+ WHERE c.[object_id] = OBJECT_ID(CASE WHEN @schema = N'' THEN N'' ELSE QUOTENAME(@schema) + N'.' END + QUOTENAME(@table))
+   AND c.is_computed = 0 AND c.system_type_id <> 189
+   AND ISNULL(COLUMNPROPERTY(c.[object_id], c.[name], 'GeneratedAlwaysType'), 0) = 0
+   AND ISNULL(COLUMNPROPERTY(c.[object_id], c.[name], 'IsHidden'), 0) = 0
+""",
+            Platform.PostgreSQL => """
+SELECT a.attname, a.attnotnull, a.atthasdef OR a.attidentity <> ''
+  FROM pg_attribute a
+ WHERE a.attrelid = to_regclass(CASE WHEN @schema = '' THEN '' ELSE quote_ident(@schema) || '.' END || quote_ident(@table))
+   AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+""",
+            _ => $"""
+SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHEN c.EXTRA LIKE '%auto_increment%' OR c.EXTRA LIKE '%DEFAULT_GENERATED%' OR c.COLUMN_DEFAULT IS NOT NULL THEN 1 ELSE 0 END
+  FROM INFORMATION_SCHEMA.COLUMNS c
+ WHERE {MySqlNameMatch.Folded("c.TABLE_SCHEMA", "COALESCE(NULLIF(@schema, ''), DATABASE())")} AND {MySqlNameMatch.Folded("c.TABLE_NAME", "@table")}
+   AND (c.GENERATION_EXPRESSION IS NULL OR c.GENERATION_EXPRESSION = '')
+"""
+        };
+        var exists = false;
+        using (var reader = command.ExecuteReader())
+            while (reader.Read())
+            {
+                exists = true;
+                if (!Convert.ToBoolean(reader.GetValue(1), CultureInfo.InvariantCulture)) continue;
+                needs.NotNull.Add(reader.GetString(0));
+                if (Convert.ToBoolean(reader.GetValue(2), CultureInfo.InvariantCulture)) needs.Filled.Add(reader.GetString(0));
+            }
+        command.Parameters.Clear();
+        return needs with { Exists = exists, Match = needs.NotNull.Count == 0 ? [] : match() };
+    }
+
+    /// <summary>What to warn of before a delivery that deletes: rows without a column are all it has, and the table holds rows. Null when there is nothing.</summary>
+    /// <remarks>Such a file can be right: Xml, and SQL Server's Json, leave a NULL out, so a row of NULLs is written without a column.</remarks>
+    internal string EmptyRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string content, bool isXml)
+    {
+        if (!Exists || !DeliveredContent.IsOnlyEmptyRows(content, isXml)) return null;
+        var name = string.Join(".", new[] { schemaOrDb, tableName }.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => Quoted(platform, Identifier.Unwrap(n.Trim(), platform))));
+        command.CommandText = $"SELECT CASE WHEN EXISTS (SELECT 1 FROM {name}) THEN 1 ELSE 0 END";
+        return Convert.ToInt32(command.ExecuteScalar(), CultureInfo.InvariantCulture) == 0 ? null
+            : "has no column in any of its rows, so the delivery replaces the table's rows with rows of NULLs. If the table's rows are not all NULL, restore the file from version control, or extract the table again.";
+    }
+
+    private static string Quoted(Platform platform, string name)
+    {
+        var escaped = Identifier.EscapeDelimited(name, platform);
+        return platform.GetBasePlatform() switch { Platform.SqlServer => $"[{escaped}]", Platform.PostgreSQL => $"\"{escaped}\"", _ => $"`{escaped}`" };
+    }
+
+    /// <summary>
+    /// What a preview goes by. The run may still make a declared column nullable, or create the table: then only a match column the package
+    /// names is asked for, and only of a row where another row has it, since the package does not say here what the server would fill.
+    /// </summary>
+    internal static RowNeeds ForPreview(Platform platform, IReadOnlyCollection<IDeliverableColumn> columns, string matchColumns, RowNeeds onServer)
+    {
+        var declared = (columns ?? []).ToLookup(c => c.Nullable, c => Identifier.Unwrap(c.Name.Trim(), platform));
+        if (onServer.Exists)
+            return onServer with { NotNull = Names(onServer.NotNull.Except(declared[true], StringComparer.OrdinalIgnoreCase)) };
+        var match = Columns(matchColumns, platform);
+        var needed = Names(match.Intersect(declared[false], StringComparer.OrdinalIgnoreCase));
+        return new RowNeeds(needed, needed, match);
+    }
+
+    /// <summary>The names in a list of match columns, without the mark of one compared NULL-safely.</summary>
+    internal static List<string> Columns(string matchColumns, Platform platform) =>
+        [.. Identifier.SplitDelimitedList(matchColumns ?? "", platform).Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), platform)).Where(k => k.Length > 0)];
+}

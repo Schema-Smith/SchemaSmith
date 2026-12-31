@@ -835,8 +835,12 @@ The XML row shape is a documented, stable contract -- one `<c>` element per colu
 - A blank file is refused in both.
 - A row must not have a value for a column whose type a delivery cannot write: `sql_variant` on SQL Server, and `tsvector`, `tsquery`, `money`, `box`, `circle`, `line`, `lseg`, `path` and composite types on PostgreSQL. `null` is accepted. Set such a column in a script. A value for a `rowversion` or computed column is ignored, because the server fills it.
 - A value for a binary column is a string of Base64, as an encoder writes it. Line breaks and spaces in it are ignored. Anything else is refused: `0x1234`, a value cut short, a number. `0x123456` happens to be valid Base64 as well, so it is stored as the six bytes it decodes to, not as three.
+- Every row has a value for each match column that is `NOT NULL`. The match columns are those of `MatchColumns`, or the key SchemaQuench detects. On MySQL and MariaDB a column the server fills (`AUTO_INCREMENT`, a default) may be left out, if every row leaves it out; each row is then a new one.
+- A row has at least one column (not `{}` or `<row/>`) when the table has a `NOT NULL` column. When every column is nullable, such a row can be right, because SQL Server's JSON and every engine's XML leave a `NULL` out. It is then delivered as a row of `NULL`s. PostgreSQL, MySQL and MariaDB write a `NULL` out in JSON, so there a `Json` file with nothing but `{}` rows is refused for any table.
 
-A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, an alias type or a domain, which only the server knows.
+When every row is without a column and the delivery is `Insert/Update/Delete`, SchemaQuench warns if the table has rows, because they are replaced with rows of `NULL`s.
+
+A preview (`--WhatIf`) reports the same. `--Validate` does too, except for a composite type, an alias type or a domain, and for a row without its key or without any column, where only the server knows the table.
 
 You don't have to hand-author this shape: `DataTongs --DeliveryEncoding=Xml` extracts a table's data directly in it and stamps `"ContentEncoding": "Xml"` on the delivery for you, on every source engine (see [DataTongs](datatongs.md#delivery-encoding-xml-for-legacy-sql-server)) -- SQL Server extracts XML natively, and PostgreSQL/MySQL/MariaDB convert their normal JSON extraction into the identical shape.
 

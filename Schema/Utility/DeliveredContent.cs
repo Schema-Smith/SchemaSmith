@@ -9,6 +9,7 @@ using System.Xml;
 using System.Xml.Linq;
 using Newtonsoft.Json.Linq;
 using Schema.Delivery;
+using Schema.Domain;
 
 namespace Schema.Utility;
 
@@ -73,6 +74,49 @@ internal static class DeliveredContent
             : $"has a value for the binary column '{wrong.Column}' that is not Base64, in row {wrong.Row}{(wrong.More == 0 ? "" : $" and in {wrong.More} more")}. " +
               "Binary values are written as Base64, not as 0x and hexadecimal digits.";
     }
+
+    /// <summary>
+    /// What is wrong with the rows for the table they go to, as <see cref="ShapeProblem"/> says it: rows without a column, or a row without a
+    /// value for a column it is found by. Null when there is nothing.
+    /// </summary>
+    /// <param name="content">Content that is a list of rows.</param>
+    internal static string RowProblem(string content, bool isXml, Platform platform, RowNeeds needs, bool inScript = false)
+    {
+        var rows = RowKeys(content.TrimStart('\uFEFF').Trim(), isXml);
+        if (rows.Count == 0) return null;
+        var after = $" {(inScript ? "Generate the script again from the table" : "Restore the file from version control, or extract the table again")}.";
+        // Only Xml, and SQL Server's Json, leave a NULL out. The others write it, so there a row without a column was never read from a table.
+        if (!isXml && platform.GetBasePlatform() != Platform.SqlServer && rows.TrueForAll(r => r.Named == 0))
+            return $"holds {rows.Count} row(s), and none of them has a column.{after}";
+        if (needs.NotNull.Count == 0) return null;
+        if (Where(rows, r => r.Named == 0) is { } empty)
+            return $"has no column at all {empty}, and the table has columns that cannot be NULL.{after}";
+        foreach (var column in needs.Match.Where(needs.NotNull.Contains))
+        {
+            // Left out of every row, the server fills it and every row is new. The MERGE of the other engines fails on a column its source lacks.
+            if (platform.GetBasePlatform() == Platform.MySQL && needs.Filled.Contains(column) && !rows.Exists(r => r.Carried.Contains(column))) continue;
+            if (Where(rows, r => !r.Carried.Contains(column)) is { } missing)
+                return $"has no value for '{column}' (missing or null), which its rows are matched by and which cannot be NULL, {missing}.{after}";
+        }
+        return null;
+    }
+
+    /// <summary>True when there are rows and none of them has a column: each is delivered as a row of NULLs.</summary>
+    internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content.TrimStart('\uFEFF').Trim(), isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
+
+    private static string Where(List<(int Named, HashSet<string> Carried)> rows, Predicate<(int Named, HashSet<string> Carried)> wrong)
+    {
+        var first = rows.FindIndex(wrong);
+        var more = first < 0 ? 0 : rows.FindAll(wrong).Count - 1;
+        return first < 0 ? null : $"in row {first + 1}{(more == 0 ? "" : $" and in {more} more")}";
+    }
+
+    // For each row, how many columns it names, and which of them it has a value for: a null for a key is no key either.
+    private static List<(int Named, HashSet<string> Carried)> RowKeys(string text, bool isXml) => isXml
+        ? [.. XDocument.Load(new StringReader(text), LoadOptions.PreserveWhitespace).Root!.Elements().Select(r => r.Elements().Select(c => (string)c.Attribute("n")).ToList()).Select(n => (n.Count, Set(n)))]
+        : [.. JsonText.ParseArray(text).Cast<JObject>().Select(r => (r.Count, Set(r.Properties().Where(p => p.Value.Type != JTokenType.Null).Select(p => p.Name))))];
+
+    private static HashSet<string> Set(IEnumerable<string> names) => names.ToHashSet(StringComparer.OrdinalIgnoreCase);
 
     // Each row's values with the name of their column; the text is null for a Json value that is not a string.
     private static IEnumerable<IEnumerable<(string Column, string Text)>> Values(string text, bool isXml) => isXml

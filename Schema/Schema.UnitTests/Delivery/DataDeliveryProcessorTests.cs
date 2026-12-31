@@ -2519,4 +2519,59 @@ public class DataDeliveryProcessorTests
         Assert.That(delivered, Is.Not.Null, string.Join("\n", _logs));
         return delivered;
     }
+
+    // Every row's key was read as NULL, so a deleting delivery kept none of the table's rows.
+    [Test]
+    public void DeliverTables_ARowWithoutItsKey_IsRefusedBeforeAnyStatement([Values] bool whatIf, [Values(null, "Id")] string matchColumns)
+    {
+        var context = ContextWithColumns("[{\"Id\":1},{\"Name\":\"b\"}]", matchColumns, whatIf, idNotNull: true);
+
+        Assert.Throws<InvalidOperationException>(() => new DataDeliveryProcessor().DeliverTables(context));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(_executedScripts, Is.Empty);
+            Assert.That(_logs, Has.Some.StartsWith("ERROR:").And.Contains("Config").And.Contains("data.json' has no value for 'Id'").And.Contains("in row 2").And.Contains("extract the table again"), string.Join(" | ", _logs));
+            Assert.That(_logs, Has.None.Contains("Would DELIVER"));
+        });
+    }
+
+    [Test]
+    public void DeliverTables_RowsWithoutAColumn_ForATableOfNullableColumns_AreDeliveredWithAWarning([Values] bool whatIf)
+    {
+        var context = ContextWithColumns("[{},{}]", "Id", whatIf, idNotNull: false);
+        var warnings = new List<string>();
+        context.WarningLog = warnings.Add;
+
+        new DataDeliveryProcessor().DeliverTables(context);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(warnings, Has.Count.EqualTo(1).And.Some.Contains("data.json' has no column in any of its rows"));
+            Assert.That(_executedScripts, Has.Count.EqualTo(whatIf ? 0 : 1));
+        });
+    }
+
+    private DataDeliveryContext ContextWithColumns(string content, string matchColumns, bool whatIf, bool idNotNull)
+    {
+        var context = MakeContext([new TestTable
+        {
+            Name = "Config", Schema = "dbo", DeliverableColumns = [new TestColumn { Name = "Id", Nullable = !idNotNull }, new TestColumn { Name = "Name", Nullable = true }],
+            DataDeliveries = [new DataDelivery { MergeType = "Insert/Update/Delete", ContentFile = "data.json", MatchColumns = matchColumns }]
+        }]);
+        context.WhatIf = whatIf;
+        context.ReadFileContent = _ => content;
+        _mockCommand.ExecuteReader().Returns(_ =>
+        {
+            var columns = new System.Data.DataTable();
+            columns.Columns.Add("name");
+            columns.Columns.Add("notnull", typeof(bool));
+            columns.Columns.Add("filled", typeof(bool));
+            if (!(_lastSql ?? "").Contains("GeneratedAlwaysType")) return new System.Data.DataTable().CreateDataReader();
+            columns.Rows.Add("Id", idNotNull, false);
+            columns.Rows.Add("Name", false, false);
+            return columns.CreateDataReader();
+        });
+        return context;
+    }
 }

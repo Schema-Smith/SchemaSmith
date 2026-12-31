@@ -72,11 +72,13 @@ internal static class GeneratedScriptContent
     /// <exception cref="DataException">Names the file that holds the data and what is wrong with it.</exception>
     /// <param name="preview">A preview resolves no query token, so data that still holds a token is left to the deploy.</param>
     /// <param name="misreadingMySql">The version of a MySQL server whose JSON_TABLE misreads a null, for a script that is sent as written; null otherwise.</param>
-    internal static void RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null)
+    /// <param name="command">A command in the target database, to read the table a script fills; without one its rows are not held to the table's key.</param>
+    /// <returns>What to warn of, one text each.</returns>
+    internal static IReadOnlyList<string> RefuseUndeliverable(Platform platform, string scriptPath, IReadOnlyCollection<string> batches, bool preview = false, string misreadingMySql = null, IDbCommand command = null)
     {
         var (data, rowSource) = Released[platform.GetBasePlatform()];
         if (!batches.Any(b => rowSource.IsMatch(b))) data = MarkedLiteral;
-        var literals = new List<(string Content, Mark Mark)>();
+        var literals = new List<(string Content, Mark Mark, int At)>();
         var statements = new StringBuilder();
         foreach (var batch in batches)
         {
@@ -88,14 +90,15 @@ internal static class GeneratedScriptContent
                 (var content, from) = Literal(batch, match.Index + match.Length, platform.GetBasePlatform() == Platform.MySQL);
                 literals.Add((content, match.Groups["mark"] is { Success: true, Value: var written }
                     ? JsonConvert.DeserializeObject<Mark>(Encoding.UTF8.GetString(Convert.FromBase64String(written)), JsonText.Settings())
-                    : null));
+                    : null, statements.Length));
             }
             statements.Append(batch, from, batch.Length - from).Append('\n');
         }
-        if (literals.Count == 0) return;
+        if (literals.Count == 0) return [];
         var types = TypesRead(platform, statements.ToString());
         var keysRead = misreadingMySql == null ? null : JsonTablePath.Matches(statements.ToString()).Select(m => KeyOf(m.Groups["key"].Value)).ToHashSet(StringComparer.Ordinal);
-        foreach (var (content, mark) in literals.Where(l => !preview || !Token.IsMatch(l.Content)))
+        var warnings = new List<string>();
+        foreach (var (content, mark, at) in literals.Where(l => !preview || !Token.IsMatch(l.Content)))
         {
             var file = mark is { File: { } named } ? named : Path.GetFileName(scriptPath);
             var isXml = content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<');
@@ -107,7 +110,55 @@ internal static class GeneratedScriptContent
                 throw new DataException($"{source} {misread}, and the script reads it with JSON_TABLE, which on MySQL {misreadingMySql} does not read a Json null as NULL: " +
                                         "a text column would get the text 'null' (MySQL fixed it in 8.0.21). No row was changed. Generate the script again with this release's DataTongs.");
             if (mark is { } known) ContentKeys.RefuseMisspelled(content, isXml, known.Columns, known.OtherKeys, file);
+
+            var next = literals.Where(l => l.At > at).Select(l => l.At).DefaultIfEmpty(statements.Length).Min();
+            var ownStatements = statements.ToString(at, next - at);
+            var (schema, table) = FilledTable(platform, ownStatements);
+            var needs = table == null ? RowNeeds.None() : RowNeeds.OnServer(platform, command, schema, table, () => MatchedColumns(platform, command, schema, table, ownStatements));
+            if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)
+                throw new DataException($"{source} {keyless} No row was changed.");
+            if (DeletesRows.IsMatch(ownStatements) && needs.EmptyRowsWarning(platform, command, schema, table, content, isXml) is { } emptied && !warnings.Contains($"{source} {emptied}"))
+                warnings.Add($"{source} {emptied}");
         }
+        return warnings;
+    }
+
+    private static readonly Regex DeletesRows = Pattern(@"\bDELETE (Target )?FROM |\bWHEN NOT MATCHED BY SOURCE\b[^\r\n]* THEN");
+
+    // The statement that writes the rows, and the comparison that finds a row by a column, in every release's spelling.
+    private static readonly Dictionary<Platform, (Regex Table, Regex Match)> Target = new()
+    {
+        [Platform.SqlServer] = (FilledBy(@"\[(?<~>([^\]]|\]\])+)\]"), Pattern(@"\bSource\.\[(?<name>([^\]]|\]\])+)\] = Target\.\[")),
+        [Platform.PostgreSQL] = (FilledBy(@"""(?<~>([^""]|"""")+)"""), Pattern(@"""(Delete)?Source""\.""(?<name>([^""]|"""")+)"" = ""Target""\.""")),
+        [Platform.MySQL] = (FilledBy("`(?<~>([^`]|``)+)`"), Pattern(@"\b(WHERE|AND|ON)\s+\(?(CONVERT\()?Target\.`(?<name>([^`]|``)+)`[^`=<>\r\n]* = (CONVERT\()?(jt|K)\.`")),
+    };
+
+    private static Regex FilledBy(string name) =>
+        Pattern($@"\b(MERGE INTO|INSERT INTO|INSERT IGNORE INTO|DELETE (Target )?FROM) (ONLY )?(?!`_ss_)({name.Replace("~", "schema")}\.)?{name.Replace("~", "table")}");
+
+    private static (string Schema, string Table) FilledTable(Platform platform, string statements)
+    {
+        var filled = Target[platform.GetBasePlatform()].Table.Match(statements);
+        return filled.Success ? (Unescaped(platform, filled.Groups["schema"].Value), Unescaped(platform, filled.Groups["table"].Value)) : (null, null);
+    }
+
+    // A script that lets MySQL find the row itself (ON DUPLICATE KEY UPDATE, INSERT IGNORE) compares nothing: there it is the primary key.
+    private static List<string> MatchedColumns(Platform platform, IDbCommand command, string schema, string table, string statements)
+    {
+        var compared = Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (compared.Count > 0 || platform.GetBasePlatform() != Platform.MySQL) return compared;
+        if (string.IsNullOrEmpty(schema))
+        {
+            command.CommandText = "SELECT DATABASE()";
+            schema = command.ExecuteScalar()?.ToString() ?? "";
+        }
+        return RowNeeds.Columns(MergeScriptHelper.GetKeyColumns(platform, command, schema, table), platform);
+    }
+
+    private static string Unescaped(Platform platform, string name)
+    {
+        var quote = platform.GetBasePlatform() switch { Platform.SqlServer => "]", Platform.PostgreSQL => "\"", _ => "`" };
+        return name.Replace(quote + quote, quote);
     }
 
     // A member of a JSON path in a string literal: name, or "a name" with its own escapes.

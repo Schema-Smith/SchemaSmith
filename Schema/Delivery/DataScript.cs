@@ -41,11 +41,11 @@ public static class DataScript
             if (MergeScriptHelper.JsonTableMisreadsScalarsMySql(version) && !batches.Any(b => b.Contains(MergeScriptHelper.TypedRowSourceOpenMySql, StringComparison.Ordinal)))
                 misreading = version;
         }
-        GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading);
-        if (platform.GetBasePlatform() != Platform.PostgreSQL) return [];
+        var emptied = GeneratedScriptContent.RefuseUndeliverable(platform, name, batches, preview, misreading, command);
+        if (platform.GetBasePlatform() != Platform.PostgreSQL) return emptied;
         var (cannotDeliver, warning) = MergeScriptHelper.OlderSwitchesPostgreSql(command, name, batches);
         if (cannotDeliver != null) throw new InvalidOperationException(cannotDeliver);
-        return warning == null ? [] : [warning];
+        return warning == null ? emptied : [.. emptied, warning];
     }
 
     /// <summary>The text to send for one batch. Call it just before sending: it can read the columns of the table the batch fills.</summary>

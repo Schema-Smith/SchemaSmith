@@ -34,6 +34,9 @@ public class DataDeliveryContext
     /// </summary>
     public Action<string> RecordDelivery { get; set; }
     public Action<string> ProgressLogError { get; set; }
+
+    /// <summary>Logs what a delivery should be looked at for although it goes ahead; the run counts it as a warning.</summary>
+    public Action<string> WarningLog { get; set; }
     public bool WhatIf { get; set; }
 
     /// <summary>

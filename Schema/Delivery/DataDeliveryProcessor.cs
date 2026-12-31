@@ -230,6 +230,14 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {lost}");
                         continue;
                     }
+                    var needs = NeedsOf(context, table, delivery, content);
+                    if (DeliveredContent.RowProblem(content, IsXml(delivery), gateTokenPlatform, needs) is { } keyless)
+                    {
+                        contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {keyless}");
+                        continue;
+                    }
+                    if (Deletes(delivery) && needs.EmptyRowsWarning(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name, content, IsXml(delivery)) is { } emptied)
+                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {emptied}");
                     if (gateTokenPlatform.GetBasePlatform() == Platform.SqlServer && !IsXml(delivery)) content = ContentKeys.WithoutBase64LineBreaks(content, types.Binary);
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
@@ -428,6 +436,23 @@ public class DataDeliveryProcessor : IDataDelivery
     }
 
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+
+    private static bool Deletes(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase);
+
+    private static RowNeeds NeedsOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)
+    {
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
+        var needs = RowNeeds.OnServer(platform, context.Command, schemaOrDb, table.Name, () =>
+        {
+            var keys = string.IsNullOrWhiteSpace(delivery.MatchColumns) ? context.ScriptHelper?.GetKeyColumns(context.Command, schemaOrDb, table.Name) : delivery.MatchColumns;
+            // Without its key in the data, a MySQL delivery finds rows by another unique index the data has whole.
+            var instead = platform.GetBasePlatform() != Platform.MySQL ? null
+                : MergeScriptHelper.KeysMatchedByMySql(context.Command, schemaOrDb, table.Name, keys, content, IsXml(delivery), delivery.Columns);
+            return [.. RowNeeds.Columns(keys, platform).Union(RowNeeds.Columns(instead, platform), StringComparer.OrdinalIgnoreCase)];
+        });
+        return context.WhatIf ? RowNeeds.ForPreview(platform, table.DeliverableColumns, delivery.MatchColumns, needs) : needs;
+    }
 
     // Only a table with references needs them; a key read from the server costs a query.
     private static List<string> MatchColumnNames(DataDeliveryContext context, IDeliverableTable table, IEnumerable<(DataDelivery Delivery, DeliveryContent Content)> deliveries)
