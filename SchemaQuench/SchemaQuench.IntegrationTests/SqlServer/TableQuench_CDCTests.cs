@@ -853,7 +853,7 @@ EXEC sys.sp_cdc_enable_table @source_schema = N'dbo', @source_name = N'CDCToggle
               "Columns": [
                   {"Name": "[Id]", "DataType": "INT IDENTITY(1, 1){{nfr}}", "Nullable": false},
                   {"Name": "[Rg]", "DataType": "UNIQUEIDENTIFIER", "Nullable": true},
-                  {"Name": "[Email]", "DataType": "VARCHAR(20)", "Nullable": true}{{extra}}
+                  {"Name": "[Email]", "DataType": "VARCHAR(20)", "Nullable": true, "DataMaskFunction": ""}{{extra}}
               ]
           }
           """;

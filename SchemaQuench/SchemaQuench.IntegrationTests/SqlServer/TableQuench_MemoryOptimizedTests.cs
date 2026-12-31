@@ -731,6 +731,55 @@ EXEC('ALTER DATABASE [{_db}] ADD FILE (NAME = ''MOD_container'', FILENAME = ''' 
         }
     }
 
+    // SQL Server alters no memory-optimized table inside a transaction, so that table changes outside the one the others have.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void AColumnChangeBesideAMemoryOptimizedTable_IsStillOneTransaction(bool rowsCollide)
+    {
+        var uid = Guid.NewGuid().ToString("N")[..8];
+        string inMemory = $"MOBeside_{uid}", onDisk = $"Disk_{uid}";
+        string Package(string type, string flag) => $$"""
+[ { "Schema": "[dbo]", "Name": "[{{inMemory}}]", "MemoryOptimized": true, "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[F]", "DataType": "{{flag}}", "Nullable": false } ],
+    "Indexes": [ { "Name": "[PK_{{inMemory}}]", "PrimaryKey": true, "Unique": true, "IndexColumns": "[Id]" } ] },
+  { "Schema": "[dbo]", "Name": "[{{onDisk}}]", "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false }, { "Name": "[At]", "DataType": "{{type}}", "Nullable": false } ],
+    "Indexes": [ { "Name": "[PK_{{onDisk}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id],[At]" } ] } ]
+""";
+        using var conn = Open();
+        using var cmd = conn.CreateCommand();
+        cmd.CommandTimeout = 300;
+        string TypeOf(string table, string column)
+        {
+            cmd.CommandText = $"SELECT TYPE_NAME(user_type_id) FROM sys.columns WHERE object_id = OBJECT_ID('dbo.[{table}]') AND name = '{column}'";
+            return cmd.ExecuteScalar()?.ToString();
+        }
+        try
+        {
+            RunTableQuenchProc(cmd, Package("DATETIME2(7)", "INT"), productName: $"MOBeside_{uid}");
+            cmd.CommandText = $"CREATE UNIQUE INDEX [by hand] ON dbo.[{onDisk}] (At); INSERT dbo.[{onDisk}] VALUES (1, '2026-01-01 10:00'), (2, '2026-01-0{(rowsCollide ? 1 : 2)} 11:00')";
+            cmd.ExecuteNonQuery();
+            var before = Indexes(cmd, onDisk);
+
+            var refused = Assert.Catch(() =>
+            {
+                RunTableQuenchProc(cmd, Package("DATE", "BIGINT"), productName: $"MOBeside_{uid}");
+                throw new InvalidOperationException("deployed");
+            });
+            Assert.Multiple(() =>
+            {
+                Assert.That(refused.Message, rowsCollide ? Does.Contain("duplicate key") : Is.EqualTo("deployed"));
+                Assert.That(TypeOf(inMemory, "F"), Is.EqualTo("bigint"));
+                Assert.That(TypeOf(onDisk, "At"), Is.EqualTo(rowsCollide ? "datetime2" : "date"));
+                Assert.That(before, Does.Contain("by hand").And.Contain("PK_"), "set-up");
+                Assert.That(Indexes(cmd, onDisk), Is.EqualTo(before));
+            });
+        }
+        finally
+        {
+            cmd.CommandText = $"DROP TABLE IF EXISTS [dbo].[{inMemory}], [dbo].[{onDisk}];";
+            cmd.ExecuteNonQuery();
+        }
+    }
+
     // SQL Server drops neither the primary key of a durable memory-optimized table (41321) nor any table's last index (41327),
     // so nothing can change a column under one. The refusal comes before the other indexes are touched, in a preview too.
     [TestCase("SCHEMA_AND_DATA", true, "its primary key")]

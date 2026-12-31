@@ -127,6 +127,44 @@ public class OldBinaryKeyPreCheckTests
         });
     }
 
+    // The first widens a clustered primary key a foreign key references, which stays; the other takes a unique index and one
+    // the package does not declare off and puts both back.
+    [Test]
+    public void ColumnsUnderKeysChange_AndEveryKeyAndIndexIsThereAfterwards()
+    {
+        static string Package(string code, string number) => ModelXmlSerializer.ToIngestXml($$"""
+            [{ "Schema": "[dbo]", "Name": "[okw_p]",
+               "Columns": [ { "Name": "[code]", "DataType": "{{code}}", "Nullable": false }, { "Name": "[n]", "DataType": "{{number}}", "Nullable": true } ],
+               "Indexes": [ { "Name": "[pk_okw_p]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[code]" },
+                            { "Name": "[ux_okw_n]", "Unique": true, "IndexColumns": "[n]" } ] },
+             { "Schema": "[dbo]", "Name": "[okw_c]",
+               "Columns": [ { "Name": "[code]", "DataType": "{{code}}", "Nullable": false } ],
+               "ForeignKeys": [ { "Name": "[fk_okw]", "Columns": "[code]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[okw_p]", "RelatedColumns": "[code]" } ] }]
+            """, "Tables", "Table");
+        const string shape = """
+            SELECT CAST((SELECT i.name, i.type_desc, i.is_unique, i.is_primary_key, i.fill_factor, COL_NAME(ic.object_id, ic.column_id) AS c, ic.is_included_column
+                           FROM sys.indexes i JOIN sys.index_columns ic ON ic.object_id = i.object_id AND ic.index_id = i.index_id
+                          WHERE i.object_id = OBJECT_ID('dbo.okw_p') ORDER BY i.name, ic.index_column_id FOR XML RAW) AS NVARCHAR(MAX))
+            """;
+        WithKindledDatabase(cmd =>
+        {
+            Run(cmd, Package("VARCHAR(10)", "INT"));
+            Exec(cmd, "INSERT INTO dbo.okw_p (code, n) VALUES ('a', 1), ('b', 2); INSERT INTO dbo.okw_c (code) VALUES ('a')");
+            Exec(cmd, "CREATE INDEX [by hand] ON dbo.okw_p (n) INCLUDE (code) WITH (FILLFACTOR = 70)");
+            var before = Text(cmd, shape);
+
+            Run(cmd, Package("VARCHAR(20)", "BIGINT"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(before, Does.Contain("by hand").And.Contain("ux_okw_n").And.Contain("pk_okw_p"), "set-up");
+                Assert.That(Text(cmd, shape), Is.EqualTo(before));
+                Assert.That(Scalar(cmd, "SELECT COUNT(*) FROM sys.columns WHERE [object_id] IN (OBJECT_ID('dbo.okw_p'), OBJECT_ID('dbo.okw_c')) AND (max_length = 20 OR system_type_id = 127)"), Is.EqualTo(3), "the columns are changed");
+                Assert.That(Scalar(cmd, "SELECT COUNT(*) FROM sys.foreign_keys WHERE [name] = 'fk_okw' AND is_not_trusted = 0"), Is.EqualTo(1));
+            });
+        });
+    }
+
     private void WithKindledDatabase(Action<IDbCommand> body)
     {
         var db = $"OldBinKeyCheck_{DateTime.Now:yyyyMMdd_HHmmss}_{Guid.NewGuid().ToString()[..8]}";

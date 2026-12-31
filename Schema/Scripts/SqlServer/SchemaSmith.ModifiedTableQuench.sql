@@ -1293,6 +1293,42 @@ BEGIN TRY
   IF EXISTS (SELECT 1 FROM #SbPolicies)
     UPDATE #ColumnOnline SET [Form] = 'unavailable', [Reason] = 'a security policy over a changing column comes off and back in the same transaction, which holds the table'
       WHERE [Form] = 'online'
+  -- The tables whose changes stay out of a transaction: SQL Server alters no memory-optimized table inside one (12331), and
+  -- under OnlineApply REQUIRE a column that changes online must not hold its table.
+  IF OBJECT_ID('tempdb..#ColumnPassApart') IS NOT NULL DROP TABLE #ColumnPassApart
+  SELECT [Schema] = t.[Schema] COLLATE DATABASE_DEFAULT, [TableName] = t.[Name] COLLATE DATABASE_DEFAULT
+    INTO #ColumnPassApart
+    FROM #Tables t WITH (NOLOCK)
+   WHERE OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized') = 1
+  IF OBJECT_ID('tempdb..#ColumnPassObjects') IS NOT NULL DROP TABLE #ColumnPassObjects
+  CREATE TABLE #ColumnPassObjects ([Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [Name] NVARCHAR(128) COLLATE DATABASE_DEFAULT,
+                                   [WholePass] BIT, [Refuses] BIT)
+  IF EXISTS (SELECT 1 FROM #ColumnOnline WITH (NOLOCK) WHERE [Form] = 'online')
+  BEGIN
+    -- A rule that comes off for a column change goes back in one transaction with it, which holds the table. PREFER gives the
+    -- online form up for that. REQUIRE keeps it, so that table's changes go without, and the run says which rules are off.
+    INSERT #ColumnPassApart ([Schema], [TableName])
+      SELECT DISTINCT co.[Schema], co.[TableName] FROM #ColumnOnline co WITH (NOLOCK) WHERE co.[Form] = 'online' AND co.[Mode] = 'REQUIRE'
+    EXEC SchemaSmith.ListWhatColumnChangesTakeOff
+    IF EXISTS (SELECT 1 FROM #ColumnPassObjects o WHERE o.[WholePass] = 1 AND NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = o.[Schema] AND a.[TableName] = o.[TableName]))
+      UPDATE #ColumnOnline SET [Form] = 'unavailable', [Reason] = 'a key, foreign key or check on a changing column comes off and back in the same transaction, which holds the table'
+        WHERE [Form] = 'online' AND [Mode] = 'PREFER'
+    UPDATE co SET [Form] = 'unavailable', [Reason] = 'a check on a changing column comes off and back in the same transaction, which holds the table'
+      FROM #ColumnOnline co
+     WHERE co.[Form] = 'online' AND co.[Mode] = 'PREFER'
+       AND EXISTS (SELECT 1 FROM #ColumnPassObjects o WHERE o.[Schema] = co.[Schema] AND o.[TableName] = co.[TableName])
+       AND NOT EXISTS (SELECT 1 FROM #ColumnPassObjects o WHERE o.[Schema] = co.[Schema] AND o.[TableName] = co.[TableName] AND o.[WholePass] = 1)
+    DECLARE @v_RulesOff NVARCHAR(1200), @v_RequireTables NVARCHAR(600)
+    SELECT @v_RequireTables = LEFT(STUFF((SELECT DISTINCT ', ' + co.[Schema] + '.' + co.[TableName] FROM #ColumnOnline co WITH (NOLOCK) WHERE co.[Form] = 'online' AND co.[Mode] = 'REQUIRE'
+                                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), 600)
+    SELECT @v_RulesOff = LEFT(STUFF((SELECT DISTINCT ', ' + o.[Schema] + '.' + o.[TableName] + '.' + QUOTENAME(o.[Name]) FROM #ColumnPassObjects o
+                                      WHERE o.[Refuses] = 1
+                                        AND EXISTS (SELECT 1 FROM #ColumnOnline co WITH (NOLOCK) WHERE co.[Schema] = o.[Schema] AND co.[TableName] = o.[TableName] AND co.[Form] = 'online' AND co.[Mode] = 'REQUIRE')
+                                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, ''), 1200)
+    DECLARE @v_OffWhen VARCHAR(10) = CASE WHEN @WhatIf = 1 THEN 'would be' ELSE 'are' END
+    IF @v_RequireTables IS NOT NULL AND @v_RulesOff IS NOT NULL
+      RAISERROR('  WARNING: These %s off while the columns change, and a row they refuse can get in until they are back: %s. OnlineApply is Require for %s, so the change does not hold the table. With Prefer they go back in one transaction with it, and the table is held.', 10, 100, @v_OffWhen, @v_RulesOff, @v_RequireTables) WITH NOWAIT
+  END
   IF EXISTS (SELECT 1 FROM #ColumnOnline WITH (NOLOCK) WHERE [Mode] = 'REQUIRE' AND [Form] = 'unavailable')
   BEGIN
     DECLARE @v_OnlineColumns NVARCHAR(MAX) = STUFF((SELECT '; ' + [Schema] + '.' + [TableName] + '.' + [ColumnName] + ' (' + [Reason] + ')'
@@ -2048,8 +2084,12 @@ BEGIN TRY
     LEFT JOIN sys.index_columns ic ON ic.[object_id] = i.[object_id]
                                                 AND ic.[index_id] = i.[index_id]
                                                 AND COL_NAME(ic.[object_id], ic.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)
-    WHERE ic.column_id IS NOT NULL
-       OR i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
+    CROSS APPLY (SELECT [InFilter] = CASE WHEN i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%' THEN 1 ELSE 0 END) f
+    WHERE (ic.column_id IS NOT NULL OR f.[InFilter] = 1)
+      -- SQL Server makes a varchar, nvarchar or varbinary longer under an index on it, so that index stays.
+      AND NOT (cc.MustSwapColumn = 0 AND cc.MustDropAndRecreate = 0 AND cc.[DropOnly] = 0 AND f.[InFilter] = 0 AND i.[type] IN (1, 2)
+               AND EXISTS (SELECT 1 FROM SchemaSmith.fn_ColumnOnlyWidens(i.[object_id], cc.[ColumnName], cc.[ColumnScript]) w
+                            WHERE w.[BecomesNullable] = 0 OR i.is_primary_key = 0))
   
   -- Handle table compression changes
   RAISERROR('Fixup Table Compression', 10, 100) WITH NOWAIT
@@ -2852,6 +2892,139 @@ BEGIN TRY
     IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
   END
 
+  RAISERROR('Fixup Modified Fillfactors', 10, 100) WITH NOWAIT
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Fixup ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' fillfactor in ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT; ' +
+                                  'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD WITH (FILLFACTOR = ' + CONVERT(NVARCHAR(5), i.[FillFactor]) + ', SORT_IN_TEMPDB = ON' +
+                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN ei.IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
+                           FROM #ExistingIndexes ei WITH (NOLOCK)
+                           JOIN #Indexes i WITH (NOLOCK) ON ei.[xSchema] = i.[Schema]
+                                                        AND ei.[xTableName] = i.[TableName]
+                                                        AND ei.[xIndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
+                           LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
+                                                                  AND ol.[IndexName] = ei.[xIndexName]
+                           WHERE i.[UpdateFillFactor] = 1
+                             AND ei.[FillFactor] <> i.[FillFactor]
+                             -- The indexes step replaces a deferred unique index with its declared fill factor.
+                             AND NOT EXISTS (SELECT * FROM #DeferredIndexSwaps ds WITH (NOLOCK)
+                                              WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(i.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(i.[TableName]) AND ds.[IndexName] = ei.[xIndexName])
+                             AND NOT EXISTS (SELECT * FROM #IndexesToDrop di WITH (NOLOCK) WHERE di.[Schema] = i.[Schema] AND di.[TableName] = i.[TableName] AND di.[IndexName] = ei.[xIndexName])
+                             AND INDEXPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), ei.[xIndexName], 'IndexID') IS NOT NULL
+                             -- A preview leaves a modified index in place; the deploy has dropped it by now and rebuilds nothing.
+                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                              WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
+                                                                AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(ei.[xIndexName])))
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+
+  RAISERROR('Drop FullText Indexes Referencing Unique Indexes That Will Be Dropped', 10, 100) WITH NOWAIT
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(ef.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ef.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+                                  'DROP FULLTEXT INDEX ON ' + ef.[Schema] + '.' + ef.[TableName] + ';' + CHAR(13) + CHAR(10) +
+                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ef.[Schema] + '.' + ef.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
+                           FROM #IndexesToDrop id WITH (NOLOCK)
+                           JOIN #ExistingFullTextIndexes ef WITH (NOLOCK) ON id.[Schema] = ef.[Schema]
+                                                                         AND id.[TableName] = ef.[TableName]
+                                                                         AND id.[IndexName] = SchemaSmith.fn_StripBracketWrapping(ef.[KeyIndex])
+                           JOIN sys.fulltext_indexes fi ON fi.[object_id] = OBJECT_ID(ef.[Schema] + '.' + ef.[TableName])
+                           -- A preview drops nothing, so one an earlier pass would drop is still here; count it once.
+                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                             WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
+                                                               AND a.ObjectName = ef.[Schema] + '.' + ef.[TableName])
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
+  
+  -- A key, a foreign key or a check comes off for a column change and goes back when the columns have changed. All of that is
+  -- one transaction, so no other session and no stopped deploy finds the rule gone. The tables of #ColumnPassApart cannot be
+  -- in it: their keys come back in the later steps. When the template has both kinds, everything from here to the end of the
+  -- loop runs twice, first for those tables, and for all that is no column change, then for the others in their transaction.
+  -- An index the package does not declare, which this run keeps, goes back either way.
+  EXEC SchemaSmith.ListWhatColumnChangesTakeOff
+  DECLARE @v_HasColumnUnit BIT = CASE WHEN EXISTS (SELECT 1 FROM #ColumnPassObjects o WHERE o.[WholePass] = 1 AND NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = o.[Schema] AND a.[TableName] = o.[TableName])) THEN 1 ELSE 0 END
+  DECLARE @v_ColumnPass TINYINT = 2, @v_ColumnUnit BIT
+  IF OBJECT_ID('tempdb..#ColumnChangesLater') IS NOT NULL DROP TABLE #ColumnChangesLater
+  SELECT * INTO #ColumnChangesLater FROM #ColumnChanges WHERE 1 = 0
+  IF @WhatIf = 0 AND @v_HasColumnUnit = 1 AND EXISTS (SELECT 1 FROM #ColumnPassApart)
+  BEGIN
+    SET @v_ColumnPass = 1
+    INSERT #ColumnChangesLater SELECT * FROM #ColumnChanges cc WHERE NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = cc.[Schema] AND a.[TableName] = cc.[TableName])
+    DELETE cc FROM #ColumnChanges cc WHERE NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = cc.[Schema] AND a.[TableName] = cc.[TableName])
+    IF OBJECT_ID('tempdb..#IndexesToDropLater') IS NOT NULL DROP TABLE #IndexesToDropLater
+    SELECT * INTO #IndexesToDropLater FROM #IndexesToDrop di WHERE NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = di.[Schema] AND a.[TableName] = di.[TableName])
+    DELETE di FROM #IndexesToDrop di WHERE NOT EXISTS (SELECT 1 FROM #ColumnPassApart a WHERE a.[Schema] = di.[Schema] AND a.[TableName] = di.[TableName])
+    IF OBJECT_ID('tempdb..#SbPoliciesLater') IS NOT NULL DROP TABLE #SbPoliciesLater
+    SELECT * INTO #SbPoliciesLater FROM #SbPolicies p
+     WHERE EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d JOIN #ColumnChangesLater cc ON d.referenced_id = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
+                    WHERE d.referencing_id = OBJECT_ID(p.[PolicyName]))
+    DELETE p FROM #SbPolicies p
+     WHERE NOT EXISTS (SELECT 1 FROM sys.sql_expression_dependencies d JOIN #ColumnChanges cc ON d.referenced_id = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName])
+                        WHERE d.referencing_id = OBJECT_ID(p.[PolicyName]))
+  END
+  WHILE @v_ColumnPass <= 2
+  BEGIN
+  SET @v_ColumnUnit = CASE WHEN @v_ColumnPass = 2 THEN @v_HasColumnUnit ELSE 0 END
+  RAISERROR('Identify Keys And Indexes That Go Back After The Column Changes', 10, 100) WITH NOWAIT
+  IF OBJECT_ID('tempdb..#ColumnPassForeignKeys') IS NOT NULL DROP TABLE #ColumnPassForeignKeys
+  CREATE TABLE #ColumnPassForeignKeys ([ChildSchema] NVARCHAR(128) COLLATE DATABASE_DEFAULT, [ChildTable] NVARCHAR(128) COLLATE DATABASE_DEFAULT, [KeyName] NVARCHAR(128) COLLATE DATABASE_DEFAULT)
+  IF OBJECT_ID('tempdb..#ColumnPassIndexes') IS NOT NULL DROP TABLE #ColumnPassIndexes
+  CREATE TABLE #ColumnPassIndexes ([Schema] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [TableName] NVARCHAR(500) COLLATE DATABASE_DEFAULT, [IndexName] NVARCHAR(500) COLLATE DATABASE_DEFAULT,
+                                   [ObjectId] INT, [IndexId] INT, [Kind] VARCHAR(12) COLLATE DATABASE_DEFAULT, [IsClustered] BIT, [Declared] BIT, [Changed] BIT, [Online] BIT,
+                                   [LostBecause] NVARCHAR(400) COLLATE DATABASE_DEFAULT, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT)
+  INSERT #ColumnPassIndexes ([Schema], [TableName], [IndexName], [ObjectId], [IndexId], [Kind], [IsClustered], [Declared], [Changed], [Online], [LostBecause])
+  SELECT d.[Schema], d.[TableName], d.[IndexName], i.[object_id], i.index_id, CASE WHEN d.[IsConstraint] = 1 THEN 'constraint' ELSE 'index' END, CASE WHEN i.[type] IN (1, 5) THEN 1 ELSE 0 END,
+         w.[Declared], CASE WHEN EXISTS (SELECT 1 FROM #IndexChanges ic WITH (NOLOCK) WHERE ic.[Schema] = d.[Schema] AND ic.[TableName] = d.[TableName] AND SchemaSmith.fn_StripBracketWrapping(ic.[IndexName]) = d.[IndexName]) THEN 1 ELSE 0 END,
+         CASE WHEN @v_ColumnUnit = 0 AND i.[type] IN (1, 2) AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
+                   AND EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = d.[Schema] AND ot.[Name] = d.[TableName] AND ot.[Mode] <> 'OFF') THEN 1 ELSE 0 END,
+         CASE WHEN EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                            WHERE cc.[Schema] = d.[Schema] AND cc.[TableName] = d.[TableName] AND cc.[ColumnScript] LIKE 'AS (%'
+                              AND (i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
+                                   OR EXISTS (SELECT 1 FROM sys.index_columns x WHERE x.[object_id] = i.[object_id] AND x.index_id = i.index_id AND COL_NAME(x.[object_id], x.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]) COLLATE DATABASE_DEFAULT)))
+              THEN 'a computed column it uses is dropped and added again later in the deploy'
+              WHEN EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                             JOIN sys.index_columns x ON x.[object_id] = i.[object_id] AND x.index_id = i.index_id AND x.key_ordinal > 0
+                                                     AND COL_NAME(x.[object_id], x.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]) COLLATE DATABASE_DEFAULT
+                            WHERE cc.[Schema] = d.[Schema] AND cc.[TableName] = d.[TableName]
+                              AND (REPLACE(UPPER(cc.[ColumnScript] COLLATE Latin1_General_BIN2), ' ', '') LIKE '%(MAX)%' OR LTRIM(UPPER(cc.[ColumnScript] COLLATE Latin1_General_BIN2)) LIKE 'XML%'
+                                   OR EXISTS (SELECT 1 FROM (VALUES ('TEXT'), ('NTEXT'), ('IMAGE'), ('GEOMETRY'), ('GEOGRAPHY'), ('JSON')) n([Type])
+                                               WHERE LTRIM(UPPER(cc.[ColumnScript] COLLATE Latin1_General_BIN2)) + ' ' LIKE n.[Type] + ' %')))
+              THEN 'a column of its key changes to a type that no index key can have' END
+    FROM #IndexesToDrop d WITH (NOLOCK)
+    JOIN sys.indexes i ON i.[object_id] = OBJECT_ID(d.[Schema] + '.' + d.[TableName]) AND i.[name] = d.[IndexName] COLLATE DATABASE_DEFAULT
+    CROSS APPLY (SELECT [Declared] = CASE WHEN EXISTS (SELECT 1 FROM #Indexes x WITH (NOLOCK) WHERE x.[Schema] = d.[Schema] AND x.[TableName] = d.[TableName] AND SchemaSmith.fn_StripBracketWrapping(x.[IndexName]) = d.[IndexName]) THEN 1 ELSE 0 END,
+                        [Owned] = CASE WHEN EXISTS (SELECT 1 FROM #IndexesRemovedFromProduct ir WITH (NOLOCK) WHERE ir.[Schema] = d.[Schema] AND ir.[TableName] = d.[TableName] AND SchemaSmith.fn_StripBracketWrapping(ir.[IndexName]) = d.[IndexName]) THEN 1 ELSE 0 END,
+                        [DropsOwned] = CASE WHEN @DropIndexesRemovedFromProduct = 1 AND ISNULL((SELECT t.[DropIndexesRemovedFromProduct] FROM #Tables t WITH (NOLOCK) WHERE t.[Schema] = d.[Schema] AND t.[Name] = d.[TableName]), 1) = 1 THEN 1 ELSE 0 END) w
+   WHERE i.[type] IN (1, 2, 5, 6)
+     AND ISNULL(OBJECTPROPERTY(i.[object_id], 'TableIsMemoryOptimized'), 0) = 0
+     AND EXISTS (SELECT 1 FROM #IndexesToDropForColumnChanges f WITH (NOLOCK) WHERE f.[Schema] = d.[Schema] AND f.[TableName] = d.[TableName] AND SchemaSmith.fn_StripBracketWrapping(f.[IndexName]) = d.[IndexName])
+     AND ((w.[Declared] = 1 AND i.is_unique = 1)
+          OR (w.[Declared] = 0 AND (EXISTS (SELECT 1 FROM #KeptPrimaryKeys k WITH (NOLOCK) WHERE k.[Schema] = d.[Schema] AND k.[TableName] = d.[TableName] AND k.[IndexName] = d.[IndexName])
+                                    OR CASE WHEN w.[Owned] = 1 THEN w.[DropsOwned] ELSE @DropUnknownIndexes END = 0)))
+     -- A column that goes takes the indexes on it along.
+     AND NOT EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                      WHERE cc.[Schema] = d.[Schema] AND cc.[TableName] = d.[TableName] AND cc.[DropOnly] = 1
+                        AND (i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
+                             OR EXISTS (SELECT 1 FROM sys.index_columns x WHERE x.[object_id] = i.[object_id] AND x.index_id = i.index_id AND COL_NAME(x.[object_id], x.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]) COLLATE DATABASE_DEFAULT)))
+  DELETE #ColumnPassIndexes WHERE [LostBecause] IS NOT NULL AND [Declared] = 1
+  IF EXISTS (SELECT 1 FROM #ColumnPassIndexes)
+  BEGIN
+    IF OBJECT_ID('tempdb..#LiveIndexScripts') IS NOT NULL DROP TABLE #LiveIndexScripts
+    CREATE TABLE #LiveIndexScripts ([ObjectId] INT NOT NULL, [IndexId] INT NOT NULL, [TargetTable] NVARCHAR(600) COLLATE DATABASE_DEFAULT NULL, [Online] BIT NOT NULL, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL)
+    INSERT #LiveIndexScripts ([ObjectId], [IndexId], [Online]) SELECT [ObjectId], [IndexId], [Online] FROM #ColumnPassIndexes
+    EXEC SchemaSmith.ScriptLiveIndexes
+    UPDATE p SET [CreateSql] = s.[CreateSql] FROM #ColumnPassIndexes p JOIN #LiveIndexScripts s ON s.[ObjectId] = p.[ObjectId] AND s.[IndexId] = p.[IndexId]
+  END
+  IF @v_ColumnUnit = 1
+  BEGIN
+    IF @WhatIf = 1
+      RAISERROR('  The columns would change in one transaction with the keys, foreign keys and checks on them', 10, 100) WITH NOWAIT
+    ELSE
+    BEGIN
+      RAISERROR('  Changing the columns in one transaction with the keys, foreign keys and checks on them', 10, 100) WITH NOWAIT
+      SET XACT_ABORT ON
+      BEGIN TRANSACTION
+      SET @v_PolicyUnit = 1
+    END
+  END
+
   RAISERROR('Drop Referencing Foreign Keys When Dropping Unique Indexes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#SchemaSmithKeysComingOff') IS NOT NULL DROP TABLE #SchemaSmithKeysComingOff
   CREATE TABLE #SchemaSmithKeysComingOff ([KeyId] INT NOT NULL PRIMARY KEY)
@@ -2891,22 +3064,6 @@ BEGIN TRY
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
                         = REPLACE(REPLACE(OBJECT_SCHEMA_NAME(fk.parent_object_id) + '.' + OBJECT_NAME(fk.parent_object_id) + '.' + fk.[name], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
   
-  RAISERROR('Drop FullText Indexes Referencing Unique Indexes That Will Be Dropped', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping fulltext index on ' + REPLACE(REPLACE(ef.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ef.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
-                                  'DROP FULLTEXT INDEX ON ' + ef.[Schema] + '.' + ef.[TableName] + ';' + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''fullTextIndex'', N''' + REPLACE((ef.[Schema] + '.' + ef.[TableName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');' AS NVARCHAR(MAX))
-                           FROM #IndexesToDrop id WITH (NOLOCK)
-                           JOIN #ExistingFullTextIndexes ef WITH (NOLOCK) ON id.[Schema] = ef.[Schema]
-                                                                         AND id.[TableName] = ef.[TableName]
-                                                                         AND id.[IndexName] = SchemaSmith.fn_StripBracketWrapping(ef.[KeyIndex])
-                           JOIN sys.fulltext_indexes fi ON fi.[object_id] = OBJECT_ID(ef.[Schema] + '.' + ef.[TableName])
-                           -- A preview drops nothing, so one an earlier pass would drop is still here; count it once.
-                           WHERE @WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                                             WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType = 'fullTextIndex'
-                                                               AND a.ObjectName = ef.[Schema] + '.' + ef.[TableName])
-                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
-  
   RAISERROR('Drop Unknown and Modified Indexes', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + 'RAISERROR(''  Dropping ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' ' + REPLACE(REPLACE(di.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(di.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(di.[IndexName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN IsConstraint = 1
@@ -2918,7 +3075,7 @@ BEGIN TRY
                                   'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode) VALUES (@@SPID, N''' + REPLACE(dk.[Kind], '''', '''''') + ''', N''' + REPLACE((di.[Schema] + '.' + di.[TableName] + '.' + QUOTENAME(di.[IndexName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'', ' + CASE WHEN od.[With] <> '' THEN '''online''' ELSE 'NULL' END + ');'
                                   FROM #IndexesToDrop di WITH (NOLOCK)
                                   -- Only a clustered index can be dropped online (3745); its heap is then built without blocking.
-                                  CROSS APPLY (SELECT [With] = CASE WHEN di.[IsClustered] = 1 AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
+                                  CROSS APPLY (SELECT [With] = CASE WHEN di.[IsClustered] = 1 AND @v_ColumnUnit = 0 AND SchemaSmith.fn_OnlineOperationsAvailable() = 1
                                                                          AND EXISTS (SELECT 1 FROM #OnlineTables ot WITH (NOLOCK) WHERE ot.[Schema] = di.[Schema] AND ot.[Name] = di.[TableName] AND ot.[Mode] <> 'OFF')
                                                                     THEN ' WITH (ONLINE = ON)' ELSE '' END) od
                                   -- An XML index is recorded as xmlIndex, as its create is, so a re-created one reads as one object.
@@ -2939,30 +3096,6 @@ BEGIN TRY
                                           WHEN EXISTS (SELECT 1 FROM sys.xml_indexes x WHERE x.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND x.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT) THEN 'xmlIndex'
                                           ELSE 'index' END) dk
 
-  RAISERROR('Fixup Modified Fillfactors', 10, 100) WITH NOWAIT
-  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Fixup ' + REPLACE(REPLACE(CASE WHEN IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', ''''''), '%', '%%') + ' fillfactor in ' + REPLACE(REPLACE(i.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(i.[IndexName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT; ' +
-                                  'ALTER INDEX ' + i.[IndexName] + ' ON ' + i.[Schema] + '.' + i.[TableName] + ' REBUILD WITH (FILLFACTOR = ' + CONVERT(NVARCHAR(5), i.[FillFactor]) + ', SORT_IN_TEMPDB = ON' +
-                                  CASE WHEN ol.[Form] IN ('online', 'resumable') THEN ', ONLINE = ON' ELSE '' END + ');' + CHAR(13) + CHAR(10) +
-                                  'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''' + REPLACE(CASE WHEN ei.IsConstraint = 1 THEN 'constraint' ELSE 'index' END, '''', '''''') + ''', N''' + REPLACE((i.[Schema] + '.' + i.[TableName] + '.' + i.[IndexName]) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''modified'');' AS NVARCHAR(MAX))
-                           FROM #ExistingIndexes ei WITH (NOLOCK)
-                           JOIN #Indexes i WITH (NOLOCK) ON ei.[xSchema] = i.[Schema]
-                                                        AND ei.[xTableName] = i.[TableName]
-                                                        AND ei.[xIndexName] = SchemaSmith.fn_StripBracketWrapping(i.[IndexName])
-                           LEFT JOIN #OnlineForms ol WITH (NOLOCK) ON ol.[Kind] = 'index' AND ol.[Schema] = i.[Schema] AND ol.[TableName] = i.[TableName]
-                                                                  AND ol.[IndexName] = ei.[xIndexName]
-                           WHERE i.[UpdateFillFactor] = 1
-                             AND ei.[FillFactor] <> i.[FillFactor]
-                             -- The indexes step replaces a deferred unique index with its declared fill factor.
-                             AND NOT EXISTS (SELECT * FROM #DeferredIndexSwaps ds WITH (NOLOCK)
-                                              WHERE ds.[Schema] = SchemaSmith.fn_StripBracketWrapping(i.[Schema]) AND ds.[TableName] = SchemaSmith.fn_StripBracketWrapping(i.[TableName]) AND ds.[IndexName] = ei.[xIndexName])
-                             AND INDEXPROPERTY(OBJECT_ID(i.[Schema] + '.' + i.[TableName]), ei.[xIndexName], 'IndexID') IS NOT NULL
-                             -- A preview leaves a modified index in place; the deploy has dropped it by now and rebuilds nothing.
-                             AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
-                                                              WHERE a.SessionId = @@SPID AND a.ActionType = 'wouldDrop' AND a.ObjectType IN ('index', 'constraint')
-                                                                AND a.ObjectName = i.[Schema] + '.' + i.[TableName] + '.' + QUOTENAME(ei.[xIndexName])))
-                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
-  IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
-
   -- A check or statistics object the package does not declare and the deploy keeps (its drop setting is off) is carried as a
   -- declared one from here on: a column change drops it and puts it back, and it is never taken for its column's own check.
   -- A check on a column that goes, and the check that is its column's own, are left to the passes below.
@@ -2975,6 +3108,7 @@ BEGIN TRY
     FROM #Tables t WITH (NOLOCK)
     JOIN sys.check_constraints ck ON ck.parent_object_id = OBJECT_ID(t.[Schema] + '.' + t.[Name])
    WHERE t.NewTable = 0
+     AND NOT EXISTS (SELECT 1 FROM #ColumnChangesLater l WHERE l.[Schema] = t.[Schema] AND l.[TableName] = t.[Name])
      AND (@DropCheckConstraintsRemovedFromProduct = 0 OR t.[DropCheckConstraintsRemovedFromProduct] = 0)
      AND NOT EXISTS (SELECT 1 FROM #CheckConstraints cc WITH (NOLOCK)
                       WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name]
@@ -3039,8 +3173,10 @@ BEGIN TRY
     LEFT JOIN sys.stats_columns ic ON ic.[object_id] = i.[object_id]
                                                 AND ic.[stats_id] = i.[stats_id]
                                                 AND COL_NAME(ic.[object_id], ic.column_id) = SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)
-    WHERE ic.column_id IS NOT NULL
-       OR i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%'
+    WHERE (ic.column_id IS NOT NULL
+        OR i.filter_definition LIKE '%' + REPLACE(REPLACE(REPLACE(QUOTENAME(SchemaSmith.fn_StripBracketWrapping(cc.ColumnName)), '[', '[[]'), '%', '[%]'), '_', '[_]') + '%')
+      -- The statistics of an index that stays go with the index, and cannot be dropped on their own.
+      AND NOT EXISTS (SELECT 1 FROM sys.indexes x WHERE x.[object_id] = i.[object_id] AND x.index_id = i.stats_id)
   
   RAISERROR('Drop Statistics Referencing Modified Columns', 10, 100) WITH NOWAIT
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Dropping statistic ' + REPLACE(REPLACE(id.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(id.[TableName], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME([StatName]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
@@ -3055,7 +3191,7 @@ BEGIN TRY
 
   RAISERROR('Identify Foreign Keys To Drop Based On Column Changes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#FKsToDropForChanges') IS NOT NULL DROP TABLE #FKsToDropForChanges
-  SELECT DISTINCT cc.[Schema], cc.[TableName], FKName = fk.[name]
+  SELECT DISTINCT [Schema] = QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) COLLATE DATABASE_DEFAULT, [TableName] = QUOTENAME(OBJECT_NAME(fk.parent_object_id)) COLLATE DATABASE_DEFAULT, FKName = fk.[name]
     INTO #FKsToDropForChanges
     FROM sys.foreign_key_columns fc
     LEFT JOIN sys.foreign_keys fk ON fk.object_id = fc.constraint_object_id
@@ -3083,7 +3219,7 @@ BEGIN TRY
     SELECT DISTINCT fk.[object_id]
       FROM #FKsToDropForChanges df WITH (NOLOCK)
       JOIN sys.foreign_keys fk ON fk.[name] = df.[FKName] COLLATE DATABASE_DEFAULT
-                              AND (fk.parent_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]) OR fk.referenced_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName]))
+                              AND fk.parent_object_id = OBJECT_ID(df.[Schema] + '.' + df.[TableName])
     EXEC SchemaSmith.RecordForeignKeysComingOff
   END
 
@@ -3175,6 +3311,7 @@ BEGIN TRY
     -- policies are recorded for the next deploy to create again (RestoreSetAsidePolicies). Nothing holds the tables then, so
     -- the run, or its preview, says what can be read meanwhile. A disabled policy hides nothing.
     SET @v_PolicyUnit = 1
+    IF @v_ColumnUnit = 0
     EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
                                      WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_PolicyUnit OUTPUT
     IF @v_PolicyUnit = 0
@@ -3191,8 +3328,11 @@ BEGIN TRY
     RAISERROR('Drop Schema-Bound Security Policies Over Changing Columns', 10, 100) WITH NOWAIT
     IF @v_PolicyUnit = 1
     BEGIN
-      SET XACT_ABORT ON
-      BEGIN TRANSACTION
+      IF @v_ColumnUnit = 0
+      BEGIN
+        SET XACT_ABORT ON
+        BEGIN TRANSACTION
+      END
     END
     ELSE
     BEGIN
@@ -3315,6 +3455,7 @@ BEGIN TRY
                               WHERE cc.[MustDropAndRecreate] = 1 AND cc.[MustSwapColumn] = 0 AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '')
   BEGIN
     SET @v_ReplaceUnit = 1
+    IF @v_ColumnUnit = 0
     EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
                                      WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_ReplaceUnit OUTPUT
   END
@@ -3807,6 +3948,8 @@ BEGIN TRY
 
   EXEC SchemaSmith.MirrorSuspendedHistory @WhatIf
 
+  EXEC SchemaSmith.PutBackAfterColumnChanges @WhatIf = @WhatIf, @OneTransaction = @v_ColumnUnit
+
   IF EXISTS (SELECT 1 FROM #SbPolicies) AND @WhatIf = 0
   BEGIN
     RAISERROR('Create Again The Security Policies Dropped For The Column Pass', 10, 100) WITH NOWAIT
@@ -3816,19 +3959,32 @@ BEGIN TRY
     INSERT SchemaSmith.ChangeAudit ([SessionId], [ObjectType], [ObjectName], [ActionType])
       SELECT @@SPID, 'securityPolicy', PARSENAME([PolicyName], 2) + '.' + PARSENAME([PolicyName], 1), 'created'
         FROM #SbPolicies
-    IF @v_PolicyUnit = 1
-    BEGIN
-      COMMIT TRANSACTION
-      SET XACT_ABORT OFF
-      SET @v_PolicyUnit = 0
-      EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 0
-    END
-    ELSE
+    IF @v_PolicyUnit = 0
     BEGIN
       DELETE s FROM SchemaSmith.SetAsideSecurityPolicies s JOIN #SbPolicies p ON p.[PolicyName] = s.[PolicyName] COLLATE DATABASE_DEFAULT
       EXEC sp_releaseapplock @Resource = N'SchemaSmith_SecurityPolicyOff', @LockOwner = 'Session'
     END
     DELETE #SbPolicies
+  END
+  IF @v_PolicyUnit = 1 AND @WhatIf = 0
+  BEGIN
+    COMMIT TRANSACTION
+    SET XACT_ABORT OFF
+    SET @v_PolicyUnit = 0
+    EXEC SchemaSmith.ReplaceColumnsMadeComputed @Final = 0
+  END
+
+  IF @v_ColumnPass = 1
+  BEGIN
+    DELETE #ColumnChanges
+    INSERT #ColumnChanges SELECT * FROM #ColumnChangesLater
+    DELETE #ColumnChangesLater
+    DELETE #IndexesToDrop
+    INSERT #IndexesToDrop SELECT * FROM #IndexesToDropLater
+    DELETE #SbPolicies
+    INSERT #SbPolicies SELECT * FROM #SbPoliciesLater
+  END
+  SET @v_ColumnPass = @v_ColumnPass + 1
   END
 
   RAISERROR('Identify Existing Clustered Index Conflicts', 10, 100) WITH NOWAIT
