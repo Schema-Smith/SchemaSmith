@@ -485,7 +485,11 @@ public class DataTongsTests
         rows.Columns.Add("row_json");
         rows.Rows.Add("{\"id\": 1}");
         rows.Rows.Add("{\"id\": 2}");
-        cmd.ExecuteReader().Returns(_ => cmd.CommandText.Contains("JSON_OBJECT") ? rows.CreateDataReader() : new System.Data.DataTable().CreateDataReader());
+        var columns = new System.Data.DataTable();
+        foreach (var name in new[] { "COLUMN_NAME", "DATA_TYPE", "IsZeroFill", "DtPrecision" }) columns.Columns.Add(name);
+        columns.Rows.Add("id", "int", "0", "0");
+        cmd.ExecuteReader().Returns(_ => cmd.CommandText.Contains("JSON_OBJECT") ? rows.CreateDataReader()
+            : (cmd.CommandText.Contains("DtPrecision") ? columns : new System.Data.DataTable()).CreateDataReader());
 
         var json = dt.GetTableDataJson(cmd, "`id`", "testdb", "users", "`id`", null);
 
@@ -1567,6 +1571,64 @@ public class DataTongsTests
 
     // A table whose extraction throws used to be logged to the console only, and the run exited 0 with an empty
     // Errors.log.
+    // #1109: the rows were read without columns and written as empty objects, which a delivery reads as rows of NULLs.
+    [TestCase(Platform.SqlServer)]
+    [TestCase(Platform.PostgreSQL)]
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void CastData_ATableTheServerGivesNoColumnsFor_IsNotWritten_AndFailsTheRun(Platform platform)
+    {
+        var progressLog = Substitute.For<ILog>();
+        var connectionFactory = Substitute.For<IDbConnectionFactory>();
+        var connection = Substitute.For<IDbConnection>();
+        var command = Substitute.For<IDbCommand>();
+        var fileWrapper = Substitute.For<IFile>();
+        var config = new ConfigurationBuilder().AddInMemoryCollection(new Dictionary<string, string>
+        {
+            ["Source:Server"] = "localhost", ["Source:Database"] = "testdb", ["Source:User"] = "user", ["Source:Password"] = "pass",
+            ["ShouldCast:OutputContentFiles"] = "true", ["ContentPath"] = "./content",
+            ["Tables:0:Name"] = platform is Platform.MySQL or Platform.MariaDb ? "users" : "app.users", ["Tables:0:KeyColumns"] = "id"
+        }).Build();
+        connectionFactory.GetDbConnection(Arg.Any<string>()).Returns(connection);
+        connection.CreateCommand().Returns(command);
+        command.ExecuteScalar().Returns(_ => command.CommandText switch
+        {
+            { } sql when sql.Contains("SERVERPROPERTY") => "16.0.1000.6",
+            { } sql when sql.Contains("sys.databases") => 160,
+            { } sql when sql.Contains("server_version") => "160004",
+            { } sql when sql.Contains("VERSION()") => platform == Platform.MariaDb ? "10.6.28-MariaDB" : "5.7.44",
+            { } sql when sql.Contains("FROM INFORMATION_SCHEMA.COLUMNS", StringComparison.OrdinalIgnoreCase) => null,
+            { } sql when sql.Contains("OBJECT_ID(") || sql.Contains("EXISTS") => true,
+            { } sql when sql.Contains("COUNT(*)") => 1L,
+            _ => "[{}]"
+        });
+        command.ExecuteReader().Returns(_ => Substitute.For<IDataReader>());
+
+        lock (FactoryContainer.SharedLockObject)
+        {
+            FactoryContainer.Register<IConfigurationRoot>(config);
+            FactoryContainer.Register<IDbConnectionFactory>(connectionFactory);
+            FactoryContainer.Register(Substitute.For<IDirectory>());
+            FactoryContainer.Register(fileWrapper);
+            LogFactory.Register("ProgressLog", progressLog);
+            LogFactory.Register("ErrorLog", Substitute.For<ILog>());
+            try
+            {
+                var dt = new global::DataTongs.DataTongs(platform);
+                dt.CastData();
+
+                Assert.That(dt.ExitCode, Is.EqualTo(2));
+                fileWrapper.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
+                progressLog.Received().Error(Arg.Is<object>(o => o.ToString()!.Contains("users") && o.ToString().Contains("returned no column of it") && o.ToString().Contains("Run the extraction again")));
+            }
+            finally
+            {
+                FactoryContainer.Clear();
+                LogFactory.Clear();
+            }
+        }
+    }
+
     [Test]
     public void CastData_TableThatFailsExtraction_ExitsTwo_AndWritesErrorsLog()
     {

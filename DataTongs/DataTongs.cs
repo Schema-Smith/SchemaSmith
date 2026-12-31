@@ -303,6 +303,21 @@ public class DataTongs
         }
     }
 
+    // #1109: read without columns, each row is an empty object, and a delivery of those can delete the table's rows.
+    private void StopWithoutColumns(IDbCommand cmd, string schemaOrDb, string table)
+    {
+        StopIfHeld(cmd, schemaOrDb, table);
+        throw new InvalidOperationException("The server returned no column of it that can be extracted, so its rows were not read. Its data file and merge script, if there are any, " +
+                                            "stay as they were. Another session may have held the table for a moment, or this account may not see its columns. Run the extraction again.");
+    }
+
+    private string ColumnsToSelect(IDbCommand cmd, string schemaOrDb, string table)
+    {
+        var columns = GetSelectColumns(cmd, schemaOrDb, table);
+        if (string.IsNullOrWhiteSpace(columns)) StopWithoutColumns(cmd, schemaOrDb, table);
+        return columns;
+    }
+
     // Source:LockTimeoutSeconds ran out on a lock another session holds: SQL Server 1222, PostgreSQL 55P03, MySQL family 1205.
     private static bool IsLockTimeout(Exception ex)
     {
@@ -626,7 +641,7 @@ public class DataTongs
         {
             if (string.IsNullOrWhiteSpace(table.SelectColumns))
                 return (GetTableDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter),
-                    SelectListNames(GetSelectColumns(cmd, querySchema, tableName), _platform));
+                    SelectListNames(ColumnsToSelect(cmd, querySchema, tableName), _platform));
             var selected = ResultColumnsSqlServer(cmd, table.SelectColumns, tableSchema, tableName);
             return (GetSelectedDataXmlSqlServer(cmd, tableSchema, tableName, orderColumns, table.Filter, table.SelectColumns, selected),
                 NameList(selected.Where(IsDeliverableSqlServer).Select(c => c.Name)));
@@ -641,7 +656,7 @@ public class DataTongs
         }
 
         var selectColumns = string.IsNullOrWhiteSpace(table.SelectColumns)
-            ? GetSelectColumns(cmd, querySchema, tableName)
+            ? ColumnsToSelect(cmd, querySchema, tableName)
             : table.SelectColumns;
         var tableData = GetTableDataJson(cmd, selectColumns, tableSchema, tableName, orderColumns, table.Filter);
         // SQL Server names a result column as the query spells it, and PostgreSQL folds an unquoted alias, so a configured
@@ -1222,6 +1237,7 @@ SELECT JSON_AGG(ROW_TO_JSON(tbl))
         // A configured SelectColumns narrows the real column list rather than replacing it: read as plain varchar, the
         // selected columns lost every type-aware form below -- binary unencoded, BIT, geometry, ZEROFILL, dates.
         var columns = GetMySqlColumnInfo(cmd, databaseName, tableName);
+        if (columns.Count == 0) StopWithoutColumns(cmd, databaseName, tableName);
         if (!string.IsNullOrWhiteSpace(configSelectColumns))
         {
             var selected = SelectedColumnsMySql(configSelectColumns, columns.Select(c => c.Name).ToList(), tableName);
