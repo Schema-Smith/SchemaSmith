@@ -357,14 +357,15 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         // Statistics from before the first deploy make MySQL and MariaDB pass over an index, which they otherwise do only now and then.
         if (Platform.GetBasePlatform() == Platform.MySQL) Exec($"ALTER TABLE {Table("t")} STATS_PERSISTENT = 1, STATS_AUTO_RECALC = 0");
         // A server without a JSON_TABLE it can use reads the file value by value, which took 2026.12.0 as long.
-        var others = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? 2000 : 20000;
+        // Beside other work it took up to 33 seconds there, before and after a change that made it faster.
+        var (others, seconds) = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? (2000, 60) : (20000, 10);
 
         foreach (var (deploy, x) in new[] { (1, 1), (2, 1), (3, 3) })
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Deliver(byScript, "Insert/Update/Delete", "id", Among(others, $"{{\"id\":1,\"w\":1,\"x\":{x}}}", "{\"id\":null,\"w\":7,\"x\":7}"), index: index);
 
-            Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(10), $"deploy {deploy}");
+            Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds), $"deploy {deploy}");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(others + 2), $"deploy {deploy}: rows in all");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (id = 1 AND x = {x}) OR (id IS NULL AND w = 7)"), Is.EqualTo(2), $"deploy {deploy}: the changed row and the one whose key is NULL");
         }

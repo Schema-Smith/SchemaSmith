@@ -257,7 +257,8 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
     public void AfterAGeneratedScriptThatFails_TheNextScriptIsStored_AndNoRowOfTheFailedOne([Values] bool tokenized)
     {
         const string changed = "[{\"id\":1,\"u\":5,\"n\":9},{\"id\":2,\"u\":6,\"n\":2}]";
-        var run = DeployGeneratedScript(tokenized, false, (changed, null), false, s => s.Edited("\"n\":2}", "\"n\":null}"), editScript: s =>
+        var run = DeployGeneratedScript(tokenized, false, (changed, null), false,
+            s => s.EditedByPattern(@"""n"":""?2""?\}", "\"n\":null}"), editScript: s =>
         {
             WriteFile("After Scripts", "Then another.sql", $"INSERT INTO {Table("row")} (id, u, n) VALUES (40, 40, 40)");
             return s;
