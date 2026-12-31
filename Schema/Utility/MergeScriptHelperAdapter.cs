@@ -26,8 +26,8 @@ public class MergeScriptHelperAdapter : IMergeScriptHelper
     public string GetKeyColumns(IDbCommand cmd, string schemaOrDb, string tableName)
         => MergeScriptHelper.GetKeyColumns(_platform, cmd, schemaOrDb, tableName);
 
-    public string GetMatchColumns(string keyColumns)
-        => MergeScriptHelper.GetMatchColumns(_platform, keyColumns);
+    public string GetMatchColumns(string keyColumns, IReadOnlyList<MergeColumnInfo> columns = null)
+        => MergeScriptHelper.GetMatchColumns(_platform, keyColumns, columns);
 
     public string GetJsonColumnDefinitions(IDbCommand cmd, string schemaOrDb, string tableName, HashSet<string> jsonKeys = null)
         => MergeScriptHelper.GetJsonColumnDefinitions(_platform, cmd, schemaOrDb, tableName, jsonKeys);

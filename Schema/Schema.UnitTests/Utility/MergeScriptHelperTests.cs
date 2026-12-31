@@ -923,8 +923,7 @@ public class MergeScriptHelperTests
         // Scope assertions to the fallback DELETE block (the MERGE ON path is out of scope here).
         var fallback = result.Substring(result.IndexOf("DELETE FROM", StringComparison.Ordinal));
         Assert.That(fallback, Does.Contain("NOT EXISTS"));
-        Assert.That(fallback, Does.Contain(
-            "(\"DeleteSource\".\"Id\" = \"Target\".\"Id\" OR (\"DeleteSource\".\"Id\" IS NULL AND \"Target\".\"Id\" IS NULL))"));
+        Assert.That(fallback, Does.Contain("ARRAY[\"DeleteSource\".\"Id\"] = ARRAY[\"Target\".\"Id\"]"));
         Assert.That(fallback, Does.Not.Contain("*"));
     }
 
@@ -1223,7 +1222,7 @@ public class MergeScriptHelperTests
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
-            new("id", "int", null, 10L, 0L, null, "int", "", null),
+            new("id", "int", null, 10L, 0L, null, "int", "", null, Nullable: false),
             new("name", "varchar", 100L, null, null, null, "varchar(100)", "", null)
         });
 
@@ -1286,7 +1285,7 @@ public class MergeScriptHelperTests
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
-            new("id", "int", null, 10L, 0L, null, "int", "", null),
+            new("id", "int", null, 10L, 0L, null, "int", "", null, Nullable: false),
             new("name", "varchar", 100L, null, null, null, "varchar(100)", "", null)
         });
 
@@ -1330,8 +1329,8 @@ public class MergeScriptHelperTests
     {
         var cmd = CreateMySqlMockCommand(new MySqlColumnDef[]
         {
-            new("id", "int", null, 10L, 0L, null, "int", "", null),
-            new("code", "varchar", 10L, null, null, null, "varchar(10)", "", null),
+            new("id", "int", null, 10L, 0L, null, "int", "", null, Nullable: false),
+            new("code", "varchar", 10L, null, null, null, "varchar(10)", "", null, Nullable: false),
             new("name", "varchar", 100L, null, null, null, "varchar(100)", "", null)
         });
 
@@ -2437,7 +2436,7 @@ public class MergeScriptHelperTests
     #region Helper Methods - SQL Server Mock
 
     // A column of the table shape a SQL Server mock command answers with.
-    private sealed record SsCol(string Name, string DataType, int MaxLength = 0, bool Identity = false, string Declared = null, string XmlCollection = null, string Collation = null);
+    private sealed record SsCol(string Name, string DataType, int MaxLength = 0, bool Identity = false, string Declared = null, string XmlCollection = null, string Collation = null, bool Nullable = false);
 
     // SQL Server reads a table's whole shape in one query: the flags (1 identity, 2 memory-optimized, 4 append-only
     // ledger) on every row, beside each column, an unsupported one flagged. The flags row comes back with no column too.
@@ -2450,8 +2449,8 @@ public class MergeScriptHelperTests
 
     private static IDataReader SqlServerShapeReader(SsCol[] columns, int flags, (string Name, string DataType)[] unsupported)
     {
-        var rows = columns.Select(c => (c.Name, c.DataType, Declared: c.Declared ?? c.DataType, c.MaxLength, c.Identity, c.XmlCollection, c.Collation, Unsupported: false))
-            .Concat(unsupported.Select(u => (u.Name, u.DataType, Declared: u.DataType, MaxLength: 0, Identity: false, XmlCollection: (string)null, Collation: (string)null, Unsupported: true)))
+        var rows = columns.Select(c => (c.Name, c.DataType, Declared: c.Declared ?? c.DataType, c.MaxLength, c.Identity, c.XmlCollection, c.Collation, Unsupported: false, c.Nullable))
+            .Concat(unsupported.Select(u => (u.Name, u.DataType, Declared: u.DataType, MaxLength: 0, Identity: false, XmlCollection: (string)null, Collation: (string)null, Unsupported: true, Nullable: true)))
             .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase)
             .ToArray();
         var reader = Substitute.For<IDataReader>();
@@ -2468,7 +2467,7 @@ public class MergeScriptHelperTests
         reader.IsDBNull(5).Returns(true);
         reader.IsDBNull(6).Returns(true);
         reader.IsDBNull(7).Returns(true);
-        reader.GetString(8).Returns("YES");
+        reader.GetString(8).Returns(_ => rows[i].Nullable ? "YES" : "NO");
         reader.GetValue(9).Returns(_ => rows[i].Identity);
         reader.IsDBNull(10).Returns(_ => rows[i].XmlCollection == null);
         reader.GetString(10).Returns(_ => rows[i].XmlCollection);
@@ -2503,7 +2502,7 @@ public class MergeScriptHelperTests
     // A column of the table shape a PostgreSQL mock command answers with: its udt_name, the type as format_type renders
     // it (schema-qualified outside pg_catalog), and what feeds or compares it.
     private sealed record PgCol(string Name, string UdtName, string Type, bool Identity = false, bool Serial = false, string Sequence = null,
-        string CompareCast = null);
+        string CompareCast = null, bool Nullable = false);
 
     // PostgreSQL reads a table's whole shape in one query.
     private static IDbCommand CreatePostgreSqlShapeCommand(PgCol[] columns, (string Name, string UdtName)[] unsupported = null)
@@ -2515,9 +2514,9 @@ public class MergeScriptHelperTests
 
     private static IDataReader PostgreSqlShapeReader(PgCol[] columns, (string Name, string UdtName)[] unsupported)
     {
-        var rows = columns.Select((c, n) => (c.Name, c.UdtName, c.Type, c.Identity, Fed: c.Identity || c.Serial, c.Sequence, c.CompareCast, Unsupported: false, Ordinal: n + 1))
+        var rows = columns.Select((c, n) => (c.Name, c.UdtName, c.Type, c.Identity, Fed: c.Identity || c.Serial, c.Sequence, c.CompareCast, Unsupported: false, Ordinal: n + 1, c.Nullable))
             .Concat(unsupported.Select((u, n) => (u.Name, u.UdtName, Type: u.UdtName, Identity: false, Fed: false, Sequence: (string)null, CompareCast: (string)null,
-                                                  Unsupported: true, Ordinal: columns.Length + n + 1)))
+                                                  Unsupported: true, Ordinal: columns.Length + n + 1, Nullable: true)))
             .OrderBy(r => r.Name, StringComparer.Ordinal)
             .ToArray();
         var reader = Substitute.For<IDataReader>();
@@ -2526,7 +2525,7 @@ public class MergeScriptHelperTests
         reader.GetString(0).Returns(_ => rows[i].Name);
         reader.GetString(1).Returns(_ => rows[i].UdtName);
         foreach (var column in new[] { 2, 3, 4, 5 }) reader.IsDBNull(column).Returns(true);
-        reader.GetString(6).Returns("YES");
+        reader.GetString(6).Returns(_ => rows[i].Nullable ? "YES" : "NO");
         reader.GetValue(7).Returns(_ => rows[i].Identity);
         reader.GetString(8).Returns(_ => rows[i].Type);
         reader.GetValue(9).Returns(_ => rows[i].Unsupported);
@@ -2812,6 +2811,94 @@ public class MergeScriptHelperTests
         var result = MergeScriptHelper.GetUpdateColumns(Platform.MySQL, cmd, "testdb", "test_table");
 
         Assert.That(result, Is.EqualTo("`id`,`metadata`"));
+    }
+
+    #endregion
+
+    #region Match columns that can be NULL (#1112)
+
+    private const string SqlServerNullSafe = "(Source.[k] = Target.[k] OR (Source.[k] IS NULL AND Target.[k] IS NULL))";
+
+    private static string ScriptMatchingBy(Platform platform, string key, bool nullable, string data = "[{\"k\":1,\"v\":1}]", int postgres = 17, string type = null, bool isXml = false)
+    {
+        var cmd = platform switch
+        {
+            Platform.SqlServer => CreateSqlServerShapeCommand([new("k", type ?? "int", Nullable: nullable), new("v", "int")]),
+            Platform.PostgreSQL => CreatePostgreSqlShapeCommand([new("k", type ?? "int4", type ?? "integer", Nullable: nullable), new("v", "int4", "integer")]),
+            _ => CreateMySqlMockCommand([new("k", "int", null, 10L, 0L, null, "int", "", null, Nullable: nullable), new("v", "int", null, 10L, 0L, null, "int", "", null, Nullable: false)])
+        };
+        return MergeScriptHelper.BuildMergeScript(platform, cmd, platform == Platform.SqlServer ? "dbo" : "public", "t", data, key, mergeUpdate: true, mergeDelete: true, disableTriggers: false,
+            tokenizeScripts: false, mergeFilter: null, pgServerVersionNum: postgres, contentEncoding: isXml ? "Xml" : "Json");
+    }
+
+    [Test]
+    public void AMatchColumnThatCanBeNull_IsComparedNullSafely_MarkedOrNot(
+        [Values(Platform.SqlServer, Platform.PostgreSQL, Platform.MySQL, Platform.MariaDb)] Platform platform, [Values(14, 16, 17)] int postgres)
+    {
+        if (platform != Platform.PostgreSQL && postgres != 17) return;
+        var unmarked = ScriptMatchingBy(platform, "k", nullable: true, postgres: postgres);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unmarked, Is.EqualTo(ScriptMatchingBy(platform, "*k", nullable: true, postgres: postgres)), "a column that can be NULL reads as if marked");
+            Assert.That(unmarked, Is.Not.EqualTo(ScriptMatchingBy(platform, "k", nullable: false, postgres: postgres)), "one that cannot is compared with =");
+            var (nullSafe, plain) = platform switch
+            {
+                Platform.SqlServer => (SqlServerNullSafe, "ON Source.[k] = Target.[k]"),
+                Platform.PostgreSQL => ("ARRAY[\"Source\".\"k\"] = ARRAY[\"Target\".\"k\"]", "\"Source\".\"k\" = \"Target\".\"k\""),
+                _ => ("Target.`k` <=> jt.`k`", "Target.`k` = jt.`k`")
+            };
+            Assert.That(unmarked, Does.Contain(nullSafe).And.Not.Contain(plain));
+            Assert.That(ScriptMatchingBy(platform, "k", nullable: false, postgres: postgres), Does.Contain(plain));
+        });
+    }
+
+    [TestCase("[k], *v", "*[k],*v")]
+    [TestCase("K,v", "*K,v")]
+    [TestCase("other", "other")]
+    [TestCase("", "")]
+    [TestCase(null, null)]
+    public void OnlyTheColumnsThatCanBeNull_AreMarked(string keys, string expected) =>
+        Assert.That(MergeScriptHelper.MarkNullableKeys(Platform.SqlServer, keys, [new() { Name = "k", IsNullable = true }, new() { Name = "v" }]), Is.EqualTo(expected));
+
+    // PostgreSQL tells names apart by case.
+    [TestCase("k", "*k")]
+    [TestCase("\"K\"", "\"K\"")]
+    public void ANameInAnotherCase_IsAnotherColumnToPostgreSql(string key, string expected) =>
+        Assert.That(MergeScriptHelper.MarkNullableKeys(Platform.PostgreSQL, key, [new() { Name = "k", IsNullable = true }]), Is.EqualTo(expected));
+
+    // The row source reads these as text, and SQL Server cannot join by a comparison that converts it.
+    [TestCase("datetimeoffset", "(CAST(Source.[k] AS DATETIMEOFFSET) = Target.[k] OR (CAST(Source.[k] AS DATETIMEOFFSET) IS NULL AND Target.[k] IS NULL))")]
+    [TestCase("hierarchyid", "(CAST(Source.[k] AS HIERARCHYID) = Target.[k] OR (CAST(Source.[k] AS HIERARCHYID) IS NULL AND Target.[k] IS NULL))")]
+    public void ASqlServerKeyReadAsText_IsConvertedBeforeItIsCompared(string type, string expected) =>
+        Assert.That(ScriptMatchingBy(Platform.SqlServer, "k", nullable: true, type: type), Does.Contain("ON " + expected));
+
+    [TestCase("bit", "ARRAY[\"Source\".\"k\"] = ARRAY[\"Target\".\"k\"::bit varying]")]
+    [TestCase("_int4", "ARRAY[\"Source\".\"k\"] = ARRAY[\"Target\".\"k\"] AND (\"Source\".\"k\" IS NULL) = (\"Target\".\"k\" IS NULL)")]
+    public void APostgreSqlKeyOfThisType_NeedsMoreThanTheArray(string type, string expected) =>
+        Assert.That(ScriptMatchingBy(Platform.PostgreSQL, "k", nullable: true, type: type), Does.Contain("ON " + expected));
+
+    // SQL Server's JSON, and every engine's XML, leave a NULL out: the file of a table whose one row has a NULL key does not name the column.
+    [TestCase(Platform.SqlServer, false, "INSERT (\r\n         [k],")]
+    [TestCase(Platform.SqlServer, true, "INSERT (\r\n         [k],")]
+    [TestCase(Platform.PostgreSQL, true, "        \"k\",")]
+    [TestCase(Platform.MySQL, true, "(`k`, `v`)")]
+    public void AKeyNoRowHas_IsNullInEveryRow(Platform platform, bool isXml, string inserted)
+    {
+        var script = ScriptMatchingBy(platform, "k", nullable: true, data: isXml ? "<rows><row><c n=\"v\">1</c></row></rows>" : "[{\"v\":1}]", isXml: isXml);
+
+        Assert.That(script.ReplaceLineEndings("\r\n"), Does.Contain(inserted));
+    }
+
+    // MySQL and MariaDB write a NULL, so there the file does not have the column, and its rows are matched another way.
+    [Test]
+    public void AKeyAMySqlJsonFileDoesNotHave_IsNotAdded()
+    {
+        var keys = new HashSet<string> { "v" };
+        Assert.That(() => ScriptMatchingBy(Platform.MySQL, "k", nullable: true, data: "[{\"v\":1}]"), Throws.InvalidOperationException);
+
+        MergeScriptHelper.AddNullKeys(Platform.SqlServer, keys, "[k],id", [new() { Name = "k", IsNullable = true }, new() { Name = "id" }, new() { Name = "n", IsNullable = true }]);
+        Assert.That(keys, Is.EquivalentTo(new[] { "v", "k" }), "only a match column, and only one that can be NULL");
     }
 
     #endregion
@@ -3276,7 +3363,7 @@ public class MergeScriptHelperTests
         const string same = "CAST(CONVERT(JSON_EXTRACT(Target.`j`, '$') USING utf8mb4) AS BINARY) <=> CAST(CONVERT(JSON_EXTRACT(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
         Assert.Multiple(() =>
         {
-            Assert.That(CountOf(update, same), Is.EqualTo(2), "the value kept or replaced, and the row filter:\n" + update);
+            Assert.That(CountOf(update, same), Is.EqualTo(3), "whether the table holds the row, the value kept or replaced, and the row filter:\n" + update);
             Assert.That(update, Does.Not.Contain("<=> JSON_EXTRACT"));
             Assert.That(update, Does.Not.Contain("JSON_VALUE").And.Not.Contain(MergeScriptHelper.HeldAsTextRows), "a file that holds no value as text gets no wider comparison and no count");
         });
@@ -3291,8 +3378,8 @@ public class MergeScriptHelperTests
         const string held = " = CAST(CONVERT(JSON_VALUE(IF(JSON_TYPE(jt.`j`) = 'NULL', NULL, jt.`j`), '$') USING utf8mb4) AS BINARY)";
         Assert.Multiple(() =>
         {
-            Assert.That(CountOf(update, held), Is.EqualTo(3), "the count, the value kept or replaced, and the row filter:\n" + update);
-            Assert.That(CountOf(update, "JSON_VALUE("), Is.EqualTo(3), "no other column takes it:\n" + update);
+            Assert.That(CountOf(update, held), Is.EqualTo(4), "the count, whether the table holds the row, the value kept or replaced, and the row filter:\n" + update);
+            Assert.That(CountOf(update, "JSON_VALUE("), Is.EqualTo(4), "no other column takes it:\n" + update);
             Assert.That(update, Does.StartWith($"SET {MergeScriptHelper.HeldAsTextRows} = {MergeScriptHelper.HeldAsTextRows} + (SELECT COUNT(*)"));
         });
     }
@@ -3490,7 +3577,7 @@ public class MergeScriptHelperTests
     [Test]
     public void RowMergeMySql_InsertsRowsWhoseKeyIsMissing_WithTheDeferredColumnsAsNull()
     {
-        var merge = MergeOf([new() { Name = "id", DataType = "int", ColumnType = "int" }, new() { Name = "parent_id", DataType = "int", ColumnType = "int" }]);
+        var merge = MergeOf([new() { Name = "id", DataType = "int", ColumnType = "int", IsNullable = false }, new() { Name = "parent_id", DataType = "int", ColumnType = "int" }]);
         Assert.That(merge.Insert(new HashSet<string> { "parent_id" }), Is.EqualTo(
             "INSERT INTO `db`.`t` (`id`, `parent_id`)\nSELECT jt.`id`, NULL\nFROM (SELECT 1) AS jt\n" +
             "WHERE NOT EXISTS (SELECT 1 FROM `db`.`t` Target WHERE Target.`id` = jt.`id`);\n"));
@@ -3548,6 +3635,6 @@ public class MergeScriptHelperTests
 
     private static MergeScriptHelper.RowMergeMySql TextKeyMerge(string characterSet, string collation, bool portable) =>
         new("db", "t",
-            [new() { Name = "k", DataType = "varchar", CharMaxLength = 20, CharacterSet = characterSet, Collation = collation }, new() { Name = "a", DataType = "int" }],
+            [new() { Name = "k", DataType = "varchar", CharMaxLength = 20, CharacterSet = characterSet, Collation = collation, IsNullable = false }, new() { Name = "a", DataType = "int" }],
             "(SELECT 1) AS jt", "`k`", portable, hasTextTwins: false, isMariaDb: false);
 }

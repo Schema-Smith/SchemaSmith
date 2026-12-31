@@ -231,6 +231,11 @@ public class DataDeliveryProcessor : IDataDelivery
                         continue;
                     }
                     var needs = NeedsOf(context, table, delivery, content);
+                    if (MatchProblem(context, table, delivery, needs.Exists) is { } unmatchable)
+                    {
+                        contentFileErrors.Add($"{tableKey}: {unmatchable}");
+                        continue;
+                    }
                     if (DeliveredContent.RowProblem(content, IsXml(delivery), gateTokenPlatform, needs) is { } keyless)
                     {
                         contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {keyless}");
@@ -438,6 +443,17 @@ public class DataDeliveryProcessor : IDataDelivery
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static bool Deletes(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase);
+
+    private static string MatchProblem(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, bool onServer)
+    {
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
+        var keys = !string.IsNullOrWhiteSpace(delivery.MatchColumns) ? delivery.MatchColumns
+            : onServer ? context.ScriptHelper?.GetKeyColumns(context.Command, schemaOrDb, table.Name) : null;
+        if (string.IsNullOrWhiteSpace(keys)) return null;
+        var types = onServer ? MatchColumnTypes.OnServer(platform, context.Command, schemaOrDb, table.Name) : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        return MatchColumnTypes.Problem(platform, RowNeeds.Columns(keys, platform), context.WhatIf ? MatchColumnTypes.ForPreview(platform, table.DeliverableColumns, types) : types);
+    }
 
     private static RowNeeds NeedsOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)
     {

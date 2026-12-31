@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Data;
 using System.IO;
+using System.Linq;
 using log4net;
 using Microsoft.Extensions.Configuration;
 using NSubstitute;
@@ -1576,7 +1577,24 @@ public class DataTongsTests
     [TestCase(Platform.PostgreSQL)]
     [TestCase(Platform.MySQL)]
     [TestCase(Platform.MariaDb)]
-    public void CastData_ATableTheServerGivesNoColumnsFor_IsNotWritten_AndFailsTheRun(Platform platform)
+    public void CastData_ATableTheServerGivesNoColumnsFor_IsNotWritten_AndFailsTheRun(Platform platform) =>
+        AssertNotWritten(platform, _ => Substitute.For<IDataReader>(), "returned no column of it", "Run the extraction again", "stay as they were");
+
+    // The file was written without the key, and the delivery it was for failed. A box key stopped at the server's own error.
+    [TestCase(Platform.PostgreSQL, "money")]
+    [TestCase(Platform.PostgreSQL, "box")]
+    [TestCase(Platform.SqlServer, "sql_variant")]
+    public void CastData_ATableWhoseKeyADeliveryCannotUse_IsNotWritten_AndFailsTheRun(Platform platform, string type) =>
+        AssertNotWritten(platform, sql =>
+        {
+            var reader = Substitute.For<IDataReader>();
+            reader.Read().Returns(sql.Contains("pg_attribute a JOIN pg_type t") || sql.Contains("TYPE_NAME(CASE"), false);
+            reader.GetString(0).Returns("id");
+            reader.GetString(1).Returns(type);
+            return reader;
+        }, "is not extracted: its rows cannot be found by column 'id'", $"a column of type {type} cannot be a match column", "stay as they were");
+
+    private static void AssertNotWritten(Platform platform, Func<string, IDataReader> read, params string[] said)
     {
         var progressLog = Substitute.For<ILog>();
         var connectionFactory = Substitute.For<IDbConnectionFactory>();
@@ -1602,7 +1620,7 @@ public class DataTongsTests
             { } sql when sql.Contains("COUNT(*)") => 1L,
             _ => "[{}]"
         });
-        command.ExecuteReader().Returns(_ => Substitute.For<IDataReader>());
+        command.ExecuteReader().Returns(_ => read(command.CommandText ?? ""));
 
         lock (FactoryContainer.SharedLockObject)
         {
@@ -1619,7 +1637,7 @@ public class DataTongsTests
 
                 Assert.That(dt.ExitCode, Is.EqualTo(2));
                 fileWrapper.DidNotReceive().WriteAllText(Arg.Any<string>(), Arg.Any<string>());
-                progressLog.Received().Error(Arg.Is<object>(o => o.ToString()!.Contains("users") && o.ToString().Contains("returned no column of it") && o.ToString().Contains("Run the extraction again")));
+                progressLog.Received().Error(Arg.Is<object>(o => o.ToString()!.Contains("users") && said.All(o.ToString().Contains)));
             }
             finally
             {
@@ -1900,7 +1918,11 @@ public class DataTongsTests
         reader.Read().Returns(_ => { readerIndex++; return readerIndex < 1; });
         reader.GetString(0).Returns("id");
         reader.GetString(1).Returns("int");
-        command.ExecuteReader().Returns(reader);
+        command.ExecuteReader().Returns(_ =>
+        {
+            readerIndex = -1;
+            return reader;
+        });
 
         var callCount = 0;
         command.ExecuteScalar().Returns(_ =>

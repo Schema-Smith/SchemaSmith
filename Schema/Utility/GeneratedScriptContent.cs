@@ -127,8 +127,14 @@ internal static class GeneratedScriptContent
                 if (declared == null && !warnings.Contains(notChecked)) warnings.Add(notChecked);
                 needs = declared ?? needs;
             }
+            if (needs.Exists && MatchColumnTypes.Problem(platform, MatchedInScript(platform, ownStatements), MatchColumnTypes.OnServer(platform, command, schema, table)) is { } unmatchable)
+                throw new DataException($"{source} is not delivered: {unmatchable} No row was changed.");
             if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)
                 throw new DataException($"{source} {keyless} No row was changed.");
+            // A row that has to have its key is the check above. A key the table cannot be asked about is left to the server.
+            if ((needs.Exists || needs.NotNull.Count > 0) &&
+                DeliveredContent.NullKeyProblem(content, isXml, MatchedByEquals(platform, ownStatements).Except(needs.NotNull, StringComparer.OrdinalIgnoreCase)) is { } unmatched)
+                throw new DataException($"{source} {unmatched} No row was changed. Generate the script again with this release's DataTongs.");
             if (DeletesRows.IsMatch(ownStatements) && needs.EmptyRowsWarning(platform, command, schema, table, content, isXml) is { } emptied && !warnings.Contains($"{source} {emptied}"))
                 warnings.Add($"{source} {emptied}");
         }
@@ -140,8 +146,8 @@ internal static class GeneratedScriptContent
     // The statement that writes the rows, and the comparison that finds a row by a column, in every release's spelling.
     private static readonly Dictionary<Platform, (Regex Table, Regex Match)> Target = new()
     {
-        [Platform.SqlServer] = (FilledBy(@"\[(?<~>([^\]]|\]\])+)\]"), Pattern(@"\bSource\.\[(?<name>([^\]]|\]\])+)\] = Target\.\[")),
-        [Platform.PostgreSQL] = (FilledBy(@"""(?<~>([^""]|"""")+)"""), Pattern(@"""(Delete)?Source""\.""(?<name>([^""]|"""")+)"" = ""Target""\.""")),
+        [Platform.SqlServer] = (FilledBy(@"\[(?<~>([^\]]|\]\])+)\]"), Pattern(@"\bSource\.\[(?<name>([^\]]|\]\])+)\]( AS \w+\))? = Target\.\[")),
+        [Platform.PostgreSQL] = (FilledBy(@"""(?<~>([^""]|"""")+)"""), Pattern(@"""(Delete)?Source""\.""(?<name>([^""]|"""")+)""\]? = (ARRAY\[)?""Target""\.""")),
         [Platform.MySQL] = (FilledBy("`(?<~>([^`]|``)+)`"), Pattern(@"\b(WHERE|AND|ON)\s+\(?(CONVERT\()?Target\.`(?<name>([^`]|``)+)`[^`=<>\r\n]* = (CONVERT\()?(jt|K)\.`")),
     };
 
@@ -156,6 +162,20 @@ internal static class GeneratedScriptContent
 
     private static List<string> MatchedInScript(Platform platform, string statements) =>
         [.. Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase)];
+
+    // The comparisons in which a NULL equals a NULL. MySQL has an operator for it, which the pattern of its match columns leaves out.
+    private static readonly Dictionary<Platform, Regex> NullSafe = new()
+    {
+        [Platform.SqlServer] = Pattern(@"\bSource\.\[(?<name>([^\]]|\]\])+)\]( AS \w+\))? IS NULL AND Target\.\[([^\]]|\]\])+\] IS NULL"),
+        [Platform.PostgreSQL] = Pattern(@"ARRAY\[""(Delete)?Source""\.""(?<name>([^""]|"""")+)""\] = |""(Delete)?Source""\.""(?<name>([^""]|"""")+)"" IS NULL AND ""Target""\.""([^""]|"""")+"" IS NULL"),
+    };
+
+    // The columns the script finds a row by with a plain =, which a NULL never equals.
+    private static IEnumerable<string> MatchedByEquals(Platform platform, string statements)
+    {
+        var nullSafe = NullSafe.TryGetValue(platform.GetBasePlatform(), out var pattern) ? pattern.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)) : [];
+        return MatchedInScript(platform, statements).Except(nullSafe, StringComparer.OrdinalIgnoreCase);
+    }
 
     // A script that lets MySQL find the row itself (ON DUPLICATE KEY UPDATE, INSERT IGNORE) compares nothing: there it is the primary key.
     private static List<string> MatchedColumns(Platform platform, IDbCommand command, string schema, string table, string statements)

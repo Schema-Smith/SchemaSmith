@@ -522,12 +522,43 @@ public static class MergeScriptHelper
         }
     }
 
+    /// <summary>
+    /// The match columns with the ones that can be NULL marked by a leading *, as the key lookup writes them. Compared with a
+    /// plain =, a row whose key is NULL matched nothing: each delivery stored it again, or deleted it and stored it anew.
+    /// </summary>
+    internal static string MarkNullableKeys(Platform platform, string keyColumns, IReadOnlyList<MergeColumnInfo> columns)
+    {
+        if (string.IsNullOrWhiteSpace(keyColumns)) return keyColumns;
+        var nullable = NamesIn(platform, (columns ?? []).Where(c => c.IsNullable).Select(c => c.Name));
+        return string.Join(",", Identifier.SplitDelimitedList(keyColumns, platform).Select(k => k.Trim())
+            .Select(k => !k.StartsWith('*') && nullable.Contains(Identifier.Unwrap(k, platform)) ? "*" + k : k));
+    }
+
+    /// <summary>What is wrong with a table's key when its type cannot be one a delivery matches rows by, or null.</summary>
+    public static string UnmatchableKey(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName, string keyColumns) =>
+        MatchColumnTypes.Problem(platform, RowNeeds.Columns(keyColumns, platform), MatchColumnTypes.OnServer(platform, cmd, schemaOrDb, tableName));
+
+    /// <summary>
+    /// Adds the match columns that no row carries and that can be NULL to the columns the data has. SQL Server's JSON, and XML
+    /// from any engine, leave a NULL out, so a file whose only row has a NULL key does not name the column.
+    /// </summary>
+    internal static void AddNullKeys(Platform platform, HashSet<string> dataKeys, string keyColumns, IReadOnlyList<MergeColumnInfo> columns)
+    {
+        if (dataKeys == null) return;
+        var keys = NamesIn(platform, Identifier.SplitDelimitedList(keyColumns ?? "", platform).Select(k => Identifier.Unwrap(k.Trim().TrimStart('*').Trim(), platform)));
+        dataKeys.UnionWith((columns ?? []).Where(c => c.IsNullable && keys.Contains(c.Name)).Select(c => c.Name));
+    }
+
+    // Names differing in case alone are one column to every engine but PostgreSQL.
+    private static HashSet<string> NamesIn(Platform platform, IEnumerable<string> names) =>
+        names.ToHashSet(platform.GetBasePlatform() == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+
     #region IMergeScriptHelper dispatch methods
 
-    public static string GetMatchColumns(Platform platform, string keyColumns) => platform.GetBasePlatform() switch
+    public static string GetMatchColumns(Platform platform, string keyColumns, IReadOnlyList<MergeColumnInfo> columns = null) => platform.GetBasePlatform() switch
     {
-        Platform.SqlServer => BuildSqlServerMatchColumns(keyColumns),
-        Platform.PostgreSQL => BuildPostgreSqlMatchColumns(keyColumns),
+        Platform.SqlServer => BuildSqlServerMatchColumns(keyColumns, columns),
+        Platform.PostgreSQL => BuildPostgreSqlMatchColumns(keyColumns, columns),
         Platform.MySQL => BuildMySqlMatchColumns(keyColumns),
         _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
     };
@@ -1051,7 +1082,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
             Platform.PostgreSQL => BuildMergeScriptPostgreSql(cmd, schemaOrDb, tableName, updateDescendents, tableData, keyColumns,
                 mergeUpdate, mergeDelete, disableTriggers, disableRules, tokenizeScripts, mergeFilter, declaredColumns, declaredColumnsOnly, destSchemaOverride, pgServerVersionNum, isXml, contentFileToken),
             Platform.MySQL => RequalifyMySql(BuildMergeScriptMySql(cmd, schemaOrDb, tableName, mySqlTableData, keyColumns,
-                mergeUpdate, mergeDelete, tokenizeScripts, mergeFilter, declaredColumns, declaredColumnsOnly, mySqlServerVersionNum, contentFileToken),
+                mergeUpdate, mergeDelete, tokenizeScripts, mergeFilter, declaredColumns, declaredColumnsOnly, mySqlServerVersionNum, contentFileToken, fromXml: isXml),
                 schemaOrDb, tableName, destSchemaOverride),
             _ => throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform))
         };
@@ -1135,10 +1166,12 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var shape = ReadTableShapeSqlServer(cmd, tableSchema, tableName, null);
         var columns = shape.Columns;
         (tableData, var dataKeys) = AlignContent(tableData, isXml, tokenizeScripts, declaredColumns, declaredColumnsOnly, Platform.SqlServer, tableName, columns.Select(c => c.Name).ToList());
+        keyColumns = MarkNullableKeys(Platform.SqlServer, keyColumns, columns);
+        AddNullKeys(Platform.SqlServer, dataKeys, keyColumns, columns);
         if (dataKeys != null) columns.RemoveAll(c => !dataKeys.Contains(c.Name));
         RefuseSridClash(Platform.SqlServer, columns);
         var unsupportedComments = UnsupportedColumnCommentsSqlServer(shape);
-        var matchColumns = BuildSqlServerMatchColumns(keyColumns);
+        var matchColumns = BuildSqlServerMatchColumns(keyColumns, columns);
         // XML shreds with .nodes()/.value(); JSON reads OPENJSON WITH columns (the WITH clause is jsonColumns, below).
         var selectColumns = isXml ? XmlShredSelectColumnsSqlServer(columns) : JsonSelectColumnsSqlServer(columns);
         // IDENTITY_INSERT is ON when the data carries a value for the identity column. A script that reads its file does not
@@ -1315,7 +1348,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
         // #v_ss_Source's column names follow the server's collation, not the database's, so a key named in another case
         // than the table's must be respelled before it is matched against the copy.
         keyColumns = KeyColumnsInTableCaseSqlServer(cmd, tableSchema, tableName, keyColumns);
-        var matchColumns = BuildSqlServerMatchColumns(keyColumns);
+        var matchColumns = BuildSqlServerMatchColumns(keyColumns, columns);
         var hint = memoryOptimized ? " WITH (SNAPSHOT)" : "";
         var filter = string.IsNullOrWhiteSpace(mergeFilter) ? "" : $" AND ({mergeFilter})";
         var sb = new StringBuilder();
@@ -1379,16 +1412,18 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
         }));
     }
 
-    private static string BuildSqlServerMatchColumns(string keyColumns)
-    {
-        return string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.SqlServer).Select(c =>
+    // SQL Server recognises the NULL-safe form and joins by it as it does by =, but not where it has to convert text to a
+    // datetimeoffset or hierarchyid itself: 8,000 rows took over ten seconds instead of 0.05. Hence the CAST.
+    private static string BuildSqlServerMatchColumns(string keyColumns, IReadOnlyList<MergeColumnInfo> columns = null) =>
+        string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.SqlServer).Select(c =>
         {
-            var name = $"[{Identifier.EscapeDelimited(Identifier.Unwrap(c.TrimStart('*').Trim(), Platform.SqlServer), Platform.SqlServer)}]";
-            return c.StartsWith('*')
-                ? $"(Source.{name} = Target.{name} OR (Source.{name} IS NULL AND Target.{name} IS NULL))"
-                : $"Source.{name} = Target.{name}";
+            var name = Identifier.Unwrap(c.TrimStart('*').Trim(), Platform.SqlServer);
+            var (source, target) = ($"Source.{SqlServerBracket(name)}", $"Target.{SqlServerBracket(name)}");
+            if (!c.StartsWith('*')) return $"{source} = {target}";
+            if (columns?.FirstOrDefault(m => m.Name.Equals(name, StringComparison.OrdinalIgnoreCase))?.DataType.ToUpperInvariant() is ("DATETIMEOFFSET" or "HIERARCHYID") and var type)
+                source = $"CAST({source} AS {type})";
+            return $"({source} = {target} OR ({source} IS NULL AND {target} IS NULL))";
         }));
-    }
 
     private static string GetJsonSelectColumnsSqlServer(IDbCommand cmd, string tableSchema, string tableName, HashSet<string> jsonKeys)
         => JsonSelectColumnsSqlServer(ReadTableShapeSqlServer(cmd, tableSchema, tableName, jsonKeys).Columns);
@@ -1451,7 +1486,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
         var always = texts.Where(t => updatesRows || keys.Contains(t.Column.Name)).Select(Unfit).ToList();
         var ifNew = texts.Where(t => !updatesRows && !keys.Contains(t.Column.Name)).Select(Unfit).ToList();
         if (ifNew.Count > 0)
-            always.Add($"(({string.Join(" OR ", ifNew)})\r\n        AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {BuildSqlServerMatchColumns(keyColumns)}))");
+            always.Add($"(({string.Join(" OR ", ifNew)})\r\n        AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {BuildSqlServerMatchColumns(keyColumns, columns)}))");
 
         var raw = string.Join(",", texts.Select(t => (isXml ? $"Src.n.value(N'({XPathNode(t.Column.Name, canBeEmpty: true)})[1]','NVARCHAR(MAX)')"
             : $"COALESCE({SqlServerBracket(t.Column.Name)}, {AsJsonNameSqlServer(read, t.Column)})") + $" AS {t.Alias}"));
@@ -1480,7 +1515,7 @@ WHEN MATCHED AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}) THEN
         }));
         return $"IF EXISTS (SELECT 1 FROM (\r\n{sourceSelect}\r\n) AS Source GROUP BY {keys} HAVING COUNT(*) > 1)\r\n" +
                $"IF EXISTS (SELECT 1 FROM (SELECT Source.*, COUNT(*) OVER (PARTITION BY {keys}) AS [v_ss_SameKey] FROM (\r\n{sourceSelect}\r\n) AS Source) AS Source\r\n" +
-               $"  JOIN {target} AS Target{hint} ON {BuildSqlServerMatchColumns(keyColumns)}\r\n WHERE Source.[v_ss_SameKey] > 1 AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}))\r\n" +
+               $"  JOIN {target} AS Target{hint} ON {BuildSqlServerMatchColumns(keyColumns, columns)}\r\n WHERE Source.[v_ss_SameKey] > 1 AND ({BuildUpdateCompareSqlServer(updateColumns, keyColumns)}))\r\n" +
                "BEGIN\r\n" +
                $"  RAISERROR(N'Two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}.', 16, 1);\r\n" +
                "  RETURN;\r\nEND;\r\n";
@@ -1692,10 +1727,12 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
 
         var shape = ReadTableShapePostgreSql(cmd, tableSchema, tableName, null);
         (tableData, var dataKeys) = AlignContent(tableData, isXml, tokenizeScripts, declaredColumns, declaredColumnsOnly, Platform.PostgreSQL, tableName, shape.Columns.Select(c => c.Name).ToList());
+        keyColumns = MarkNullableKeys(Platform.PostgreSQL, keyColumns, shape.Columns);
+        AddNullKeys(Platform.PostgreSQL, dataKeys, keyColumns, shape.Columns);
         if (dataKeys != null) shape.Columns.RemoveAll(c => !dataKeys.Contains(c.Name));
         RefuseSridClash(Platform.PostgreSQL, shape.Columns);
         var unsupportedComments = UnsupportedColumnCommentsPostgreSql(shape);
-        var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
+        var matchColumns = BuildPostgreSqlMatchColumns(keyColumns, shape.Columns);
         var identAndSeq = shape.IdentityAndSequence;
         // B1: the row source is the only thing that differs by encoding — xmltable() is PostgreSQL's
         // structural twin of JSON_ARRAY_ELEMENTS + jsonColumns, addressed by the same <c n="Col"> shape the
@@ -1730,7 +1767,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
       FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem";
         // MERGE has no WHEN NOT MATCHED BY SOURCE before 17, so the delete is a statement of its own. It stands before the
         // triggers and rules are switched back on.
-        var deleteSql = mergeDelete && !modernDelete ? DeleteOnAbsencePostgreSql(target, updateDescendents, rowSource, keyColumns, mergeFilter) : "";
+        var deleteSql = mergeDelete && !modernDelete ? DeleteOnAbsencePostgreSql(target, updateDescendents, rowSource, keyColumns, shape.Columns, mergeFilter) : "";
 
         string mergeSQL;
         if (legacyUpsert)
@@ -1805,26 +1842,16 @@ END {tag} LANGUAGE plpgsql;
     internal static bool UpsertsWithoutMergePostgreSql(int serverVersionNum, bool disableRules) =>
         serverVersionNum != 0 && (serverVersionNum < 15 || (disableRules && serverVersionNum < 17));
 
-    // A leading '*' on a key marks it NULL-safe, as in BuildPostgreSqlMatchColumns.
-    private static string DeleteOnAbsencePostgreSql(string target, bool updateDescendents, string rowSource, string keyColumns, string mergeFilter)
-    {
-        var matches = string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k =>
-        {
-            var raw = k.Trim();
-            var column = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));
-            var (l, r) = ($"\"DeleteSource\".{column}", $"\"Target\".{column}");
-            return raw.StartsWith("*", StringComparison.Ordinal) ? $"({l} = {r} OR ({l} IS NULL AND {r} IS NULL))" : $"{l} = {r}";
-        }));
-        return $"""
+    private static string DeleteOnAbsencePostgreSql(string target, bool updateDescendents, string rowSource, string keyColumns, IReadOnlyList<MergeColumnInfo> columns, string mergeFilter) =>
+        $"""
 DELETE FROM {(updateDescendents ? "" : "ONLY ")}{target} AS "Target"
  WHERE {(string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"({mergeFilter}) AND ")}NOT EXISTS (
    SELECT 1
      FROM ({rowSource}) AS "DeleteSource"
-    WHERE {matches}
+    WHERE {BuildPostgreSqlMatchColumns(keyColumns, columns, "DeleteSource")}
  );
 
 """;
-    }
 
     // MergeDisableTriggers and MergeDisableRules turn off the triggers and rules that are on and turn those same ones back on,
     // each in the mode it had: ENABLE TRIGGER ALL turned on one the user keeps off, and made a replica or always trigger an
@@ -1894,7 +1921,7 @@ END IF;
         if (updateColumns.Count == 0) return "";
         var table = PgObjectName(destSchema, tableName);
         var check = $"""
-IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {BuildPostgreSqlMatchColumns(keyColumns)}
+IF EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{table} AS "Target" JOIN {source} ON {BuildPostgreSqlMatchColumns(keyColumns, shape.Columns)}
             GROUP BY "Target".tableoid, "Target".ctid HAVING COUNT(*) > 1 AND BOOL_OR({UpdateComparePostgreSql(shape, updateColumns)})) THEN
   RAISE EXCEPTION 'two rows of the data would change the same row of {table.Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';
 END IF;
@@ -1935,7 +1962,7 @@ END IF;
         var only = updateDescendents ? "" : "ONLY ";
         // NULL-safe key predicate (same as the MERGE ON clause) — handles '*'-prefixed nullable keys and
         // needs no unique/exclusion constraint. "Target" is the table, "Source" the reprojected payload.
-        var matchColumns = BuildPostgreSqlMatchColumns(keyColumns);
+        var matchColumns = BuildPostgreSqlMatchColumns(keyColumns, shape.Columns);
         var source = $"({rowSource}) AS \"Source\"";
 
         var updateSql = "";
@@ -1980,24 +2007,23 @@ END {tag} LANGUAGE plpgsql;
 ";
     }
 
-    private static string BuildPostgreSqlMatchColumns(string keyColumns)
-    {
-        // Mirrors DeleteOnAbsencePostgreSql's predicate (source of truth — keep in sync).
-        // A leading '*' is a user-config NULL-safe marker: strip it from the emitted column and
-        // emit the (l = r OR (l IS NULL AND r IS NULL)) form with both aliases properly quoted.
-        return string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL)
-            .Select(k =>
-            {
-                var raw = k.Trim();
-                var nullSafe = raw.StartsWith("*", StringComparison.Ordinal);
-                var col = PgQuote(Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL));  // normalized quoted ident, * stripped
-                var l = $"\"Source\".{col}";
-                var r = $"\"Target\".{col}";
-                return nullSafe
-                    ? $"({l} = {r} OR ({l} IS NULL AND {r} IS NULL))"
-                    : $"{l} = {r}";
-            }));
-    }
+    // A key marked with a leading '*' is compared as an array of one, in which a NULL equals a NULL. "a = b OR both are NULL"
+    // says the same, but PostgreSQL can neither hash nor sort by it: it compares every pair of rows, and from 17 on it
+    // refuses a MERGE that deletes. IS NOT DISTINCT FROM has the same fault.
+    private static string BuildPostgreSqlMatchColumns(string keyColumns, IReadOnlyList<MergeColumnInfo> columns = null, string source = "Source") =>
+        string.Join(" AND ", Identifier.SplitDelimitedList(keyColumns, Platform.PostgreSQL).Select(k =>
+        {
+            var raw = k.Trim();
+            var name = Identifier.Unwrap(raw.TrimStart('*').Trim(), Platform.PostgreSQL);
+            var (l, r) = ($"\"{source}\".{PgQuote(name)}", $"\"Target\".{PgQuote(name)}");
+            if (!raw.StartsWith('*')) return $"{l} = {r}";
+            var type = columns?.FirstOrDefault(c => c.Name == name)?.DataType ?? "";
+            // Two arrays have to be of one type, and the row source reads bit(n) as bit varying.
+            var cast = type switch { "bit" => "::bit varying", "_bit" => "::bit varying[]", _ => "" };
+            var same = $"ARRAY[{l}] = ARRAY[{r}{cast}]";
+            // An array of a NULL array is empty, as is one of an empty array.
+            return type.StartsWith('_') ? $"{same} AND ({l} IS NULL) = ({r} IS NULL)" : same;
+        }));
 
     // The sequence is looked up on the destination table when the script runs: a schema-template script is built from the
     // seed schema and deployed into each tenant's, and the name found at build time is the seed's. A sequence the column
@@ -2280,7 +2306,7 @@ END {tag} LANGUAGE plpgsql;
 
     private static string BuildMergeScriptMySql(IDbCommand cmd, string databaseName, string tableName,
         string tableData, string keyColumns, bool mergeUpdate, bool mergeDelete, bool tokenizeScripts, string mergeFilter,
-        string declaredColumns, bool declaredColumnsOnly, int mySqlServerVersionNum = 0, string contentFileToken = null)
+        string declaredColumns, bool declaredColumnsOnly, int mySqlServerVersionNum = 0, string contentFileToken = null, bool fromXml = false)
     {
         databaseName = Identifier.Unwrap(databaseName.Trim(), Platform.MySQL);
         tableName = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
@@ -2293,6 +2319,7 @@ END {tag} LANGUAGE plpgsql;
         // throws NotSupportedException there so the gate has a single source of truth.
         var allColumns = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false);
         (tableData, var dataKeys) = AlignContent(tableData, false, tokenizeScripts, declaredColumns, declaredColumnsOnly, Platform.MySQL, tableName, allColumns.Select(c => c.Name).ToList());
+        if (fromXml) AddNullKeysMySql(dataKeys, keyColumns, allColumns);
         var columns = allColumns.Where(c => dataKeys == null || dataKeys.Contains(c.Name)).ToList();
         RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, IsGeometryTypeMySql(c.DataType))).ToList());
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
@@ -2388,12 +2415,17 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         try
         {
             var (_, dataKeys) = AlignContent(tableData, isXml, false, declaredColumns, false, Platform.MySQL, tableName, columns.Select(c => c.Name).ToList());
+            if (isXml) AddNullKeysMySql(dataKeys, keyColumns, columns);
             return KeysInDataMySql(cmd, databaseName, tableName, keyColumns, columns.Where(c => dataKeys == null || dataKeys.Contains(c.Name)).ToList());
         }
         catch (InvalidOperationException) { return keyColumns; }
         catch (Newtonsoft.Json.JsonException) { return keyColumns; }
         catch (System.Xml.XmlException) { return keyColumns; }
     }
+
+    // As AddNullKeys. A JSON file writes its NULLs, so there a column in no row is one the data does not have.
+    internal static void AddNullKeysMySql(HashSet<string> dataKeys, string keyColumns, IEnumerable<MySqlColumnInfo> columns) =>
+        AddNullKeys(Platform.MySQL, dataKeys, keyColumns, columns.Select(c => new MergeColumnInfo { Name = c.Name, IsNullable = c.IsNullable }).ToList());
 
     // The generated ones too, which no delivery writes and a key can hold.
     private static List<string> AllColumnNamesMySql(IDbCommand cmd, string databaseName, string tableName)
@@ -2439,6 +2471,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             _columns = columns;
             _keys = ParseKeyColumnsMySql(keyColumns);
             _nullSafe = NullSafeKeysMySql(keyColumns);
+            _nullSafe.UnionWith(_keys.Where(k => columns.Exists(c => c.IsNullable && string.Equals(c.Name, k, StringComparison.OrdinalIgnoreCase))));
             _portableCollation = portableCollation;
             _hasTextTwins = hasTextTwins;
             _isMariaDb = isMariaDb;
@@ -2528,7 +2561,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
         // once under NOT IN. NOT IN is no substitute where a key column can be NULL, and MySQL does the opposite.
         private string NotIn(string source, string alias, bool readByMariaDb)
         {
-            if (!readByMariaDb || _keys.Any(k => _nullSafe.Contains(k) || Column(k).IsNullable))
+            if (!readByMariaDb || _keys.Exists(_nullSafe.Contains))
                 return $"NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {Match(alias, readsWholeTable: true)})";
             var parts = _keys.Select(k => KeyPartOf(k, alias)).ToList();
             return $"({string.Join(", ", parts.Select(p => p.Scanned))}) NOT IN (\n  SELECT {string.Join(", ", parts.Select(p => p.Delivered))}\n  FROM {source}\n" +
@@ -2623,7 +2656,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
             return $"IFNULL({changed}, 0)";
         }
 
-        // The key columns written with a leading *, which compare NULL-safely.
+        // The key columns written with a leading *. They compare NULL-safely, and so does any other the table lets be NULL.
         private static HashSet<string> NullSafeKeysMySql(string keyColumns) =>
             string.IsNullOrWhiteSpace(keyColumns)
                 ? new HashSet<string>(StringComparer.OrdinalIgnoreCase)

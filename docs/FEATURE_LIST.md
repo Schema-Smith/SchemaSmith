@@ -276,7 +276,7 @@ Reference data delivered with the schema. Reference: [DataDelivery](end-user/ref
 |---|:---:|:---:|:---:|:---:|---|
 | Declarative data delivery | ✓ | ✓ | ✓ | ✓ | `DataDelivery` on a table names a `ContentFile` and a `MergeType`. Version-gated on MySQL |
 | Merge types | ✓ | ✓ | ✓ | ✓ | `Insert`, `Insert/Update`, `Insert/Update/Delete` |
-| Match columns with NULL-safe keys | ✓ | ✓ | ✓ | ✓ | `MatchColumns`; a `*` prefix compares NULLs as equal |
+| Match columns with NULL-safe keys | ✓ | ✓ | ✓ | ✓ | `MatchColumns`; in a nullable column a NULL matches a NULL |
 | Row filter | ✓ | ✓ | ✓ | ✓ | `MergeFilter` scopes the rows considered, deletes included |
 | Foreign-key-aware ordering | ✓ | ✓ | ✓ | ✓ | Two passes, so parents arrive before children without hand ordering |
 | Multiple and conditional deliveries | ✓ | ✓ | ✓ | ✓ | An array of deliveries, each with `ShouldApplyExpression` and `VariantName` |

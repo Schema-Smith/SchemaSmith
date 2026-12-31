@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Data;
+using NSubstitute;
 using NUnit.Framework;
 using Schema.Domain;
 using Schema.Utility;
@@ -162,6 +163,50 @@ public class GeneratedScriptContentTests
 
         Assert.That(() => Check(platform, script.Replace("~", "[{\"Id\":1,\"b\":\"0x1234\"}]")), Throws.TypeOf<DataException>().With.Message.Contains("binary column 'b' that is not Base64"));
         Assert.DoesNotThrow(() => Check(platform, script.Replace("~", "[{\"Id\":1,\"b\":\"AQID\",\"t\":\"0x1234\"}]")));
+    }
+
+    // What each engine's script finds its rows by: = as the scripts of earlier releases have it, and each form in which a NULL equals a NULL.
+    [TestCase(Platform.SqlServer, "Source.[k] = Target.[k]", true)]
+    [TestCase(Platform.SqlServer, "(Source.[k] = Target.[k] OR (Source.[k] IS NULL AND Target.[k] IS NULL))", false)]
+    [TestCase(Platform.SqlServer, "(CAST(Source.[k] AS HIERARCHYID) = Target.[k] OR (CAST(Source.[k] AS HIERARCHYID) IS NULL AND Target.[k] IS NULL))", false)]
+    [TestCase(Platform.PostgreSQL, "\"Source\".\"k\" = \"Target\".\"k\"", true)]
+    [TestCase(Platform.PostgreSQL, "(\"Source\".\"k\" = \"Target\".\"k\" OR (\"Source\".\"k\" IS NULL AND \"Target\".\"k\" IS NULL))", false)]
+    [TestCase(Platform.PostgreSQL, "ARRAY[\"Source\".\"k\"] = ARRAY[\"Target\".\"k\"]", false)]
+    [TestCase(Platform.MySQL, "Target.`k` = jt.`k`", true)]
+    [TestCase(Platform.MySQL, "Target.`k` <=> jt.`k`", false)]
+    public void ARowWhoseKeyIsNull_IsRefused_WhereTheScriptComparesWithEquals(Platform platform, string match, bool refused)
+    {
+        var script = platform switch
+        {
+            Platform.SqlServer => $"DECLARE @v_json NVARCHAR(MAX) = N'~';\nMERGE INTO [dbo].[t] AS Target USING (SELECT [k] FROM OPENJSON(@v_json) WITH ([k] INT)) AS Source ON {match}",
+            Platform.PostgreSQL => $"v_json JSON = '~';\nMERGE INTO ONLY \"public\".\"t\" AS \"Target\" USING (WITH my_tables(arr) AS (VALUES(v_json::JSON)) SELECT 1) AS \"Source\" ON {match}",
+            _ => $"SET @json_data = '~';\nUPDATE JSON_TABLE(@json_data, '$[*]' COLUMNS (`k` INT PATH '$.k')) AS jt STRAIGHT_JOIN `t` Target\n  ON {match} SET x = 1;\nINSERT INTO `db`.`t` (`k`) SELECT 1"
+        };
+        void Run(string rows, bool nullable = true) => GeneratedScriptContent.RefuseUndeliverable(platform, Path, [script.Replace("~", rows)], command: ServerWith("k", nullable));
+
+        Assert.DoesNotThrow(() => Run("[{\"k\":1,\"v\":1}]"), "every row has its key");
+        Assert.That(() => Run("[{\"k\":1,\"v\":1},{\"k\":null,\"v\":2}]"), refused
+            ? Throws.TypeOf<DataException>().With.Message.EqualTo("The data in Populate T1.sql has no value for 'k' (missing or null) in row 2, and the script finds a row by that column with a plain =, " +
+                "which a NULL never equals: each run would store such a row again, or delete it and store it anew. No row was changed. Generate the script again with this release's DataTongs.")
+            : Throws.Nothing);
+        Assert.That(() => Run("[{\"k\":null,\"v\":2}]", nullable: false), refused || platform.GetBasePlatform() != Platform.MySQL ? Throws.TypeOf<DataException>().With.Message.Contains("which cannot be NULL") : Throws.Nothing);
+    }
+
+    // A server that has the table, with the one column named.
+    private static IDbCommand ServerWith(string column, bool nullable)
+    {
+        var command = Substitute.For<IDbCommand>();
+        command.ExecuteReader().Returns(_ =>
+        {
+            var reader = Substitute.For<IDataReader>();
+            reader.Read().Returns(true, false);
+            reader.GetString(0).Returns(column);
+            reader.GetValue(1).Returns(!nullable);
+            reader.GetValue(2).Returns(false);
+            return reader;
+        });
+        command.ExecuteScalar().Returns("");
+        return command;
     }
 
     // A script written by hand can use the same names for a document of its own.

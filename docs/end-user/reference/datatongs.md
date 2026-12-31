@@ -95,7 +95,7 @@ The typical placement inside a schema package is `ScriptPath` pointing at `Templ
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
 | `Name` | string | _(required)_ | Table name in `schema.table` format. If no schema prefix is given, the platform default is assumed (`dbo` on SQL Server, `public` on PostgreSQL, the connection database on MySQL). On MySQL and MariaDB a prefix names a database, and must be `Source:Database`: a table of another one is refused, exit code `2`, before anything is written. |
-| `KeyColumns` | string | _(auto-detected)_ | Comma-separated column names for the row-matching key. When blank, auto-detected from the table's primary key or, on SQL Server and PostgreSQL, a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. Prefix a column with `*` for NULL-safe comparison on nullable keys. |
+| `KeyColumns` | string | _(auto-detected)_ | Comma-separated column names for the row-matching key. When blank, auto-detected from the table's primary key or, on SQL Server and PostgreSQL, a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. In a column that can be NULL, a NULL matches a NULL (see [Key columns](#key-columns)). |
 | `SelectColumns` | string | _(all columns)_ | Comma-separated column names to extract. When blank, every non-excluded column is extracted. Use to narrow extraction to a specific subset. A generated merge script then writes the selected columns and no others. Include the key columns, or the rows cannot be matched. On SQL Server and PostgreSQL an entry can be an expression with an alias. On MySQL and MariaDB each entry is the name of a column, and any other stops the table with exit code `2`. |
 | `Filter` | string | _(empty)_ | SQL `WHERE` clause (without the `WHERE` keyword) to filter which rows are extracted. Also applied to the delete clause when `MergeDelete` is enabled. |
 | `MergeType` | string | _(derived)_ | Per-table override for the `DataDelivery:MergeType` default. Values: `None`, `Insert`, `Insert/Update`, `Insert/Update/Delete`. When blank, derived from global `ShouldCast:MergeUpdate` + `ShouldCast:MergeDelete`. |
@@ -136,7 +136,7 @@ SchemaQuench checks for a key that differs from a column only in case, such as `
 
 The check does not reach a script without the comment, which is what earlier versions wrote, or a script you run in another tool. There, a misspelled key sets its column to `NULL` without an error.
 
-SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows, or has a value for a column whose type a delivery cannot write or for a binary column that is not Base64, or has a row without its key. The rules are those of a [content file](table-json.md#content-encoding). This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked. Generate it again to have it checked. A script you run yourself, in a query tool for example, is not checked at all.
+SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows, or has a value for a column whose type a delivery cannot write or for a binary column that is not Base64, or has a row without its key. The rules are those of a [content file](table-json.md#content-encoding). A script from an earlier version that compares a nullable key column with a plain `=` is refused too, but only when a row of its data has a NULL there: each run would store that row again. This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked. Generate it again to have it checked. A script you run yourself, in a query tool for example, is not checked at all.
 
 ### SQL Server
 
@@ -302,7 +302,7 @@ DataTongs validates that each table exists in the source database before attempt
 
 Key columns define the row-matching predicate -- the `ON` clause on platforms that support `MERGE`, the unique-key match on MySQL.
 
-**Auto-detection:** When `KeyColumns` is blank, DataTongs queries the table's indexes and selects the primary key if one exists. If there's no primary key, on SQL Server and PostgreSQL it falls back to a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. Nullable columns in the detected key are automatically prefixed with `*` for NULL-safe comparison. This handles the vast majority of tables without any manual configuration.
+**Auto-detection:** When `KeyColumns` is blank, DataTongs queries the table's indexes and selects the primary key if one exists. If there's no primary key, on SQL Server and PostgreSQL it falls back to a unique index that covers the whole table: a filtered or partial unique index, or one with an expression key, is not used, and `INCLUDE` columns are not part of the key. On MySQL and MariaDB only the primary key is detected. This handles the vast majority of tables without any manual configuration.
 
 **Manual override:** When you specify `KeyColumns`, DataTongs uses your list instead of auto-detection. Separate multiple columns with commas:
 
@@ -310,13 +310,13 @@ Key columns define the row-matching predicate -- the `ON` clause on platforms th
 { "Name": "dbo.OrderLine", "KeyColumns": "OrderID, LineNumber" }
 ```
 
-**Nullable key columns:** If a key column allows NULLs, prefix it with `*`. This generates NULL-safe matching:
+**Nullable key columns:** In a key column that allows NULLs, a NULL matches a NULL, so a row whose key is NULL is found again. DataTongs reads from the table which columns allow them, whether you list the key or it is detected. For this entry, where `TargetCode` allows NULLs:
 
 ```json
-{ "Name": "dbo.Mapping", "KeyColumns": "SourceCode, *TargetCode" }
+{ "Name": "dbo.Mapping", "KeyColumns": "SourceCode, TargetCode" }
 ```
 
-The generated `ON` clause becomes:
+the generated `ON` clause on SQL Server is:
 
 ```sql
 ON Source.[SourceCode] = Target.[SourceCode]
@@ -324,7 +324,7 @@ ON Source.[SourceCode] = Target.[SourceCode]
         OR (Source.[TargetCode] IS NULL AND Target.[TargetCode] IS NULL))
 ```
 
-When auto-detection discovers a nullable column in a unique index, it automatically applies the `*` behavior.
+PostgreSQL compares such a column as `ARRAY["Source"."TargetCode"] = ARRAY["Target"."TargetCode"]`, which it can join by, and MySQL and MariaDB with `<=>`. A `*` before a column (`*TargetCode`) asks for the same comparison. Earlier releases needed it, and it is still accepted.
 
 **No key available:** If a table has no key DataTongs can detect (see Auto-detection above) and no `KeyColumns` configured, DataTongs skips the table with an error message.
 

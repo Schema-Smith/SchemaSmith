@@ -39,7 +39,7 @@ internal static class DeferredMergeBuilder
             // converted to JSON once, up front, and shredded through the same unchanged JSON row source
             // BuildMySql already uses for a hand-authored JSON payload.
             var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData, MergeScriptHelper.JsonColumnNames(Platform.MySQL, cmd, schemaOrDb, tableName)) : tableData;
-            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill, declaredColumns);
+            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill, declaredColumns, isXml);
         }
 
         throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform));
@@ -75,7 +75,8 @@ internal static class DeferredMergeBuilder
                 deletes.Insert(0, merge.DeleteAdded(unit.AddedRows));
                 continue;
             }
-            var match = helper.GetMatchColumns(unit.KeyColumns);
+            var stored = helper.GetColumnMetadata(cmd, schema, table) ?? [];
+            var match = helper.GetMatchColumns(MergeScriptHelper.MarkNullableKeys(engine, unit.KeyColumns, stored), stored);
             if (isSqlServer)
             {
                 var target = $"{SqlQuote(schema)}.{SqlQuote(table)}";
@@ -149,10 +150,12 @@ internal static class DeferredMergeBuilder
 
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
-        var matchColumns = helper.GetMatchColumns(keyColumns);
         // The columns the content carries, as one pass delivers them: any other keeps its value, or takes its default in a new row.
         var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName) ?? [];
         (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, isXml, false, declaredColumns, false, Platform.SqlServer, tableName, columns.Select(c => c.Name).ToList());
+        keyColumns = MergeScriptHelper.MarkNullableKeys(Platform.SqlServer, keyColumns, columns);
+        MergeScriptHelper.AddNullKeys(Platform.SqlServer, dataKeys, keyColumns, columns);
+        var matchColumns = helper.GetMatchColumns(keyColumns, columns);
         if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
         deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
         if (fill && deferredSet.Count == 0) return "";
@@ -280,12 +283,14 @@ internal static class DeferredMergeBuilder
         var target = $"{MergeScriptHelper.PgQuote(schema)}.{MergeScriptHelper.PgQuote(table)}";
         var deferredSet = new HashSet<string>(deferredColumns.Select(c => Identifier.Unwrap(c.Trim(), Platform.PostgreSQL)), StringComparer.InvariantCultureIgnoreCase);
 
-        var matchColumns = helper.GetMatchColumns(keyColumns);
         var identAndSeq = fill ? null : helper.GetIdentitySequence(cmd, schemaOrDb, tableName);
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
         var columns = helper.GetColumnMetadata(cmd, schemaOrDb, tableName) ?? [];
         (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, isXml, false, declaredColumns, false, Platform.PostgreSQL, tableName, columns.Select(c => c.Name).ToList());
+        keyColumns = MergeScriptHelper.MarkNullableKeys(Platform.PostgreSQL, keyColumns, columns);
+        MergeScriptHelper.AddNullKeys(Platform.PostgreSQL, dataKeys, keyColumns, columns);
+        var matchColumns = helper.GetMatchColumns(keyColumns, columns);
         if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
         deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
         if (fill && deferredSet.Count == 0) return "";
@@ -479,7 +484,7 @@ internal static class DeferredMergeBuilder
     // read DATETIME/TIME without their fraction, passed BIT as text, dropped a geometry's SRID and did not
     // escape backslashes in the payload.
     private static string BuildMySql(IDbCommand cmd, string schemaOrDb, string tableName, string tableData,
-        List<string> deferredColumns, string keyColumns, string addedRows = null, bool fill = false, string declaredColumns = null)
+        List<string> deferredColumns, string keyColumns, string addedRows = null, bool fill = false, string declaredColumns = null, bool fromXml = false)
     {
         var db = Identifier.Unwrap(schemaOrDb.Trim(), Platform.MySQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
@@ -497,6 +502,7 @@ internal static class DeferredMergeBuilder
         if (columns.Count == 0)
             throw new InvalidOperationException($"No columns found for table `{db}`.`{table}`.");
         (tableData, var dataKeys) = MergeScriptHelper.AlignContent(tableData, false, false, declaredColumns, false, Platform.MySQL, tableName, columns.Select(c => c.Name).ToList());
+        if (fromXml) MergeScriptHelper.AddNullKeysMySql(dataKeys, keyColumns, columns);
         if (dataKeys != null) columns = columns.Where(c => dataKeys.Contains(c.Name)).ToList();
         deferredSet.RemoveWhere(d => !columns.Exists(c => deferredSet.Comparer.Equals(c.Name, d)));
         if (fill && deferredSet.Count == 0) return "";

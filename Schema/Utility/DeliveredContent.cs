@@ -101,6 +101,17 @@ internal static class DeliveredContent
         return null;
     }
 
+    /// <summary>What is wrong with a script that finds its rows by <paramref name="columns"/> with a plain =, or null: a row whose key is NULL would be stored again by each run.</summary>
+    internal static string NullKeyProblem(string content, bool isXml, IEnumerable<string> columns)
+    {
+        var matched = columns.ToList();
+        if (matched.Count == 0) return null;
+        var rows = RowKeys(content.TrimStart('\uFEFF').Trim(), isXml);
+        return matched.Select(column => Where(rows, r => !r.Carried.Contains(column)) is { } missing
+            ? $"has no value for '{column}' (missing or null) {missing}, and the script finds a row by that column with a plain =, which a NULL never equals: each run would store such a row again, or delete it and store it anew."
+            : null).FirstOrDefault(p => p != null);
+    }
+
     /// <summary>True when there are rows and none of them has a column: each is delivered as a row of NULLs.</summary>
     internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content.TrimStart('\uFEFF').Trim(), isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
 

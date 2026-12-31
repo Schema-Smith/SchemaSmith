@@ -554,6 +554,10 @@ public class DataTongs
             return false;
         }
 
+        // Written without its key, the data could not be delivered.
+        if (MergeScriptHelper.UnmatchableKey(_platform, cmd, querySchema, tableName, keyColumns) is { } unmatchable)
+            throw new InvalidOperationException($"{displayName} is not extracted: {unmatchable} Its data file and merge script, if there are any, stay as they were.");
+
         var orderColumns = FormatOrderColumns(keyColumns);
 
         LogUnsupportedColumns(cmd, _platform, querySchema, tableName);

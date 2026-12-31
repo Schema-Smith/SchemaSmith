@@ -16,8 +16,8 @@ public interface IMergeScriptHelper
     /// <summary>Gets PK/UK key columns. Nullable columns prefixed with *.</summary>
     string GetKeyColumns(IDbCommand cmd, string schemaOrDb, string tableName);
 
-    /// <summary>Builds the ON clause for MERGE/conflict matching from key column CSV.</summary>
-    string GetMatchColumns(string keyColumns);
+    /// <summary>Builds the ON clause for MERGE/conflict matching from key column CSV. A PostgreSQL key marked * needs its column's type.</summary>
+    string GetMatchColumns(string keyColumns, IReadOnlyList<MergeColumnInfo> columns = null);
 
     /// <summary>Gets JSON column definitions for parsing (OPENJSON WITH / json_populate_recordset / JSON_TABLE).</summary>
     string GetJsonColumnDefinitions(IDbCommand cmd, string schemaOrDb, string tableName, HashSet<string> jsonKeys = null);

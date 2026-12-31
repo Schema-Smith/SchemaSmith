@@ -277,7 +277,7 @@ public class DataScriptTests
     [Test]
     public void Check_WarnsOfRowsWithoutAColumn_WhereTheyCanBeRight([Values] bool deletes)
     {
-        var script = ((string)((object[])MergeForms[0])[1]).Replace("~", "[{},{}]");
+        var script = ((string)((object[])MergeForms[0])[1]).Replace("~", "[{},{}]").Replace("Source.[id] = Target.[id]", "(Source.[id] = Target.[id] OR (Source.[id] IS NULL AND Target.[id] IS NULL))");
         if (!deletes) script = script.Replace(" WHEN NOT MATCHED BY SOURCE THEN\r\n   DELETE", "");
 
         var warnings = DataScript.Check(OnTable(Platform.SqlServer, [("id", false, false)]), Platform.SqlServer, "Populate t.sql", [script]);

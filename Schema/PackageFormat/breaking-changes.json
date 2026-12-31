@@ -566,6 +566,16 @@
       "packageFormat": false
     },
     {
+      "release": "Unreleased",
+      "entry": "Two rows whose match column is NULL are refused where an update would change one of the table's",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "content files (.tabledata) and merge scripts that DataTongs wrote",
+      "properties": ["ContentFile", "MatchColumns"],
+      "fingerprint": "Two or more rows of a content file without a value (missing or null) for the same nullable match column and with the same other match columns; or a DataTongs merge script that compares a nullable key column with a plain = and has a row without a value for it. Until 2027.1.0 such a row was stored again or deleted and written anew by each deploy; from 2027.1.0 the delivery is refused where the table's row would be updated from both, and such a script is refused before it runs.",
+      "rewrite": "Name match columns that tell the rows apart, and generate a refused script again with DataTongs."
+    },
+    {
       "release": "2026.12.0",
       "entry": "SQL Server: an error in a statement SchemaQuench runs for a template fails the deploy",
       "packageFormat": false

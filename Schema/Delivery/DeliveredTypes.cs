@@ -79,7 +79,7 @@ internal sealed record DeliveredTypes(Dictionary<string, string> Unwritable, Has
         if (binary) Binary.Add(name);
     }
 
-    private static string TypeName(Platform platform, string declared)
+    internal static string TypeName(Platform platform, string declared)
     {
         var type = (declared ?? "").Split('(')[0].Split('.')[^1].Trim();
         // An array is delivered as its text.
@@ -87,7 +87,7 @@ internal sealed record DeliveredTypes(Dictionary<string, string> Unwritable, Has
     }
 
     // A type of the user's own is declared with its schema.
-    private static bool IsUserType(Platform platform, string declared)
+    internal static bool IsUserType(Platform platform, string declared)
     {
         var parts = (declared ?? "").Split('(')[0].Split('.');
         return parts.Length > 1 && !Identifier.Unwrap(parts[^2].Trim(), platform).ToLowerInvariant().Equals(platform.GetBasePlatform() == Platform.SqlServer ? "sys" : "pg_catalog", StringComparison.Ordinal);
