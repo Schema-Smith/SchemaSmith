@@ -2247,7 +2247,7 @@ public class MergeScriptHelperTests
             var cmd = KeyCaseCommand(platform, "Id", "Name", "ParentId");
             cmd.ExecuteScalar().Returns(platform == Platform.MySQL ? 80036 : 0);
             return DeferredMergeBuilder.Build(new MergeScriptHelperAdapter(platform), cmd, platform.ToString(), "s", "t", data, "Id",
-                disableTriggers: false, deferredColumns: ["ParentId"], fill: fill);
+                disableTriggers: false, deferredColumns: ["ParentId"], step: fill ? DeferredMergeBuilder.Step.Fill : DeferredMergeBuilder.Step.Add);
         }
 
         var exact = Script("[{\"Id\":\"1\",\"Name\":\"new\",\"ParentId\":\"1\"}]");

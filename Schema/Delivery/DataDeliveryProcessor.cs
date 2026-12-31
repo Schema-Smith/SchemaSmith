@@ -243,6 +243,8 @@ public class DataDeliveryProcessor : IDataDelivery
                     }
                     if (Deletes(delivery) && needs.EmptyRowsWarning(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name, content, IsXml(delivery)) is { } emptied)
                         (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {emptied}");
+                    if (Deletes(delivery) && MoreRowsWarning(context, table, delivery, needs, content) is { } kept)
+                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {kept}");
                     if (gateTokenPlatform.GetBasePlatform() == Platform.SqlServer && !IsXml(delivery)) content = ContentKeys.WithoutBase64LineBreaks(content, types.Binary);
                     content = WithJsonStrings(context, table, delivery, content);
                     tableDataMap[(table, index)] = jsonAsXml && !IsXml(delivery)
@@ -278,6 +280,8 @@ public class DataDeliveryProcessor : IDataDelivery
 
         // Keyed by the declared name as it is spelled: two tables whose names differ only in case are two deliveries.
         var delivered = new HashSet<string>(StringComparer.Ordinal);
+        // The parts of a content file in which two rows share their key, for a delivery in two passes.
+        var sharedKeys = new Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey>();
         var pass2Units = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)>();
         // Failing SQL per (table, delivery), recorded on failure but NOT written to an artifact yet.
         // A delivery that fails an early dependency-ordering pass often succeeds on retry, so writing
@@ -319,7 +323,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries);
+                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys);
                 }
                 catch (Exception ex)
                 {
@@ -346,7 +350,7 @@ public class DataDeliveryProcessor : IDataDelivery
         {
             try
             {
-                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries);
+                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys);
             }
             catch (Exception ex)
             {
@@ -386,7 +390,8 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 var insertOnly = IsInsertOnly(delivery);
                 var mergeScript = insertOnly
-                    ? BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferred, AddedRowsTable(tableKey, index), fill: true)
+                    ? sharedKeys.ContainsKey((table, index)) ? ""
+                        : BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferred, AddedRowsTable(tableKey, index), DeferredMergeBuilder.Step.Fill)
                     : helper.BuildMergeScript(context.Command, schemaOrDb, table.Name,
                     content.Data, keyColumns, update, delete, delivery.MergeDisableTriggers, false, mergeFilter,
                     delivery.MergeDisableRules, delivery.MergeUpdateDescendents, context.PostgreSqlServerVersionNum, context.MySqlServerVersionNum,
@@ -396,6 +401,8 @@ public class DataDeliveryProcessor : IDataDelivery
                 {
                     try
                     {
+                        // Then the merge finds these rows as delivered. Otherwise it would refuse them: it does not know that this run added them.
+                        if (sharedKeys.TryGetValue((table, index), out var rows)) FillRowsOfSharedKeys(context, table, delivery, schemaOrDb, keyColumns, deferred, AddedRowsTable(tableKey, index), rows);
                         // Empty when the data carries none of the deferred columns: nothing is left to fill.
                         if (mergeScript.Length > 0) ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                         // Recorded here, not after pass 1: until pass 2 lands, the deferred columns are still NULL.
@@ -406,9 +413,11 @@ public class DataDeliveryProcessor : IDataDelivery
                     {
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
                         var detail = RefusalDetail(context, new LastDelivery(delivery, schemaOrDb, table.Name, content, keyColumns), ex);
-                        logError($"    Error in pass 2 for {tableKey}: {ex.Message}{detail}" + (insertOnly ? "" : " The rows pass 1 added are in the table, " +
+                        var takenBack = insertOnly || sharedKeys.ContainsKey((table, index));
+                        logError($"    Error in pass 2 for {tableKey}: {ex.Message}{detail}" + (takenBack ? "" : " The rows pass 1 added are in the table, " +
                                  $"with {string.Join(", ", deferred)} still NULL."));
                         if (insertOnly) fillFailed.Add(tableKey);
+                        else if (takenBack) TakeBackAddedRows(context, [(table, index, delivery, deferred)], logError);
                         permanentFailures.Add(tableKey);
                         firstRoot ??= ex;
                     }
@@ -422,7 +431,7 @@ public class DataDeliveryProcessor : IDataDelivery
             }
         }
 
-        if (fillFailed.Count > 0) TakeBackInsertOnlyRows(context, pass2Units, logError);
+        if (fillFailed.Count > 0) TakeBackAddedRows(context, [.. pass2Units.Where(u => IsInsertOnly(u.Delivery))], logError);
         else filled.ForEach(key => context.RecordDelivery?.Invoke(key));
 
         // Flush the deferred failure artifacts. Only deliveries that never recovered remain in
@@ -453,6 +462,18 @@ public class DataDeliveryProcessor : IDataDelivery
         if (string.IsNullOrWhiteSpace(keys)) return null;
         var types = onServer ? MatchColumnTypes.OnServer(platform, context.Command, schemaOrDb, table.Name) : new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         return MatchColumnTypes.Problem(platform, RowNeeds.Columns(keys, platform), context.WhatIf ? MatchColumnTypes.ForPreview(platform, table.DeliverableColumns, types) : types);
+    }
+
+    private static string MoreRowsWarning(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content)
+    {
+        if (!needs.Exists) return null;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
+        var named = !string.IsNullOrWhiteSpace(delivery.MatchColumns);
+        var keys = named ? delivery.MatchColumns : context.ScriptHelper?.GetKeyColumns(context.Command, schemaOrDb, table.Name);
+        // A key that is not named is the table's unique one, which only NULLs can repeat.
+        return !named && RowNeeds.Columns(keys, platform).All(needs.NotNull.Contains) ? null
+            : needs.MoreRowsWarning(platform, context.Command, schemaOrDb, table.Name, keys, delivery.MergeUpdateDescendents, content, IsXml(delivery));
     }
 
     private static RowNeeds NeedsOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string content)
@@ -500,7 +521,8 @@ public class DataDeliveryProcessor : IDataDelivery
         HashSet<string> delivered,
         List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> pass2Units,
         bool isCircularFallback, Dictionary<string, string> pendingArtifacts, HashSet<string> deliverySucceeded,
-        List<(int Index, DataDelivery Delivery)> appliedDeliveries, Dictionary<string, LastDelivery> lastDeliveries)
+        List<(int Index, DataDelivery Delivery)> appliedDeliveries, Dictionary<string, LastDelivery> lastDeliveries,
+        Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey> sharedKeys)
     {
         var platform = context.Platform;
         var helper = context.ScriptHelper;
@@ -541,14 +563,22 @@ public class DataDeliveryProcessor : IDataDelivery
             {
                 log($"    Delivering {tableKey}{VariantSuffix(delivery)}{content.Note} (pass 1 - deferred columns as NULL){Retry(pendingArtifacts, artifactKey)}");
 
-                var mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferredColumns,
-                    IsInsertOnly(delivery) ? AddedRowsTable(tableKey, index) : null);
+                var rows = SharedKeysOf(context, table, delivery, content, schemaOrDb, keyColumns, deferredColumns);
+                var addedRows = rows != null || IsInsertOnly(delivery) ? AddedRowsTable(tableKey, index) : null;
+                var mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferredColumns, addedRows,
+                    rows == null ? DeferredMergeBuilder.Step.Add : DeferredMergeBuilder.Step.NoteKeys);
 
                 try
                 {
-                    if (IsInsertOnly(delivery) && string.Equals(platform, "SqlServer", StringComparison.OrdinalIgnoreCase))
+                    if (addedRows != null && string.Equals(platform, "SqlServer", StringComparison.OrdinalIgnoreCase))
                         Run(context, DeferredMergeBuilder.BuildAddedRowsTableSqlServer(schemaOrDb, table.Name, keyColumns, AddedRowsTable(tableKey, index)));
                     ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                    if (rows?.AllButAlike is { Data: not null } first)
+                    {
+                        mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, first, keyColumns, deferredColumns, addedRows, DeferredMergeBuilder.Step.AddNoted);
+                        ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
+                    }
+                    if (rows != null) sharedKeys[(table, index)] = rows;
                 }
                 catch
                 {
@@ -660,7 +690,7 @@ public class DataDeliveryProcessor : IDataDelivery
             delivered = true;
             if (script.Contains(MergeScriptHelper.HeldAsTextRows, StringComparison.Ordinal)) ReportHeldAsText(context, tableName);
         }
-        catch (System.Data.Common.DbException ex) when (isMySql && MergeScriptHelper.InOwnWords(ex, Platform.MySQL, [script]) is InvalidOperationException told)
+        catch (System.Data.Common.DbException ex) when (isMySql && MergeScriptHelper.InOwnWords(ex, Platform.MySQL, [script], $"`{schemaOrDb}`.`{tableName}`") is InvalidOperationException told)
         {
             throw told;
         }
@@ -723,7 +753,8 @@ public class DataDeliveryProcessor : IDataDelivery
         try
         {
             var json = isXml ? MergeScriptHelper.XmlPayloadToJson(failed.Content.Data) : JsonText.Minify(failed.Content.Data);
-            return refused.Describe(MergeScriptHelper.SplitJsonArrayRows(json), failed.KeyColumns);
+            return refused.Describe(MergeScriptHelper.SplitJsonArrayRows(json), failed.KeyColumns)
+                   + (errors.Any(e => e.Message.Contains(MergeScriptHelper.TwoRows, StringComparison.OrdinalIgnoreCase)) ? MergeScriptHelper.TellThemApart : "");
         }
         // The content itself cannot be read, which is the error already reported.
         catch (Newtonsoft.Json.JsonException) { return ""; }
@@ -778,13 +809,49 @@ public class DataDeliveryProcessor : IDataDelivery
 
     internal static string BuildDeferredMergeScript(DataDeliveryContext context, string schemaOrDb,
         IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string keyColumns, List<string> deferredColumns,
-        string addedRows = null, bool fill = false)
+        string addedRows = null, DeferredMergeBuilder.Step step = DeferredMergeBuilder.Step.Add)
     {
         return DeferredMergeBuilder.Build(context.ScriptHelper, context.Command, context.Platform,
             schemaOrDb, table.Name, content.Data, keyColumns,
             delivery.MergeDisableTriggers, deferredColumns,
             delivery.MergeDisableRules, delivery.MergeUpdateDescendents,
-            context.PostgreSqlServerVersionNum, content.Encoding, addedRows, fill, content.Columns ?? delivery.Columns);
+            context.PostgreSqlServerVersionNum, content.Encoding, addedRows, step, content.Columns ?? delivery.Columns);
+    }
+
+    private sealed record RowsBySharedKey(DeliveryContent Own, DeliveryContent Shared, DeliveryContent Alike, DeliveryContent AllButAlike);
+
+    // Added without its reference, a row is found again by its key, which two rows of one key share.
+    private static RowsBySharedKey SharedKeysOf(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, DeliveryContent content, string schemaOrDb, string keyColumns, List<string> deferred)
+    {
+        if (content.Data == null) return null;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        var isXml = string.Equals(content.Encoding, "Xml", StringComparison.OrdinalIgnoreCase);
+        var keys = platform.GetBasePlatform() == Platform.MySQL
+            ? MergeScriptHelper.KeysMatchedByMySql(context.Command, schemaOrDb, table.Name, keyColumns, content.Data, isXml, delivery.Columns)
+            : keyColumns;
+        if (DeliveredContent.BySharedKey(content.Data, isXml, RowNeeds.Columns(keys, platform), deferred) is not { } parts) return null;
+        // A column that only the rows of one part have is a column of the others too, NULL in each.
+        var columns = string.Join(",", MergeScriptHelper.DeclaredColumnNames(content.Columns ?? delivery.Columns ?? "", platform)
+            .Union(isXml ? MergeScriptHelper.GetXmlDataKeys(content.Data) : MergeScriptHelper.GetJsonDataKeys(content.Data)).Select(c => Quoted(c, platform)));
+        DeliveryContent Part(string data) => content with { Data = data, Columns = columns };
+        return new RowsBySharedKey(Part(parts.Own), Part(parts.Shared), Part(parts.Alike), Part(parts.AllButAlike));
+    }
+
+    private static string Quoted(string name, Platform platform) => platform.GetBasePlatform() switch
+    {
+        Platform.SqlServer => $"[{Identifier.EscapeDelimited(name, Platform.SqlServer)}]",
+        Platform.PostgreSQL => $"\"{Identifier.EscapeDelimited(name, Platform.PostgreSQL)}\"",
+        _ => $"`{Identifier.EscapeDelimited(name, Platform.MySQL)}`"
+    };
+
+    // The rows alike in all but their references go in now, whole. Another table's rows could not need them earlier: they are alike in
+    // the columns a reference could name, which are unique. Only InnoDB takes a reference to a column that is not; then such a row
+    // of the same table finds them here, before its reference is filled.
+    private static void FillRowsOfSharedKeys(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, string schemaOrDb, string keyColumns, List<string> deferred, string addedRows, RowsBySharedKey rows)
+    {
+        foreach (var (part, references, step) in new[] { (rows.Alike, [], DeferredMergeBuilder.Step.AddNoted), (rows.Own, deferred, DeferredMergeBuilder.Step.Fill), (rows.Shared, deferred, DeferredMergeBuilder.Step.FillByAllValues) })
+            if (part.Data != null && BuildDeferredMergeScript(context, schemaOrDb, table, delivery, part, keyColumns, references, addedRows, step) is { Length: > 0 } script)
+                ExecuteDelivery(context, delivery, schemaOrDb, table.Name, script);
     }
 
     private static bool IsInsertOnly(DataDelivery delivery) =>
@@ -796,22 +863,21 @@ public class DataDeliveryProcessor : IDataDelivery
 
     // A refused reference is as much a refused row as any other, so nothing the insert-only deliveries added stays: the next
     // deploy would find the rows there and leave their references NULL for good. Rows that reference each other go together.
-    private static void TakeBackInsertOnlyRows(DataDeliveryContext context, List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> units, Action<string> logError)
+    private static void TakeBackAddedRows(DataDeliveryContext context, List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> units, Action<string> logError)
     {
-        var insertOnly = units.Where(u => IsInsertOnly(u.Delivery)).ToList();
-        var names = string.Join(", ", insertOnly.Select(u => DataDeliveryHelper.GetTableKey(u.Table, context.Platform)).Distinct());
+        var names = string.Join(", ", units.Select(u => DataDeliveryHelper.GetTableKey(u.Table, context.Platform)).Distinct());
         void NotTakenBack(Exception ex) => logError($"    The rows this deploy added to {names} could not be taken back ({ex.Message}). They are stored with " +
-            $"{string.Join(", ", insertOnly.SelectMany(u => u.DeferredColumns).Distinct())} NULL where it was not filled. An insert-only delivery will not fill them: set the column, or delete the rows and deploy again.");
+            $"{string.Join(", ", units.SelectMany(u => u.DeferredColumns).Distinct())} NULL where it was not filled. The next deploy will not fill them: set the column, or delete the rows and deploy again.");
         try
         {
-            var script = DeferredMergeBuilder.BuildTakeBack(context.ScriptHelper, context.Command, context.Platform, insertOnly.Select(u =>
+            var script = DeferredMergeBuilder.BuildTakeBack(context.ScriptHelper, context.Command, context.Platform, units.Select(u =>
             {
                 var schemaOrDb = GetSchemaOrDb(u.Table, context.DatabaseName, context.Platform, context.SchemaName);
                 var keys = string.IsNullOrWhiteSpace(u.Delivery.MatchColumns) ? context.ScriptHelper.GetKeyColumns(context.Command, schemaOrDb, u.Table.Name) : u.Delivery.MatchColumns;
                 return (schemaOrDb, u.Table.Name, keys, u.DeferredColumns, u.Delivery.MergeUpdateDescendents, AddedRowsTable(DataDeliveryHelper.GetTableKey(u.Table, context.Platform), u.Index),
                     u.Delivery.MergeDisableTriggers, u.Delivery.MergeDisableRules);
             }).ToList());
-            ExecuteDelivery(context, insertOnly[0].Delivery, GetSchemaOrDb(insertOnly[0].Table, context.DatabaseName, context.Platform, context.SchemaName), insertOnly[0].Table.Name, script);
+            ExecuteDelivery(context, units[0].Delivery, GetSchemaOrDb(units[0].Table, context.DatabaseName, context.Platform, context.SchemaName), units[0].Table.Name, script);
             logError($"    None of the rows this deploy added to {names} were stored.");
         }
         catch (System.Data.Common.DbException ex) { NotTakenBack(ex); }

@@ -82,6 +82,27 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
             : "has no column in any of its rows, so the delivery replaces the table's rows with rows of NULLs. If the table's rows are not all NULL, restore the file from version control, or extract the table again.";
     }
 
+    /// <summary>What to warn of before a delivery that deletes: the table has more rows of a key than the file. Null when it has not.</summary>
+    internal string MoreRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string matchColumns, bool withDescendents, string content, bool isXml)
+    {
+        var columns = Columns(matchColumns, platform);
+        if (!Exists || command == null || columns.Count == 0) return null;
+        var names = string.Join(", ", columns.Select(c => Quoted(platform, c)));
+        var table = string.Join(".", new[] { schemaOrDb, tableName }.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => Quoted(platform, Identifier.Unwrap(n.Trim(), platform))));
+        var held = new List<(object[] Key, long Rows)>();
+        command.Parameters.Clear();
+        command.CommandText = $"SELECT {names}, COUNT(*) FROM {(platform.GetBasePlatform() == Platform.PostgreSQL && !withDescendents ? "ONLY " : "")}{table} GROUP BY {names} HAVING COUNT(*) > 1";
+        try
+        {
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+                held.Add(([.. columns.Select((_, i) => reader.GetValue(i))], Convert.ToInt64(reader.GetValue(columns.Count), CultureInfo.InvariantCulture)));
+        }
+        // A column of a type the server does not group by, or one that the run has yet to add.
+        catch (System.Data.Common.DbException) { return null; }
+        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, held);
+    }
+
     internal static string Quoted(Platform platform, string name)
     {
         var escaped = Identifier.EscapeDelimited(name, platform);

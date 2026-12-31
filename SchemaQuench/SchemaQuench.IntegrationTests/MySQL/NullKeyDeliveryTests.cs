@@ -16,6 +16,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string ConfigPrefix => "MySQL";
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string SchemaOrDb => MainDb;
+    protected override string NumberedColumn => "{ \"Name\": \"n\", \"DataType\": \"INT\", \"Nullable\": false, \"AutoIncrement\": true }";
     protected override string Table(string name) => $"`{MainDb}`.`{Prefix}{name}`";
 
     [SetUp]
@@ -59,6 +60,13 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     [Test]
     public void AnIndexOfThisKind_ChangesNoRowThatIsFound([Values("", "(c)", "(c(3))", "(c DESC, x)", "FULLTEXT", "invisible")] string kind, [Values] bool byScript) =>
         DeliverUnderAnIndex(kind switch { "" => "", "FULLTEXT" => $"CREATE FULLTEXT INDEX ix_nkd_c ON {Table("t")} (c)", "invisible" => $"CREATE INDEX ix_nkd_c ON {Table("t")} (c) INVISIBLE", _ => $"CREATE INDEX ix_nkd_c ON {Table("t")} {kind}" }, byScript);
+
+    [Test]
+    public void RowsThatReferenceTheirOwnTable_AndDifferInNothingElse_KeepTheirReferences([Values("Insert", "Insert/Update")] string mergeType, [Values] bool ownPrimaryKey, [Values] bool unique) =>
+        RowsThatReferenceTheirOwnTable_AndDifferInNothingElse(mergeType, ownPrimaryKey, unique);
+
+    protected override void ChangeTheValueOfANewKid() =>
+        Exec($"CREATE TRIGGER `{MainDb}`.nkd_kid_v BEFORE INSERT ON {Table("kid")} FOR EACH ROW SET NEW.v = IF(NEW.v = 20, 21, NEW.v)");
 
     protected override void LogWritesToTheRowWithoutAKey()
     {

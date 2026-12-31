@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.IO;
 using System.Linq;
 using NUnit.Framework;
 using Schema.Domain;
@@ -35,7 +36,10 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     [TearDown]
     public void DropTables()
     {
-        foreach (var name in new[] { "kid", "t", "log" }) Exec(DropSql(name));
+        var isSqlServer = Platform.GetBasePlatform() == Platform.SqlServer;
+        if (Count($"SELECT COUNT(*) FROM {(isSqlServer ? $"[{MainDb}]." : "")}INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE CONSTRAINT_NAME = 'fk_nkd_x'{(Platform.GetBasePlatform() == Platform.MySQL ? $" AND TABLE_SCHEMA = '{MainDb}'" : "")}") > 0)
+            Exec($"ALTER TABLE {Table("t")} DROP {(Platform.GetBasePlatform() == Platform.MySQL ? "FOREIGN KEY" : "CONSTRAINT")} fk_nkd_x");
+        foreach (var name in new[] { "leaf", "kid", "t", "log" }) Exec(DropSql(name));
         _uniqueW = true;
         _indexOnW = true;
         _asDataTongsWritesIt = false;
@@ -327,6 +331,290 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("kid")} WHERE up = 1"), Is.EqualTo(others), "the references of the others");
     }
 
+    // Each reference was looked up by the key alone: one of the two rows got both, or the delivery was refused with its first step stored.
+    [Test]
+    public void NewRowsOfOneKey_KeepTheirOwnReferences([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values(0, 60)] int others)
+    {
+        WritePackage("");
+        WriteFile("Tables", "kid.json", $$"""
+            { {{Identity("kid")}}, "Columns": [ { "Name": "n", "DataType": "INT", "Nullable": false }, { "Name": "k", "DataType": "INT", "Nullable": false }, { "Name": "up", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("kid")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "n" } ],
+              "ForeignKeys": [ { "Name": "fk_nkd_up", "Columns": "up", {{Related.Replace("nkd_t", "nkd_kid")}}, "RelatedColumns": "n" } ],
+              "DataDelivery": { "ContentFile": "kid.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "k" } }
+            """);
+        var rows = Enumerable.Range(100, others).Select(n => $"{{\"n\":{n},\"k\":{1000 + n},\"up\":2}}").Prepend("{\"n\":1,\"k\":5,\"up\":null}")
+            .Concat(["{\"n\":2,\"k\":6,\"up\":1}", "{\"n\":3,\"k\":5,\"up\":2}", "{\"n\":4,\"k\":5,\"up\":1}"]);
+        WriteFile("", "kid.tabledata", $"[{string.Join(",", rows)}]");
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("kid")} WHERE (n = 1 AND k = 5 AND up IS NULL) OR (n = 2 AND k = 6 AND up = 1) OR (n = 3 AND k = 5 AND up = 2) OR (n = 4 AND k = 5 AND up = 1)"), Is.EqualTo(4), $"deploy {deploy}");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("kid")} WHERE up = 2 AND k > 1000"), Is.EqualTo(others), $"deploy {deploy}: the others");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("kid")}"), Is.EqualTo(others + 4), $"deploy {deploy}: rows in all");
+        }
+    }
+
+    /// <summary>A key column that numbers itself, as the package declares it.</summary>
+    protected abstract string NumberedColumn { get; }
+
+    // Four of the rows differ in nothing but their reference.
+    private const string AlikeRows = "{\"k\":5,\"v\":1,\"up\":1},{\"k\":5,\"v\":1,\"up\":2},{\"k\":6,\"v\":1,\"up\":3},{\"k\":5,\"v\":1,\"up\":2},{\"k\":5,\"v\":1,\"up\":null},{\"k\":5,\"v\":2,\"up\":3}";
+
+    private void WriteKidAndParent(string mergeType, bool numbered, string rows)
+    {
+        WritePackage("");
+        WriteTable(", \"DataDelivery\": { \"ContentFile\": \"t.tabledata\", \"MergeType\": \"Insert/Update\", \"MatchColumns\": \"w\" }");
+        WriteFile("", "t.tabledata", "[{\"id\":1,\"w\":1,\"x\":1},{\"id\":2,\"w\":2,\"x\":2},{\"id\":3,\"w\":3,\"x\":3}]");
+        WriteFile("Tables", "kid.json", $$"""
+            { {{Identity("kid")}}, "Columns": [ {{(numbered ? NumberedColumn + ", " : "")}}{ "Name": "k", "DataType": "INT", "Nullable": false }, { "Name": "v", "DataType": "INT", "Nullable": true }, { "Name": "up", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ {{(numbered ? $$"""{ "Name": "{{PrimaryKey("kid")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "n" }""" : "")}} ],
+              "ForeignKeys": [ { "Name": "fk_nkd_up", "Columns": "up", {{Related}}, "RelatedColumns": "w" } ],
+              "DataDelivery": { "ContentFile": "kid.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "k" } }
+            """);
+        WriteFile("", "kid.tabledata", $"[{rows}]");
+    }
+
+    private long Kids(string where) => Count($"SELECT COUNT(*) FROM {Table("kid")} WHERE {where}");
+
+    private static string Kid(int k) => $"{{\"k\":{k},\"v\":1,\"up\":1}}";
+
+    [Test]
+    public void NewRowsAlikeInAllButTheReference_KeepTheirOwnReferences([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool numbered, [Values(0, 60)] int others)
+    {
+        WriteKidAndParent(mergeType, numbered, string.Join(",", Enumerable.Range(1000, others).Select(Kid).Append(AlikeRows)));
+        Deploy(whatIf: true, deliverData: true);
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(new[] { "v = 1 AND up = 1", "v = 1 AND up = 2", "v = 1 AND up IS NULL", "v = 2 AND up = 3", "v IS NOT NULL" }.Select(w => Kids($"k = 5 AND {w}")), Is.EqualTo(new long[] { 1, 2, 1, 1, 5 }), $"deploy {deploy}");
+            Assert.That(Kids("k = 6 AND up = 3"), Is.EqualTo(1), $"deploy {deploy}");
+            Assert.That(Kids("k >= 1000 AND up = 1"), Is.EqualTo(others), $"deploy {deploy}: the others");
+        }
+    }
+
+    // Only the rows of one key leave v out in the Xml form, as an extraction writes a NULL.
+    [Test]
+    public void NewRowsOfOneKey_InAnXmlFile_KeepTheirOwnReferences([Values("Insert", "Insert/Update")] string mergeType)
+    {
+        WriteKidAndParent(mergeType, false, "");
+        WriteFile("Tables", "kid.json", File.ReadAllText(Path.Join(TemplateDir, "Tables", "kid.json")).Edited("\"ContentFile\": \"kid.tabledata\"", "\"ContentFile\": \"kid.tabledata\", \"ContentEncoding\": \"Xml\""));
+        static string Row(int k, int? v, int up) => $"<row><c n=\"k\">{k}</c>{(v == null ? "" : $"<c n=\"v\">{v}</c>")}<c n=\"up\">{up}</c></row>";
+        WriteFile("", "kid.tabledata", $"<rows>{Row(5, null, 1)}{Row(5, null, 2)}{Row(6, 1, 3)}{Row(7, 1, 1)}{Row(7, 2, 2)}</rows>");
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(new[] { "k = 5 AND v IS NULL AND up = 1", "k = 5 AND v IS NULL AND up = 2", "k = 6 AND v = 1 AND up = 3", "k = 7 AND v = 1 AND up = 1", "k = 7 AND v = 2 AND up = 2", "1 = 1" }.Select(Kids),
+                Is.EqualTo(new long[] { 1, 1, 1, 1, 1, 5 }), $"deploy {deploy}");
+        }
+    }
+
+    // Which of the table's rows the file's row is, nothing says, so an update refuses it, as it does for any two rows of one key.
+    [Test]
+    public void AReferenceChanged_InOneOfTheRowsThatAreAlikeButForIt([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool numbered)
+    {
+        WriteKidAndParent(mergeType, numbered, AlikeRows);
+        Deploy(deliverData: true);
+
+        WriteFile("", "kid.tabledata", $"[{AlikeRows.Edited("\"k\":5,\"v\":1,\"up\":1", "\"k\":5,\"v\":1,\"up\":3")}]");
+        var log = Deploy(expectSuccess: mergeType == "Insert", deliverData: true).Log.Where(l => l != null).ToList();
+
+        if (mergeType != "Insert") Assert.That(log, Has.Some.Match("[Tt]wo rows of the data would change the same row of .*nkd_kid.* The refused row: k = 5, .* Name match columns that tell the rows apart, or give the table the rows of that key that the file has\\."));
+        AssertTheAlikeRows();
+    }
+
+    // The delete goes by the key, and the file still has it.
+    [Test]
+    public void OneOfTheRowsThatAreAlike_GoneFromTheFile_StaysInTheTable_UntilItsKeyIsGone([Values] bool numbered)
+    {
+        WriteKidAndParent("Insert/Update/Delete", numbered, AlikeRows);
+        Deploy(deliverData: true);
+
+        static string[] Kept(DeployResult run) => [.. run.Log.Where(l => l != null && l.Contains("so it keeps them all", StringComparison.Ordinal))];
+        Assert.That(Kept(Deploy(deliverData: true)), Is.Empty);
+
+        WriteFile("", "kid.tabledata", $"[{AlikeRows.Edited("{\"k\":5,\"v\":1,\"up\":1},", "")}]");
+        foreach (var whatIf in new[] { true, false })
+        {
+            Assert.That(Kept(Deploy(whatIf: whatIf, deliverData: true)), Has.Some.Match("nkd_kid: .*kid.tabledata' has 4 rows where k = 5, and the table has 5\\."), $"preview: {whatIf}");
+            AssertTheAlikeRows();
+        }
+
+        WriteFile("", "kid.tabledata", "[{\"k\":6,\"v\":1,\"up\":3}]");
+        Assert.That(Kept(Deploy(deliverData: true)), Is.Empty);
+        Assert.That(new[] { Kids("k = 5"), Kids("k = 6 AND up = 3") }, Is.EqualTo(new long[] { 0, 1 }));
+    }
+
+    private void AssertTheAlikeRows() =>
+        Assert.That(new[] { "k = 5 AND v = 1 AND up = 1", "k = 5 AND v = 1 AND up = 2", "k = 5 AND v = 1 AND up IS NULL", "k = 5 AND v = 2 AND up = 3", "k = 6 AND up = 3", "1 = 1" }.Select(Kids),
+            Is.EqualTo(new long[] { 1, 2, 1, 1, 1, 6 }));
+
+    // Which of the two gets it makes no difference.
+    [Test]
+    public void NewRowsThatAreTheSame_AreDelivered_WithOrWithoutAPrimaryKey([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool numbered, [Values(0, 60)] int others)
+    {
+        WriteKidAndParent(mergeType, numbered, string.Join(",", Enumerable.Range(1000, others).Select(Kid).Prepend(Kid(5)).Append(Kid(5)).Append(Kid(5).Edited("\"v\":1,\"up\":1", "\"v\":null,\"up\":2"))));
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(new[] { "v = 1 AND up = 1", "v IS NULL AND up = 2", "1 = 1" }.Select(w => Kids($"k = 5 AND {w}")), Is.EqualTo(new long[] { 2, 1, 3 }), $"deploy {deploy}");
+            Assert.That(Kids("k >= 1000 AND up = 1"), Is.EqualTo(others), $"deploy {deploy}: the others");
+        }
+    }
+
+    private void WriteTableOfAChain(string name, string columns, string foreignKey, string key, string mergeType, string rows)
+    {
+        WriteFile("Tables", $"{name}.json", $$"""
+            { {{Identity(name)}}, "Columns": [ { "Name": "n", "DataType": "INT", "Nullable": false }, {{columns}} ],
+              "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "n" } ],
+              "ForeignKeys": [ { "Name": {{foreignKey}} } ],
+              "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "{{key}}" } }
+            """);
+        WriteFile("", $"{name}.tabledata", rows);
+    }
+
+    private void WriteChain(string mergeType, bool required, string kids, string leaves)
+    {
+        WriteKidAndParent("Insert/Update", false, "");
+        WriteTableOfAChain("kid", "{ \"Name\": \"k\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"up\", \"DataType\": \"INT\", \"Nullable\": true }",
+            $"\"fk_nkd_up\", \"Columns\": \"up\", {Related}, \"RelatedColumns\": \"w\"", "k", mergeType, kids);
+        WriteTableOfAChain("leaf", $"{{ \"Name\": \"kid\", \"DataType\": \"INT\", \"Nullable\": {(required ? "false" : "true")} }}",
+            $"\"fk_nkd_kid\", \"Columns\": \"kid\", {Related.Replace("nkd_t", "nkd_kid")}, \"RelatedColumns\": \"n\"", "n", mergeType, leaves);
+    }
+
+    private const string ChainKids = "{\"n\":1,\"k\":5,\"up\":1},{\"n\":3,\"k\":6,\"up\":3},{\"n\":2,\"k\":5,\"up\":2}";
+
+    [Test]
+    public void AChainOfTables_WithRowsOfOneKeyInTheMiddle_IsDeliveredWithItsReferences([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool required)
+    {
+        WriteChain(mergeType, required, $"[{ChainKids}]", "[{\"n\":1,\"kid\":2},{\"n\":2,\"kid\":1},{\"n\":3,\"kid\":3}]");
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(Kids("(n = 1 AND k = 5 AND up = 1) OR (n = 2 AND k = 5 AND up = 2) OR (n = 3 AND k = 6 AND up = 3)"), Is.EqualTo(3), $"deploy {deploy}: the middle");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("leaf")} WHERE (n = 1 AND kid = 2) OR (n = 2 AND kid = 1) OR (n = 3 AND kid = 3)"), Is.EqualTo(3), $"deploy {deploy}: the end");
+            Assert.That(Kids("1 = 1") + Count($"SELECT COUNT(*) FROM {Table("leaf")}"), Is.EqualTo(6), $"deploy {deploy}: rows in all");
+        }
+    }
+
+    // A row leaves the middle of the chain together with the one that references it, or a deploy later.
+    [Test]
+    public void ADeletingChain_WithRowsOfOneKeyInTheMiddle_LosesTheRowsTheFilesNoLongerHave([Values] bool sharedKey, [Values] bool together)
+    {
+        var kids = sharedKey ? ChainKids : ChainKids.Edited("\"n\":2,\"k\":5", "\"n\":2,\"k\":7");
+        WriteChain("Insert/Update/Delete", together, $"[{kids}]", "[{\"n\":1,\"kid\":2},{\"n\":2,\"kid\":1},{\"n\":3,\"kid\":3}]");
+        Deploy(deliverData: true);
+
+        WriteFile("", "leaf.tabledata", "[{\"n\":1,\"kid\":2},{\"n\":2,\"kid\":1}]");
+        if (!together) Deploy(deliverData: true);
+        WriteFile("", "kid.tabledata", $"[{kids.Edited("{\"n\":3,\"k\":6,\"up\":3},", "")}]");
+        Deploy(deliverData: true);
+
+        Assert.That(Kids("1 = 1"), Is.EqualTo(2));
+        Assert.That(Kids("(n = 1 AND up = 1) OR (n = 2 AND up = 2)"), Is.EqualTo(2));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("leaf")} WHERE (n = 1 AND kid = 2) OR (n = 2 AND kid = 1)"), Is.EqualTo(2));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("leaf")}"), Is.EqualTo(2));
+    }
+
+    // The rows of the file for one of two tables that reference each other: c is unique, and with two rows alike in all but the reference it is NULL in both.
+    private static string Mutual(bool alike) =>
+        $"[{{\"c\":1,\"k\":6,\"up\":2}},{{\"c\":2,\"k\":7,\"up\":null}},{{\"c\":{(alike ? "null" : "3")},\"k\":5,\"up\":1}},{{\"c\":{(alike ? "null" : "4")},\"k\":5,\"up\":2}}]";
+
+    [Test]
+    public void TwoTablesThatReferenceEachOther_AndRepeatTheirKeys_KeepTheirReferences([Values("Insert", "Insert/Update")] string mergeType, [Values] bool alike, [Values] bool numbered)
+    {
+        if (alike && Platform.GetBasePlatform() == Platform.SqlServer) Assert.Ignore("A unique index of SQL Server takes one NULL, so two rows alike in all but the reference cannot be stored.");
+        WritePackage("");
+        foreach (var (name, other) in new[] { ("t", "kid"), ("kid", "t") })
+        {
+            WriteFile("Tables", $"{name}.json", $$"""
+                { {{Identity(name)}}, "Columns": [ {{(numbered ? NumberedColumn + ", " : "")}}{ "Name": "c", "DataType": "INT", "Nullable": true }, { "Name": "k", "DataType": "INT", "Nullable": false }, { "Name": "up", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "ux_nkd_{{name}}", "Unique": true, "IndexColumns": "c" }{{(numbered ? $$""", { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "n" }""" : "")}} ],
+                  "ForeignKeys": [ { "Name": "fk_nkd_{{(name == "t" ? "x" : "up")}}", "Columns": "up", {{Related.Replace("nkd_t", $"nkd_{other}")}}, "RelatedColumns": "c" } ],
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "k" } }
+                """);
+            WriteFile("", $"{name}.tabledata", Mutual(alike));
+        }
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(whatIf: true, deliverData: true);
+            Deploy(deliverData: true);
+            foreach (var name in new[] { "t", "kid" })
+            {
+                Assert.That(new[] { "c = 1 AND k = 6 AND up = 2", "c = 2 AND k = 7 AND up IS NULL", $"c {(alike ? "IS NULL" : "= 3")} AND k = 5 AND up = 1", $"c {(alike ? "IS NULL" : "= 4")} AND k = 5 AND up = 2", "1 = 1" }
+                    .Select(w => Count($"SELECT COUNT(*) FROM {Table(name)} WHERE {w}")), Is.EqualTo(new long[] { 1, 1, 1, 1, 4 }), $"deploy {deploy}, {name}");
+            }
+        }
+
+        // The first deploy adds the foreign keys after the data; rows that come later meet them.
+        var c = alike ? "null" : "5";
+        foreach (var name in new[] { "t", "kid" })
+            WriteFile("", $"{name}.tabledata", Mutual(alike).Edited("}]", $"}},{{\"c\":{c},\"k\":8,\"up\":1}},{{\"c\":{(alike ? "null" : "6")},\"k\":8,\"up\":2}}]"));
+        Deploy(deliverData: true);
+        foreach (var name in new[] { "t", "kid" })
+            Assert.That(new[] { "k = 8 AND up = 1", "k = 8 AND up = 2", "k = 5 AND up = 1", "k = 5 AND up = 2", "1 = 1" }.Select(w => Count($"SELECT COUNT(*) FROM {Table(name)} WHERE {w}")), Is.EqualTo(new long[] { 1, 1, 1, 1, 6 }), $"rows added later, {name}");
+    }
+
+    /// <summary>Rows that reference their own table and differ in nothing else: MySQL and MariaDB check each reference as the row goes in, so it is filled after.</summary>
+    protected void RowsThatReferenceTheirOwnTable_AndDifferInNothingElse(string mergeType, bool ownPrimaryKey, bool unique)
+    {
+        if (!unique && Platform == Platform.MySQL && Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") >= 804)
+            Assert.Ignore("MySQL 8.4 takes no foreign key to a column that is not unique.");
+        var r = unique ? "null" : "9";
+        WritePackage("");
+        WriteFile("Tables", "kid.json", $$"""
+            { {{Identity("kid")}}, "Columns": [ {{(ownPrimaryKey ? NumberedColumn + ", " : "")}}{ "Name": "r", "DataType": "INT", "Nullable": true }, { "Name": "k", "DataType": "INT", "Nullable": false }, { "Name": "up", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ { "Name": "ux_nkd_r", "Unique": {{(unique ? "true" : "false")}}, "IndexColumns": "r" }{{(ownPrimaryKey ? ", { \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"n\" }" : "")}} ],
+              "ForeignKeys": [ { "Name": "fk_nkd_up", "Columns": "up", {{Related.Replace("nkd_t", "nkd_kid")}}, "RelatedColumns": "r" } ],
+              "DataDelivery": { "ContentFile": "kid.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "k" } }
+            """);
+        WriteFile("", "kid.tabledata", $"[{{\"r\":{r},\"k\":5,\"up\":1}},{{\"r\":{r},\"k\":5,\"up\":2}},{{\"r\":1,\"k\":6,\"up\":null}},{{\"r\":2,\"k\":7,\"up\":{(unique ? 1 : 9)}}}]");
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(deliverData: true);
+            Assert.That(new[] { "k = 5 AND up = 1", "k = 5 AND up = 2", "r = 1 AND up IS NULL", $"r = 2 AND up = {(unique ? 1 : 9)}", "1 = 1" }.Select(Kids), Is.EqualTo(new long[] { 1, 1, 1, 1, 4 }), $"deploy {deploy}");
+        }
+    }
+
+    // What a trigger changes in the row, the file no longer finds. So the reference cannot be filled, and the rows are taken out again.
+    [Test]
+    public void ARowOfASharedKey_ThatIsStoredWithAnotherValue_IsRefused_AndTakenBack([Values("Insert", "Insert/Update")] string mergeType)
+    {
+        WriteKidAndParent(mergeType, numbered: false, AlikeRows.Edited("\"k\":5,\"v\":2", "\"k\":5,\"v\":20"));
+        Deploy();
+        ChangeTheValueOfANewKid();
+
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            var log = Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null && (l.Contains("rror", StringComparison.Ordinal) || l.Contains("kid", StringComparison.Ordinal))).ToList();
+            Assert.That(log, Has.Some.Match("[Tt]wo rows of the data would change the same row of .*nkd_kid"), $"deploy {deploy}");
+            Assert.That(Kids("1 = 1"), Is.Zero, $"deploy {deploy}: rows stored");
+        }
+    }
+
+    /// <summary>Has the server store 21 where a new row of the table has v = 20.</summary>
+    protected abstract void ChangeTheValueOfANewKid();
+
+    // As after an extraction from the same table: there is nothing to do, so nothing to refuse.
+    [Test]
+    public void RowsAlikeInAllButTheReference_ThatTheTableHolds_AreLeftAlone([Values("Insert", "Insert/Update")] string mergeType)
+    {
+        WriteKidAndParent(mergeType, numbered: false, AlikeRows);
+        Deploy();
+        Exec($"INSERT INTO {Table("t")} (id, w, x) VALUES (1, 1, 1), (2, 2, 2), (3, 3, 3)");
+        Exec($"INSERT INTO {Table("kid")} (k, v, up) VALUES (5, 1, 1), (5, 1, 2), (6, 1, 3), (5, 1, 2), (5, 1, NULL), (5, 2, 3)");
+
+        Deploy(whatIf: true, deliverData: true);
+        Deploy(deliverData: true);
+
+        Assert.That(new[] { "v = 1 AND up = 1", "v = 1 AND up = 2", "v = 1 AND up IS NULL", "v = 2 AND up = 3", "1 = 1" }.Select(w => Kids($"k = 5 AND {w}")), Is.EqualTo(new long[] { 1, 2, 1, 1, 5 }));
+    }
+
     // The table holds one of the two: the other would change it, or be lost.
     [Test]
     public void TwoRowsOfOneKey_AreRefused_WhereTheTableHoldsOnlyOneOfThem([Values] bool byScript, [Values("5", "null")] string id, [Values(0, 60)] int others)
@@ -362,14 +650,15 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         // Statistics from before the first deploy make MySQL and MariaDB pass over an index, which they otherwise do only now and then.
         if (Platform.GetBasePlatform() == Platform.MySQL) Exec($"ALTER TABLE {Table("t")} STATS_PERSISTENT = 1, STATS_AUTO_RECALC = 0");
         // A server without a JSON_TABLE it can use reads the file value by value, which took 2026.12.0 as long.
-        // Beside other work it took up to 33 seconds there, before and after a change that made it faster.
-        var (others, seconds) = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? (2000, 60) : (20000, 10);
+        // Twice the worst of 36 deploys on an idle machine.
+        var (others, seconds) = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? (2000, 20) : (20000, 10);
 
         foreach (var (deploy, x) in new[] { (1, 1), (2, 1), (3, 3) })
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Deliver(byScript, "Insert/Update/Delete", "id", Among(others, $"{{\"id\":1,\"w\":1,\"x\":{x}}}", "{\"id\":null,\"w\":7,\"x\":7}"), index: index);
 
+            TestContext.Out.WriteLine($"deploy {deploy}: {watch.Elapsed.TotalSeconds:F1} s");
             Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds), $"deploy {deploy}");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(others + 2), $"deploy {deploy}: rows in all");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (id = 1 AND x = {x}) OR (id IS NULL AND w = 7)"), Is.EqualTo(2), $"deploy {deploy}: the changed row and the one whose key is NULL");

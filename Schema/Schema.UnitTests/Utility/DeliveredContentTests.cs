@@ -1,8 +1,11 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.Data;
 using System.Linq;
+using System.Xml.Linq;
+using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
 using Schema.Delivery;
@@ -223,6 +226,68 @@ public class DeliveredContentTests
 
         Assert.That(DeliveredContent.RowProblem("[{\"id\":1},{\"w\":2}]", false, Platform.MySQL, needs), refused ? Does.Contain("no value for 'id'") : Is.Null);
     }
+
+    // Rows as k,v,up, with _ for a space. Expected: those with a key of their own | of a shared key, told apart by v | alike in all but the reference.
+    [TestCase("5,1,1 6,1,1", null, TestName = "BySharedKey_NoKeyTwice")]
+    [TestCase("5,1,1 5,2,1 6,1,1", "6,1,1|5,1,1 5,2,1|", TestName = "BySharedKey_ToldApartByAnotherColumn")]
+    [TestCase("5,1,1 5,1,2 5,2,3 6,1,1", "6,1,1|5,2,3|5,1,1 5,1,2", TestName = "BySharedKey_AlikeButForTheReference")]
+    [TestCase("5,1,1 5,1,-", "||5,1,1 5,1,-", TestName = "BySharedKey_OneWithoutAReference")]
+    [TestCase("5,1,1 5,1,1", "|5,1,1 5,1,1|", TestName = "BySharedKey_TheSameRowTwice")]
+    [TestCase("5,1,1 5,1,1 5,1,2", "||5,1,1 5,1,1 5,1,2", TestName = "BySharedKey_TheSameRowTwice_AndOneThatDiffersInTheReference")]
+    [TestCase("-,1,1 -,1,2", "||-,1,1 -,1,2", TestName = "BySharedKey_NullKeys")]
+    [TestCase("a,1,1 A,2,2 \u00E1_,3,3 \uFF41,4,4", "|a,1,1 A,2,2 \u00E1_,3,3 \uFF41,4,4|", TestName = "BySharedKey_KeysThatACollationCallsEqual")]
+    [TestCase("\u00DF,1,1 SS,2,2", "|\u00DF,1,1 SS,2,2|", TestName = "BySharedKey_SharpS")]
+    [TestCase("5,1,1 5.0,2,2", "|5,1,1 5.0,2,2|", TestName = "BySharedKey_AKeyWrittenTwoWays")]
+    [TestCase("5,1,1 5,1.0,2", "||5,1,1 5,1.0,2", TestName = "BySharedKey_AValueWrittenTwoWays")]
+    public void TheRowsOfAKey_AreTakenApart_ByWhatTellsThemApart(string rows, string expected)
+    {
+        string[] names = ["k", "v", "up"];
+        var values = rows.Split(' ').Select(r => names.Zip(r.Replace('_', ' ').Split(',')).Where(c => c.Second != "-").ToList()).ToList();
+        var json = new JArray(values.Select(r => new JObject(r.Select(c => new JProperty(c.First, c.Second))))).ToString();
+        var xml = new XElement("rows", values.Select(r => new XElement("row", r.Select(c => new XElement("c", new XAttribute("n", c.First), c.Second))))).ToString(SaveOptions.DisableFormatting);
+
+        Assert.That(Described(DeliveredContent.BySharedKey(json, false, ["K"], ["UP"]), s => JArray.Parse(s).Select(r => names.Select(n => (string)r[n]))), Is.EqualTo(expected), "Json");
+        Assert.That(Described(DeliveredContent.BySharedKey(xml, true, ["K"], ["UP"]), s => XElement.Parse(s, LoadOptions.PreserveWhitespace).Elements().Select(r => names.Select(n => r.Elements().SingleOrDefault(c => (string)c.Attribute("n") == n)?.Value))), Is.EqualTo(expected), "Xml");
+
+        static string Described((string Own, string Shared, string Alike, string AllButAlike)? parts, Func<string, IEnumerable<IEnumerable<string>>> read) =>
+            parts is not { } p ? null : string.Join("|", new[] { p.Own, p.Shared, p.Alike }.Select(s => s == null ? "" : string.Join(" ", read(s).Select(r => string.Join(",", r.Select(v => v?.Replace(' ', '_') ?? "-"))))));
+    }
+
+    private static IEnumerable<TestCaseData> HeldKeys()
+    {
+        static TestCaseData Case(string name, object held, long rows, string[] file, string warned) => new TestCaseData(held, rows, file, warned).SetName($"MoreRowsThanTheFile_{name}");
+        yield return Case("AsMany", 5, 2, ["5", "5"], null);
+        yield return Case("Fewer", 5, 2, ["5", "5", "5"], null);
+        yield return Case("More", 5, 3, ["5", "5", "6"], "has 2 rows where k = 5, and the table has 3.");
+        yield return Case("AKeyTheFileHasOnce", 5, 2, ["5"], "has 1 row where k = 5, and the table has 2.");
+        yield return Case("AKeyTheFileDoesNotHave", 5, 2, ["6"], null);
+        yield return Case("Null", DBNull.Value, 2, [null], "has 1 row where k is NULL, and the table has 2.");
+        yield return Case("ANumberWithItsScale", 5.00m, 2, ["5"], "has 1 row where k = 5.00, and the table has 2.");
+        yield return Case("TextInAnotherCase", "Ab ", 2, ["AB"], "has 1 row where k = Ab , and the table has 2.");
+        yield return Case("TextWithAQuoteAndABackslash", "a\"\\b", 2, ["a\"\\b"], "has 1 row where k = a\"\\b, and the table has 2.");
+        yield return Case("Date", new DateTime(2026, 1, 2), 2, ["2026-01-02"], "has 1 row where k = 2026-01-02, and the table has 2.");
+        yield return Case("Time", new TimeSpan(1, 2, 3), 2, ["01:02:03"], "has 1 row where k = 01:02:03, and the table has 2.");
+        yield return Case("Moment", new DateTimeOffset(2026, 1, 2, 3, 0, 0, TimeSpan.FromHours(1)), 2, ["2026-01-02T02:00:00Z"], "has 1 row where k = 2026-01-02 03:00:00+01:00, and the table has 2.");
+        yield return Case("Bytes", new byte[] { 1, 2, 3 }, 2, ["AQID"], "has 1 row where k = AQID, and the table has 2.");
+        yield return Case("Bit", true, 2, ["true", "0"], "has 1 row where k = True, and the table has 2.");
+        yield return Case("Guid", Guid.Parse("5fd0b7ab-0f0e-4e0c-a2c4-0123456789ab"), 2, ["5FD0B7AB-0F0E-4E0C-A2C4-0123456789AB"], "has 1 row where k = 5fd0b7ab-0f0e-4e0c-a2c4-0123456789ab, and the table has 2.");
+    }
+
+    // A delete by key keeps every row of a key the file has.
+    [TestCaseSource(nameof(HeldKeys))]
+    public void MoreRowsInTheTable_ThanInTheFile_AreWarnedOf(object held, long rows, string[] file, string warned)
+    {
+        var json = new JArray(file.Select(k => new JObject(new JProperty("K", k)))).ToString();
+        var xml = new XElement("rows", file.Select(k => new XElement("row", k == null ? null : new XElement("c", new XAttribute("n", "k"), k)))).ToString(SaveOptions.DisableFormatting);
+
+        foreach (var warning in new[] { DeliveredContent.MoreRowsThanTheFile(json, false, ["k"], [([held], rows)]), DeliveredContent.MoreRowsThanTheFile(xml, true, ["k"], [([held], rows)]) })
+            Assert.That(warning, warned == null ? Is.Null : Does.StartWith(warned + " The delivery deletes by the match columns, so it keeps them all."));
+    }
+
+    [Test]
+    public void MoreRowsInTheTable_NamesOneKey_AndCountsTheOthers() =>
+        Assert.That(DeliveredContent.MoreRowsThanTheFile("[{\"a\":1,\"b\":\"x\"},{\"a\":2,\"b\":null},{\"a\":3}]", false, ["a", "b"], [([1, "x"], 2), ([2, DBNull.Value], 3), ([3, DBNull.Value], 4), ([9, "x"], 5)]),
+            Does.StartWith("has 1 row where a = 1 and b = x, and the table has 2, and more rows of 2 other keys too."));
 
     private sealed record Column(string Name, bool Nullable) : IDeliverableColumn;
 }

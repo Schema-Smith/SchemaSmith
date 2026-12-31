@@ -19,27 +19,42 @@ namespace Schema.Delivery;
 /// </summary>
 internal static class DeferredMergeBuilder
 {
+    /// <summary>What a script does. The last three are for a file in which two rows share their key, so that a row is not found by its key alone.</summary>
+    internal enum Step
+    {
+        /// <summary>Adds the rows whose key the table does not have, their references NULL, and notes the keys where a table is named for them.</summary>
+        Add,
+        /// <summary>Fills the references of the rows with a noted key.</summary>
+        Fill,
+        /// <summary>Only notes the keys the table does not have.</summary>
+        NoteKeys,
+        /// <summary>Adds the rows whose key was noted.</summary>
+        AddNoted,
+        /// <summary>Fills the references of the rows with a noted key, each found by its other values too, and refuses a row it did not find.</summary>
+        FillByAllValues
+    }
+
     public static string Build(IMergeScriptHelper helper, IDbCommand cmd, string platform,
         string schemaOrDb, string tableName, string tableData, string keyColumns,
         bool disableTriggers, List<string> deferredColumns,
         bool disableRules = false, bool updateDescendents = false, int pgServerVersionNum = 0,
-        string contentEncoding = "Json", string addedRows = null, bool fill = false, string declaredColumns = null)
+        string contentEncoding = "Json", string addedRows = null, Step step = Step.Add, string declaredColumns = null)
     {
         var isXml = string.Equals(contentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
         // As MergeScriptHelper.BuildMergeScript does: an object or array value arrives compact (#567).
         if (!isXml) tableData = JsonText.Minify(tableData);
 
         if (platform.Equals("SqlServer", StringComparison.OrdinalIgnoreCase))
-            return BuildSqlServer(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, isXml, addedRows, fill, declaredColumns);
+            return BuildSqlServer(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, isXml, addedRows, step, declaredColumns);
         if (platform.Equals("PostgreSQL", StringComparison.OrdinalIgnoreCase))
-            return BuildPostgreSql(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, disableRules, updateDescendents, pgServerVersionNum, isXml, addedRows, fill, declaredColumns);
+            return BuildPostgreSql(helper, cmd, schemaOrDb, tableName, tableData, keyColumns, disableTriggers, deferredColumns, disableRules, updateDescendents, pgServerVersionNum, isXml, addedRows, step, declaredColumns);
         if (platform.Equals("MySQL", StringComparison.OrdinalIgnoreCase))
         {
             // B3: MySQL/MariaDB reject dynamic XPath outright, so an Xml-encoded deferred pass is
             // converted to JSON once, up front, and shredded through the same unchanged JSON row source
             // BuildMySql already uses for a hand-authored JSON payload.
             var mySqlTableData = isXml ? MergeScriptHelper.XmlPayloadToJson(tableData, MergeScriptHelper.JsonColumnNames(Platform.MySQL, cmd, schemaOrDb, tableName)) : tableData;
-            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, fill, declaredColumns, isXml);
+            return BuildMySql(cmd, schemaOrDb, tableName, mySqlTableData, deferredColumns, keyColumns, addedRows, step, declaredColumns, isXml);
         }
 
         throw new ArgumentException($"Unsupported platform: {platform}", nameof(platform));
@@ -143,13 +158,14 @@ internal static class DeferredMergeBuilder
 
     private static string BuildSqlServer(IMergeScriptHelper helper, IDbCommand cmd,
         string schemaOrDb, string tableName, string tableData, string keyColumns,
-        bool disableTriggers, List<string> deferredColumns, bool isXml = false, string addedRows = null, bool fill = false, string declaredColumns = null)
+        bool disableTriggers, List<string> deferredColumns, bool isXml = false, string addedRows = null, Step step = Step.Add, string declaredColumns = null)
     {
         var schema = Identifier.Unwrap(schemaOrDb.Trim(), Platform.SqlServer);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.SqlServer);
         var target = $"[{Identifier.EscapeDelimited(schema, Platform.SqlServer)}].[{Identifier.EscapeDelimited(table, Platform.SqlServer)}]";
         var deferredSet = new HashSet<string>(deferredColumns.Select(c => Identifier.Unwrap(c.Trim(), Platform.SqlServer)), StringComparer.InvariantCultureIgnoreCase);
 
+        var fill = step is Step.Fill or Step.FillByAllValues;
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
         // The columns the content carries, as one pass delivers them: any other keeps its value, or takes its default in a new row.
@@ -189,6 +205,10 @@ internal static class DeferredMergeBuilder
         }
         source.AppendLine(") AS Source");
         var isNew = $" WHERE NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns});";
+        var isNoted = $" WHERE EXISTS (SELECT 1 FROM {SqlAdded(addedRows)} AS Target WHERE {matchColumns})";
+        static string Same(IEnumerable<MergeColumnInfo> compared) =>
+            MergeScriptHelper.BuildUpdateCompareSqlServer(compared) is { Length: > 0 } differ ? $"CASE WHEN {differ} THEN 1 ELSE 0 END = 0" : "1 = 1";
+        var values = columns.Where(c => !KeyNames(keyColumns, Platform.SqlServer).Contains(c.Name, StringComparer.OrdinalIgnoreCase)).ToList();
 
         var sb = new StringBuilder();
         // XML data type methods (.nodes()/.value()) require QUOTED_IDENTIFIER ON; emit it so the script is
@@ -199,12 +219,13 @@ internal static class DeferredMergeBuilder
             : $"DECLARE @v_json NVARCHAR(MAX) = N'{MergeScriptHelper.SqlServerDataLiteralBody(tableData, false)}';");
         sb.AppendLine();
         if (!fill) sb.Append(MergeScriptHelper.RefuseUnfitTextSqlServer(columns, isXml, keyColumns, target, hint, updatesRows: false));
-        if (addedRows != null && !fill)
+        if (addedRows != null && step is Step.Add or Step.NoteKeys)
         {
             var keys = KeyNames(keyColumns, Platform.SqlServer).Select(SqlQuote).ToList();
             sb.AppendLine(CultureInfo.InvariantCulture, $"INSERT INTO {SqlAdded(addedRows)} ({string.Join(", ", keys)}) SELECT {string.Join(", ", keys.Select(k => $"Source.{k}"))}");
             sb.Append(source).AppendLine(isNew);
         }
+        if (step == Step.NoteKeys) return sb.ToString();
         if (disableTriggers) sb.Append(MergeScriptHelper.TriggersOffSqlServer(target, inTransaction: !memoryOptimized));
         if (disableTriggers && memoryOptimized) sb.AppendLine("BEGIN TRY");
         if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} ON;");
@@ -213,7 +234,11 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(CultureInfo.InvariantCulture, $"UPDATE Target SET {string.Join(", ", deferredSet.Select(c => $"{SqlQuote(c)} = Source.{SqlQuote(c)}"))}");
             sb.Append(source).AppendLine(CultureInfo.InvariantCulture, $"  JOIN {target} AS Target{hint} ON {matchColumns}");
             sb.AppendLine(CultureInfo.InvariantCulture, $" WHERE ({string.Join(" OR ", deferredSet.Select(c => $"Source.{SqlQuote(c)} IS NOT NULL"))})");
+            if (step == Step.FillByAllValues) sb.AppendLine(CultureInfo.InvariantCulture, $"   AND {Same(values.Where(c => !deferredSet.Contains(c.Name)))}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"   AND EXISTS (SELECT 1 FROM {SqlAdded(addedRows)} AS Source WHERE {matchColumns});");
+            if (step == Step.FillByAllValues)
+                sb.Append("IF EXISTS (SELECT 1\n").Append(source).AppendLine(CultureInfo.InvariantCulture, $"{isNoted}\n   AND NOT EXISTS (SELECT 1 FROM {target} AS Target{hint} WHERE {matchColumns} AND {Same(values)}))")
+                    .AppendLine(CultureInfo.InvariantCulture, $"  RAISERROR(N'Two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}.', 16, 1);");
         }
         else
         {
@@ -222,7 +247,7 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(")");
             sb.AppendLine("SELECT");
             sb.AppendLine(string.Join(",\r\n", Identifier.SplitDelimitedList(insertColumns, Platform.SqlServer).Select(c => $"        Source.{c}")));
-            sb.Append(source).AppendLine(isNew);
+            sb.Append(source).AppendLine(step == Step.AddNoted ? $"{isNoted};" : isNew);
         }
         if (identityInsert) sb.AppendLine(CultureInfo.InvariantCulture, $"SET IDENTITY_INSERT {target} OFF;");
         if (disableTriggers && memoryOptimized) sb.AppendLine("END TRY\r\nBEGIN CATCH\r\nEXEC (@v_ss_TriggersOn);\r\nTHROW;\r\nEND CATCH;\r\nEXEC (@v_ss_TriggersOn);");
@@ -278,13 +303,14 @@ internal static class DeferredMergeBuilder
         string schemaOrDb, string tableName, string tableData, string keyColumns,
         bool disableTriggers, List<string> deferredColumns,
         bool disableRules, bool updateDescendents, int pgServerVersionNum = 0, bool isXml = false,
-        string addedRows = null, bool fill = false, string declaredColumns = null)
+        string addedRows = null, Step step = Step.Add, string declaredColumns = null)
     {
         var schema = Identifier.Unwrap(schemaOrDb.Trim(), Platform.PostgreSQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.PostgreSQL);
         var target = $"{MergeScriptHelper.PgQuote(schema)}.{MergeScriptHelper.PgQuote(table)}";
         var deferredSet = new HashSet<string>(deferredColumns.Select(c => Identifier.Unwrap(c.Trim(), Platform.PostgreSQL)), StringComparer.InvariantCultureIgnoreCase);
 
+        var fill = step is Step.Fill or Step.FillByAllValues;
         var identAndSeq = fill ? null : helper.GetIdentitySequence(cmd, schemaOrDb, tableName);
         var asNull = fill ? new HashSet<string>() : deferredSet;
 
@@ -317,6 +343,8 @@ internal static class DeferredMergeBuilder
         if (switchesOff.Length > 0) sb.AppendLine("  back_on TEXT;");
         sb.AppendLine("BEGIN");
         if (switchesOff.Length > 0) sb.AppendLine(switchesOff);
+        string Same(Func<string, bool> compared) =>
+            MergeScriptHelper.SameValuesPostgreSql(cmd, schemaOrDb, tableName, [.. columns.Select(c => c.Name).Where(n => !KeyNames(keyColumns, Platform.PostgreSQL).Contains(n) && compared(n))]);
 
         var xmlRowSource = isXml
             ? $@"SELECT {xmlColumnExprs} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT '{tableData?.Replace("'", "''")}')
@@ -326,7 +354,7 @@ internal static class DeferredMergeBuilder
         var source = isXml
             ? $"({xmlRowSource}) AS \"Source\""
             : $"(WITH my_tables(arr) AS (VALUES(v_json::JSON))\n          SELECT {jsonSelectColumns}\n            FROM my_tables, JSON_ARRAY_ELEMENTS(arr) AS elem) AS \"Source\"";
-        if (addedRows != null && !fill)
+        if (addedRows != null && step is Step.Add or Step.NoteKeys)
         {
             sb.AppendLine(CultureInfo.InvariantCulture, $"DROP TABLE IF EXISTS {PgAdded(addedRows)};");
             sb.AppendLine(CultureInfo.InvariantCulture, $"CREATE TEMP TABLE {MergeScriptHelper.PgQuote(addedRows)} AS SELECT {string.Join(", ", KeyNames(keyColumns, Platform.PostgreSQL).Select(k => $"\"Source\".{MergeScriptHelper.PgQuote(k)}"))}");
@@ -339,9 +367,18 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(CultureInfo.InvariantCulture, $"UPDATE {only}{target} AS \"Target\" SET {string.Join(", ", deferredSet.Select(c => $"{MergeScriptHelper.PgQuote(c)} = \"Source\".{MergeScriptHelper.PgQuote(c)}"))}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  FROM {source}");
             sb.AppendLine(CultureInfo.InvariantCulture, $" WHERE {matchColumns} AND ({string.Join(" OR ", deferredSet.Select(c => $"\"Source\".{MergeScriptHelper.PgQuote(c)} IS NOT NULL"))})");
+            if (step == Step.FillByAllValues) sb.AppendLine(CultureInfo.InvariantCulture, $"   AND {Same(n => !deferredSet.Contains(n))}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"   AND EXISTS (SELECT 1 FROM {PgAdded(addedRows)} AS \"Source\" WHERE {matchColumns});");
+            if (step == Step.FillByAllValues)
+            {
+                sb.AppendLine(CultureInfo.InvariantCulture, $"IF EXISTS (SELECT 1 FROM {source} WHERE EXISTS (SELECT 1 FROM {PgAdded(addedRows)} AS \"Target\" WHERE {matchColumns})");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"   AND NOT EXISTS (SELECT 1 FROM {only}{target} AS \"Target\" WHERE {matchColumns} AND {Same(_ => true)})) THEN");
+                sb.AppendLine(CultureInfo.InvariantCulture, $"  RAISE EXCEPTION 'two rows of the data would change the same row of {target.Replace("'", "''").Replace("%", "%%")}' USING ERRCODE = '21000';");
+                sb.AppendLine("END IF;");
+            }
         }
-        else if (legacyUpsert)
+        else if (step == Step.NoteKeys) { }
+        else if (legacyUpsert || step == Step.AddNoted)
         {
             var overriding = "";
             if (!string.IsNullOrEmpty(identAndSeq))
@@ -358,7 +395,9 @@ internal static class DeferredMergeBuilder
             sb.AppendLine(CultureInfo.InvariantCulture, $"   ){overriding}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"  SELECT {selectExprs}");
             sb.AppendLine(CultureInfo.InvariantCulture, $"    FROM {source}");
-            sb.AppendLine(CultureInfo.InvariantCulture, $"   WHERE NOT EXISTS (SELECT 1 FROM {only}{target} AS \"Target\" WHERE {matchColumns});");
+            sb.AppendLine(step == Step.AddNoted
+                ? $"   WHERE EXISTS (SELECT 1 FROM {PgAdded(addedRows)} AS \"Target\" WHERE {matchColumns});"
+                : $"   WHERE NOT EXISTS (SELECT 1 FROM {only}{target} AS \"Target\" WHERE {matchColumns});");
         }
         else
         {
@@ -486,12 +525,13 @@ internal static class DeferredMergeBuilder
     // read DATETIME/TIME without their fraction, passed BIT as text, dropped a geometry's SRID and did not
     // escape backslashes in the payload.
     private static string BuildMySql(IDbCommand cmd, string schemaOrDb, string tableName, string tableData,
-        List<string> deferredColumns, string keyColumns, string addedRows = null, bool fill = false, string declaredColumns = null, bool fromXml = false)
+        List<string> deferredColumns, string keyColumns, string addedRows = null, Step step = Step.Add, string declaredColumns = null, bool fromXml = false)
     {
         var db = Identifier.Unwrap(schemaOrDb.Trim(), Platform.MySQL);
         var table = Identifier.Unwrap(tableName.Trim(), Platform.MySQL);
         var deferredSet = new HashSet<string>(deferredColumns.Select(c => Identifier.Unwrap(c.Trim(), Platform.MySQL)), StringComparer.OrdinalIgnoreCase);
 
+        var fill = step is Step.Fill or Step.FillByAllValues;
         // DeferredMergeBuilder is integration-only (no mocked unit tests), so detecting from the live command
         // is safe here.
         cmd.Parameters.Clear();
@@ -535,7 +575,7 @@ internal static class DeferredMergeBuilder
         // Of two new rows of one key in different chunks, the second was skipped: the first was in the table by then. So every
         // chunk notes its new keys before the first one is inserted.
         var noted = addedRows ?? (chunked && !fill && merge.HasKey ? NotedKeys : null);
-        if (noted != null && !fill) sb.Append(merge.CreateKeyTable(noted));
+        if (noted != null && step is Step.Add or Step.NoteKeys) sb.Append(merge.CreateKeyTable(noted));
         void EachPayload(string statements)
         {
             foreach (var payload in payloads)
@@ -546,7 +586,16 @@ internal static class DeferredMergeBuilder
                 if (chunked) sb.AppendLine();
             }
         }
-        if (fill) EachPayload(merge.FillAdded(deferredSet, addedRows));
+        if (step == Step.NoteKeys) EachPayload(merge.KeepNewKeys(noted));
+        else if (step == Step.AddNoted) EachPayload(merge.InsertNoted(deferredSet, noted));
+        else if (fill)
+        {
+            EachPayload(merge.FillAdded(deferredSet, addedRows, step == Step.FillByAllValues));
+            if (step == Step.Fill) return sb.ToString();
+            sb.AppendLine(CultureInfo.InvariantCulture, $"SET {MergeScriptHelper.RowMergeMySql.KeysToRefuse} = 0;");
+            EachPayload(merge.CountNotFilled(addedRows));
+            sb.Append(MergeScriptHelper.RowMergeMySql.RefuseNotFilled(addedRows));
+        }
         else if (!chunked || noted == null) EachPayload((noted == null ? "" : merge.KeepNewKeys(noted)) + merge.Insert(deferredSet));
         else
         {

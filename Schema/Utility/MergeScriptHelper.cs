@@ -740,6 +740,13 @@ SELECT f.Flags, col.*
     private static List<MergeColumnInfo> GetColumnMetadataPostgreSql(IDbCommand cmd, string schemaOrDb, string tableName, HashSet<string> jsonKeys)
         => ReadTableShapePostgreSql(cmd, schemaOrDb, tableName, jsonKeys).Columns;
 
+    /// <summary>A condition that is true where the table's row holds these columns as delivered.</summary>
+    internal static string SameValuesPostgreSql(IDbCommand cmd, string schemaOrDb, string tableName, IReadOnlyCollection<string> columns)
+    {
+        var shape = ReadTableShapePostgreSql(cmd, schemaOrDb, tableName, null);
+        return UpdateComparePostgreSql(shape, shape.Columns.Where(c => columns.Contains(c.Name))) is { Length: > 0 } differ ? $"NOT ({differ})" : "TRUE";
+    }
+
     // Everything the PostgreSQL merge builder reads about a table, in one round trip: each column that is not generated,
     // whether the data carries it, whether its type can be delivered, whether a sequence feeds it, and how it is compared.
     private sealed class PostgreSqlTableShape
@@ -1527,26 +1534,31 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
         {
             command.ExecuteNonQuery();
         }
-        catch (System.Data.Common.DbException ex) when (ex.Message.Contains("two rows of the data", StringComparison.OrdinalIgnoreCase))
+        catch (System.Data.Common.DbException ex) when (ex.Message.Contains(TwoRows, StringComparison.OrdinalIgnoreCase))
         {
-            return InOwnWords(ex, platform, [script]).Message + AsTheTableIsNow;
+            return InOwnWords(ex, platform, [script]).Message + AsTheTableIsNow + TellThemApart;
         }
         if (platform.GetBasePlatform() != Platform.MySQL) return null;
         command.CommandText = $"SELECT {RowMergeMySql.KeysToRefuse}";
-        return command.ExecuteScalar() is { } keys and not DBNull && Convert.ToInt64(keys, CultureInfo.InvariantCulture) > 0 ? SameRowMySql(script) + AsTheTableIsNow : null;
+        return command.ExecuteScalar() is { } keys and not DBNull && Convert.ToInt64(keys, CultureInfo.InvariantCulture) > 0 ? SameRowMySql(script) + AsTheTableIsNow + TellThemApart : null;
     }
 
     /// <summary>
     /// MySQL and MariaDB have no error of the user's own inside an UPDATE, so there the refusal is a text that does not convert, and
     /// the server's message speaks of a DECIMAL. This says what the other engines say; any other error is returned as it is.
     /// </summary>
-    internal static Exception InOwnWords(Exception error, Platform platform, IEnumerable<string> batches) =>
+    internal static Exception InOwnWords(Exception error, Platform platform, IEnumerable<string> batches, string table = null) =>
         platform.GetBasePlatform() == Platform.MySQL && error is System.Data.Common.DbException && error.Message.Contains($"'{RowMergeMySql.SameKey}'", StringComparison.OrdinalIgnoreCase)
-            ? new InvalidOperationException(SameRowMySql(string.Join("\n", batches.Where(b => b.Contains(RowMergeMySql.SameKey, StringComparison.Ordinal)))), error)
+            ? new InvalidOperationException(SameRowMySql(string.Join("\n", batches.Where(b => b.Contains(RowMergeMySql.SameKey, StringComparison.Ordinal))), table), error)
             : error;
 
-    private static string SameRowMySql(string script) =>
-        $"Two rows of the data would change the same row of {(GeneratedScriptContent.FilledTablesMySql(script) is [var table] ? table : "a table")}.";
+    private static string SameRowMySql(string script, string otherwise = null) =>
+        $"Two rows of the data would change the same row of {(GeneratedScriptContent.FilledTablesMySql(script) is [var table] ? table : otherwise ?? "a table")}.";
+
+    internal const string TwoRows = "two rows of the data";
+
+    /// <summary>What to do about two rows of one key, for the end of that refusal.</summary>
+    internal const string TellThemApart = " Name match columns that tell the rows apart, or give the table the rows of that key that the file has.";
 
     private const string AsTheTableIsNow = " (compared with the table as it is now; a script earlier in this run that changes these rows is not counted)";
 
@@ -2661,7 +2673,7 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         // the columns it is joined on, which have to be columns of it, not expressions.
         private string DeliveredKeys => string.Concat(_keys.Select((k, i) => $", {LookedUp(k)} AS `_ss_key_{i}`"));
         // MariaDB before 10.6 reads a number as text, and no index of a derived table finds a number by its text.
-        private string LookedUp(string key) => _wholeNumbers.Contains(key) ? $"CAST({KeyPartOf(key, "jt").Delivered} AS SIGNED)" : KeyPartOf(key, "jt").Delivered;
+        private string LookedUp(string key, string source = "jt") => _wholeNumbers.Contains(key) ? $"CAST({KeyPartOf(key, source).Delivered} AS SIGNED)" : KeyPartOf(key, source).Delivered;
         private string MatchTableFirst => string.Join(" AND ", _keys.Select((k, i) => KeyPartOf(k, "jt") is var part ? $"jt.`_ss_key_{i}` {(_nullSafe.Contains(k) ? "<=>" : "=")} {part.Scanned}{part.Also}" : ""));
         private string MatchOfNulls => $"{MatchTableFirst}\n   AND {HasNoKey(k => KeyPartOf(k, "jt").Target)} AND {HasNoKey(k => $"jt.`_ss_key_{_keys.IndexOf(k)}`")}";
         // No UPDATE hashes on MySQL, so without an index every row is found this way.
@@ -2779,11 +2791,11 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         private string SameDelivered => string.Join(" AND ", _keys.Select(k => $"{KeyPartOf(k, "K").Delivered} <=> {KeyPartOf(k, "jt").Delivered}"));
 
         /// <summary>Inserts the rows whose key is not in the table, or without a key the rows it does not hold as they are, with <paramref name="asNull"/> columns as NULL.</summary>
-        public string Insert(ISet<string> asNull = null, string isNew = null)
+        public string Insert(ISet<string> asNull = null, string isNew = null, string from = null)
         {
             var values = _columns.Select(c => asNull?.Contains(c.Name) == true ? "NULL" : Value(c));
             var names = string.Join(", ", _columns.Select(c => MyQuote(c.Name)));
-            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {(isNew == null ? NewRows : $"{_source}\n{isNew}")};\n";
+            return $"INSERT INTO {_table} ({names})\nSELECT {string.Join(", ", values)}\nFROM {from ?? (isNew == null ? NewRows : $"{_source}\n{isNew}")};\n";
         }
 
         /// <summary>Deletes the rows whose key the data does not hold.</summary>
@@ -2823,21 +2835,37 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
             $"FROM {NewRows};\n";
 
         /// <summary>For a delivery in parts: the rows whose key was noted as new before the first part was inserted.</summary>
-        public string InsertNoted(ISet<string> asNull, string name) => Insert(asNull, $"WHERE EXISTS (SELECT 1 FROM `{name}` K WHERE {SameDelivered})");
+        public string InsertNoted(ISet<string> asNull, string name) => Insert(asNull, from: NotedRows(name));
 
-        public string FillAdded(ISet<string> deferred, string name)
+        /// <summary>Fills the references of the rows that were added, each found by its key, or by all its other values too.</summary>
+        public string FillAdded(ISet<string> deferred, string name, bool byAllValues = false)
         {
+            var others = byAllValues ? string.Concat(Updatable.Where(c => !deferred.Contains(c.Name)).Select(c => $"\n   AND {Unchanged(c)}")) : "";
             var columns = _columns.Where(c => deferred.Contains(c.Name)).ToList();
             var update = $"SET {string.Join(", ", columns.Select(c => $"Target.{MyQuote(c.Name)} = {Value(c)}"))}\n " +
-                         $"WHERE ({string.Join(" OR ", columns.Select(c => $"{Value(c)} IS NOT NULL"))})\n   AND {IsAdded(name)};\n";
+                         $"WHERE ({string.Join(" OR ", columns.Select(c => $"{Value(c)} IS NOT NULL"))}){others}\n   AND {IsAdded(name)};\n";
             return string.Concat(Joins(_source, MatchWithoutNulls(), $"(\n  SELECT jt.*{DeliveredKeys} FROM {_source}\n  LIMIT 18446744073709551615) AS jt")
                 .Select(j => $"UPDATE {j.Hint}{j.Rows}\n  ON {j.Match}\n {update}"));
         }
+
+        /// <summary>Counts the rows of an added key that the table does not hold as delivered.</summary>
+        public string CountNotFilled(string name) =>
+            $"SET {KeysToRefuse} = {KeysToRefuse} + (SELECT COUNT(*) FROM {NotedRows(name)}\n   AND NOT {HeldAsDelivered});\n";
+
+        // In the value, not in the WHERE: there MariaDB makes a warning of the CAST, and the error it stops with does not quote the text.
+        public static string RefuseNotFilled(string name) =>
+            $"UPDATE `{name}` SET RequiredPrimaryKey = IF({KeysToRefuse} > 0, {SameKeyError}{KeysToRefuse} UNION ALL SELECT 0), RequiredPrimaryKey) LIMIT 1;\n";
 
         public string ClearAdded(IEnumerable<string> deferred, string name) =>
             $"UPDATE {_table} Target SET {string.Join(", ", deferred.Select(c => $"Target.{MyQuote(c)} = NULL"))}\nWHERE {IsAdded(name)};\n";
 
         public string DeleteAdded(string name) => $"DELETE Target FROM {_table} Target\nWHERE {IsAdded(name)};\n";
+
+        // MySQL makes a join of EXISTS, and straight over JSON_TABLE it does not take the doubles out again: with a key noted twice, each
+        // of its rows came twice. Without that join, 20,000 rows took a minute. Over a derived table the join is right, and finds a row by its key.
+        private string NotedRows(string name) =>
+            $"(\n  SELECT jt.*{DeliveredKeys} FROM {_source}\n  LIMIT 18446744073709551615) AS jt\n" +
+            $"WHERE EXISTS (SELECT 1 FROM `{name}` K WHERE {string.Join(" AND ", _keys.Select((k, i) => $"{LookedUp(k, "K")} <=> jt.`_ss_key_{i}`"))})";
 
         private string IsAdded(string name) => $"EXISTS (SELECT 1 FROM `{name}` K WHERE {Match("K")})";
 

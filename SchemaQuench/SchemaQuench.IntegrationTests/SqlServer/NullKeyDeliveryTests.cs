@@ -19,6 +19,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     protected override string ConfigPrefix => "SqlServer";
     protected override string MainConnectionString => TestConnection("master");
     protected override string SchemaOrDb => "dbo";
+    protected override string NumberedColumn => "{ \"Name\": \"n\", \"DataType\": \"INT IDENTITY(1, 1)\", \"Nullable\": false }";
     protected override string Identity(string name) => $"\"Schema\": \"dbo\", \"Name\": \"{Prefix}{name}\"";
     protected override string Related => $"\"RelatedTableSchema\": \"dbo\", \"RelatedTable\": \"{Prefix}t\"";
     protected override string PrimaryKey(string name) => $"pk_nkd_{name}";
@@ -67,6 +68,9 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(8001));
     }
+
+    protected override void ChangeTheValueOfANewKid() =>
+        Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[nkd_kid_v] ON [dbo].[nkd_kid] AFTER INSERT AS UPDATE [dbo].[nkd_kid] SET v = 21 WHERE v = 20'");
 
     protected override void LogWritesToTheRowWithoutAKey()
     {

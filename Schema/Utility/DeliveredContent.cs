@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
@@ -124,6 +125,111 @@ internal static class DeliveredContent
 
         static bool Is(string name, string column) => string.Equals(name, column, StringComparison.OrdinalIgnoreCase);
     }
+
+    /// <summary>
+    /// The rows of a file in which two rows may share their key; null where none do. <c>Own</c> have a key of their own, <c>Shared</c>
+    /// share it and are told apart by their other columns, and <c>Alike</c> differ from another row in nothing but their
+    /// <paramref name="references"/>. Each part names its rows' content, or is null without rows.
+    /// </summary>
+    internal static (string Own, string Shared, string Alike, string AllButAlike)? BySharedKey(string content, bool isXml, IReadOnlyCollection<string> columns, IReadOnlyCollection<string> references)
+    {
+        if (columns.Count == 0) return null;
+        var rows = RowsOf(content, isXml);
+        // A server can call two keys equal that are spelled differently. A row too many here costs a comparison; one too few is a wrong reference.
+        var groups = Enumerable.Range(0, rows.Count).GroupBy(i => Joined(rows[i], columns, Folded), StringComparer.Ordinal).Where(g => g.Skip(1).Any()).ToList();
+        if (groups.Count == 0) return null;
+        var shared = groups.SelectMany(g => g).ToHashSet();
+        var others = rows.SelectMany(r => r.Keys).Except(references, StringComparer.OrdinalIgnoreCase).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        var alike = groups.SelectMany(g => g.GroupBy(i => Joined(rows[i], others, Number), StringComparer.Ordinal))
+            .Where(g => g.Select(i => Joined(rows[i], references, Number)).Distinct(StringComparer.Ordinal).Skip(1).Any()).SelectMany(g => g).ToHashSet();
+        var xml = isXml ? XmlRows(content) : null;
+        var json = isXml ? null : MergeScriptHelper.SplitJsonArrayRows(JsonText.Minify(content.TrimStart('\uFEFF').Trim()));
+        return (Part(i => !shared.Contains(i)), Part(i => shared.Contains(i) && !alike.Contains(i)), Part(alike.Contains), Part(i => !alike.Contains(i)));
+
+        string Part(Func<int, bool> taken)
+        {
+            var part = Enumerable.Range(0, rows.Count).Where(taken).ToList();
+            return part.Count == 0 ? null
+                : isXml ? $"<rows>{string.Concat(part.Select(i => xml[i].ToString(SaveOptions.DisableFormatting)))}</rows>"
+                : MergeScriptHelper.JsonArrayOf(part.Select(i => json[i]));
+        }
+
+        static string Joined(Dictionary<string, string> row, IEnumerable<string> names, Func<string, string> written) =>
+            string.Join("\u0001", names.Select(n => row.TryGetValue(n, out var value) ? written(value) : "\u0000"));
+    }
+
+    private static List<XElement> XmlRows(string content) =>
+        [.. XDocument.Load(new StringReader(content.TrimStart('\uFEFF').Trim()), LoadOptions.PreserveWhitespace).Root!.Elements()];
+
+    // Each row's values by column, without those that are NULL.
+    private static List<Dictionary<string, string>> RowsOf(string content, bool isXml)
+    {
+        return isXml
+            ? [.. XmlRows(content).Select(r => ByName(r.Elements().Select(c => ((string)c.Attribute("n"), c.Value))))]
+            : [.. JsonText.ParseArray(content.TrimStart('\uFEFF').Trim()).Cast<JObject>().Select(r => ByName(r.Properties().Where(p => p.Value.Type != JTokenType.Null)
+                .Select(p => (p.Name, p.Value.Type == JTokenType.String ? (string)p.Value : p.Value.ToString(Newtonsoft.Json.Formatting.None)))))];
+
+        static Dictionary<string, string> ByName(IEnumerable<(string Name, string Value)> values)
+        {
+            var row = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var (name, value) in values) row.TryAdd(name ?? "", value);
+            return row;
+        }
+    }
+
+    /// <summary>What to warn of where the table holds more rows of one key than the file: a delete by key keeps them all. Null when it does not.</summary>
+    /// <param name="held">The keys that more than one row of the table has, and how many have it.</param>
+    internal static string MoreRowsThanTheFile(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    {
+        if (held.Count == 0) return null;
+        var types = columns.Select((_, i) => held.Select(h => h.Key[i]).FirstOrDefault(v => v is not null and not DBNull)).ToList();
+        var delivered = RowsOf(content, isXml).GroupBy(r => string.Join("\u0001", columns.Select((c, i) => r.TryGetValue(c, out var value) ? AsStored(value, types[i]) : "\u0000")), StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.LongCount(), StringComparer.Ordinal);
+        // A key the file does not have goes with all its rows.
+        var more = held.Select(h => (h.Key, h.Rows, File: delivered.GetValueOrDefault(string.Join("\u0001", h.Key.Select(Stored))))).Where(h => h.File > 0 && h.Rows > h.File).ToList();
+        if (more.Count == 0) return null;
+        var (key, rows, file) = more[0];
+        var others = more.Count == 1 ? "" : $", and more rows of {more.Count - 1} other {(more.Count == 2 ? "key" : "keys")} too";
+        return $"has {file} {(file == 1 ? "row" : "rows")} where {string.Join(" and ", columns.Select((c, i) => key[i] is null or DBNull ? $"{c} is NULL" : $"{c} = {Shown(key[i])}"))}, " +
+               $"and the table has {rows}{others}. The delivery deletes by the match columns, so it keeps them all. Add the column that tells such rows apart to MatchColumns.";
+    }
+
+    private static string Shown(object value) => value switch
+    {
+        byte[] b => Convert.ToBase64String(b),
+        DateTime t => t.ToString(t.TimeOfDay == TimeSpan.Zero ? "yyyy-MM-dd" : "yyyy-MM-dd HH:mm:ss.FFFFFFF", CultureInfo.InvariantCulture),
+        DateTimeOffset t => t.ToString("yyyy-MM-dd HH:mm:ss.FFFFFFFzzz", CultureInfo.InvariantCulture),
+        DateOnly d => d.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+        _ => Convert.ToString(value, CultureInfo.InvariantCulture)
+    };
+
+    // A value as the server returns it, and one of the file as the server would return it, given a value of that column.
+    private static string Stored(object value) => value switch
+    {
+        null or DBNull => "\u0000",
+        bool b => b ? "1" : "0",
+        byte[] b => Convert.ToBase64String(b),
+        DateTime or DateTimeOffset or DateOnly or TimeOnly or TimeSpan => AsStored(Convert.ToString(value, CultureInfo.InvariantCulture), value),
+        _ => Folded(Convert.ToString(value, CultureInfo.InvariantCulture))
+    };
+
+    private static string AsStored(string value, object like) => like switch
+    {
+        bool when bool.TryParse(value, out var b) => b ? "1" : "0",
+        byte[] => string.Concat(value.Where(c => !char.IsWhiteSpace(c))),
+        DateTime or DateOnly when DateTime.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var time) => time.Ticks.ToString(CultureInfo.InvariantCulture),
+        DateTimeOffset when DateTimeOffset.TryParse(value, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var time) => time.UtcTicks.ToString(CultureInfo.InvariantCulture),
+        TimeSpan or TimeOnly when TimeSpan.TryParse(value, CultureInfo.InvariantCulture, out var time) => time.Ticks.ToString(CultureInfo.InvariantCulture),
+        _ => Folded(value)
+    };
+
+    private static string Number(string value) =>
+        decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number.ToString("G29", CultureInfo.InvariantCulture) : value;
+
+    // Without case, accents, width and trailing spaces.
+    private static string Folded(string value) =>
+        string.Concat(Number(value).Replace("\u00DF", "ss", StringComparison.Ordinal).Normalize(System.Text.NormalizationForm.FormKD)
+            .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.Control or UnicodeCategory.Format))).ToUpperInvariant().TrimEnd();
 
     /// <summary>True when there are rows and none of them has a column: each is delivered as a row of NULLs.</summary>
     internal static bool IsOnlyEmptyRows(string content, bool isXml) => RowKeys(content, isXml) is { Count: > 0 } rows && rows.TrueForAll(r => r.Named == 0);
