@@ -77,7 +77,7 @@ public abstract class ScriptChecksSharedTests
         {
             Assert.That(refused!.Message, Does.Contain("refused the new definition of procedure `scx_p`").And.Contain("unchanged"));
             Assert.That(Ask("SELECT ROUTINE_DEFINITION FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = 'scx_p'"), Is.EqualTo("SELECT 1"));
-            Assert.That(NothingLeft(), Is.EqualTo("0|0"));
+            Assert.That(NothingLeft(), Is.EqualTo("0"));
         });
     }
 
@@ -93,13 +93,11 @@ public abstract class ScriptChecksSharedTests
         {
             Assert.That(newSession, Is.False);
             Assert.That(_said, Is.Empty);
-            Assert.That(NothingLeft(), Is.EqualTo("0|0"));
+            Assert.That(NothingLeft(), Is.EqualTo("0"));
         });
     }
 
-    // The object under the check's name, and the row that claims it.
-    private string NothingLeft() => Ask("SELECT CONCAT((SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME = 'SchemaSmith_Check'), '|', "
-                                        + "(SELECT COUNT(*) FROM SchemaSmith_ScriptStamp WHERE PathHash LIKE 'SchemaSmith_Check%'))");
+    private string NothingLeft() => Ask("SELECT COUNT(*) FROM information_schema.ROUTINES WHERE ROUTINE_SCHEMA = DATABASE() AND ROUTINE_NAME LIKE 'SchemaSmith\\_Check\\_%'");
 
     [Test]
     public void AScriptItHasNothingToSayAbout_IsPassed()

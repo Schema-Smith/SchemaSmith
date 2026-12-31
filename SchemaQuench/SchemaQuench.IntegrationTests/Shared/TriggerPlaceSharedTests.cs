@@ -100,6 +100,42 @@ public abstract class TriggerPlaceSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    // The rebuild drops the table with its triggers, and the scripts then run in the order of their files.
+    [Test]
+    public void ARebuiltTable_HasItsTriggersInTheirOrder([Values] bool nameTheDatabase)
+    {
+        void Table(string type) => WriteFile("Tables", "tpl_t.json", $$"""
+            { "Name": "`tpl_t`", "RebuildPolicy": { "Mode": "ALWAYS" }, "Columns": [ { "Name": "`id`", "DataType": "INT", "Nullable": false },
+              { "Name": "`a`", "DataType": "INT", "Nullable": true }, { "Name": "`b`", "DataType": "{{type}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "`PRIMARY`", "PrimaryKey": true, "Unique": true, "IndexColumns": "`id`" } ] }
+            """);
+        WritePackage("""{ "FolderPath": "Objects", "QuenchSlot": "AfterTablesObjects", "ObjectType": "Triggers" }""", "Objects");
+        Declare("tpl_g", "", "SET NEW.a = 1");
+        Declare("tpl_h", "", "SET NEW.b = NEW.a + 10");
+        Declare("tpl_k", "", "SET NEW.b = NEW.b * 2");
+        if (nameTheDatabase)
+            WriteFile("Objects", "tpl_h.sql", $"DROP TRIGGER IF EXISTS `{MainDb}`.`tpl_h`;\nCREATE TRIGGER `{MainDb}`.`tpl_h` BEFORE INSERT ON `tpl_t` FOR EACH ROW SET NEW.b = NEW.a + 10;\n");
+        Table("INT");
+        Deploy();
+        foreach (var (name, body) in new[] { ("tpl_h", "SET NEW.b = NEW.a + 10"), ("tpl_g", "SET NEW.a = 1") })
+        {
+            Exec($"DROP TRIGGER `{name}`");
+            Exec($"CREATE TRIGGER `{name}` BEFORE INSERT ON `tpl_t` FOR EACH ROW {(name == "tpl_h" ? "PRECEDES `tpl_g`" : "FOLLOWS `tpl_k`")} {body}");
+        }
+        var before = Order();
+        Table("BIGINT");
+
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(before, Is.EqualTo("tpl_h,tpl_k,tpl_g"), "set-up: not the order of the files");
+            Assert.That(run.Audit.Any(r => r.Action == "rebuilt"), Is.True, run.DescribeAudit());
+            Assert.That(Order(), Is.EqualTo(before), Said(run));
+            Assert.That(run.Log, Has.None.StartsWith("WARN "));
+        });
+    }
+
     [Test]
     public void EveryTriggerRunAgain_KeepsTheOrder_WhateverTheFilesAreCalled()
     {
@@ -246,6 +282,34 @@ public abstract class TriggerPlaceSharedTests : ObjectScriptDeployFixture
             Assert.That(run.Failure, Is.Null);
             Assert.That(repaired.Log, Has.None.Contains("but its script says"));
             Assert.That(Order(), Is.EqualTo("tpl_g,tpl_h"));
+        });
+    }
+
+    // The way out the warning gives first: one deploy, and no trigger dropped by hand.
+    [Test]
+    public void TheClauseWrittenInTheOtherScript_PutsTheOrderRightInOneDeploy([Values] bool follows)
+    {
+        Declare("tpl_h", follows ? "FOLLOWS `tpl_g`" : "", "SET NEW.b = NEW.a + 10");
+        if (!follows) Declare("tpl_g", "PRECEDES `tpl_h`", "SET NEW.a = 1");
+        Deploy(runTwice: true);
+        Exec("DROP TRIGGER `tpl_g`");
+        Exec("CREATE TRIGGER `tpl_g` BEFORE INSERT ON `tpl_t` FOR EACH ROW SET NEW.a = 1");
+        Exec("DELETE FROM SchemaSmith_ScriptStamp WHERE ScriptPath LIKE '%tpl\\_g%'");
+        var wrong = Order();
+        var warned = Deploy(whatIf: true);
+        Declare("tpl_g", follows ? "PRECEDES `tpl_h`" : "", "SET NEW.a = 1");
+        Declare("tpl_h", follows ? "" : "FOLLOWS `tpl_g`", "SET NEW.b = NEW.a + 10");
+
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(wrong, Is.EqualTo("tpl_h,tpl_k,tpl_g"), "set-up");
+            Assert.That(warned.Log, Has.Some.Contains(follows
+                ? "write PRECEDES `tpl_h` in the script of `tpl_g`, take the FOLLOWS out of this one and deploy"
+                : "write FOLLOWS `tpl_g` in the script of `tpl_h`, take the PRECEDES out of this one and deploy"), Said(warned));
+            Assert.That(Order(), Does.Match("tpl_g,(tpl_k,)?tpl_h"), Said(run));
+            Assert.That(run.Log, Has.None.StartsWith("WARN "));
         });
     }
 }

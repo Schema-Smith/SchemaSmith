@@ -1519,23 +1519,23 @@ Most of a package does not change between two deployments, yet every view, funct
 
 ## Changed Triggers and Routines on MySQL and MariaDB
 
-MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a `DROP` and a `CREATE`. If the server then refuses the `CREATE`, the old object is already gone. So before a changed script runs, SchemaQuench gives the server the new definition under a name of its own, `SchemaSmith_Check`, and drops that again.
+MySQL and MariaDB replace a trigger, procedure, function or MariaDB package by a `DROP` and a `CREATE`. If the server then refuses the `CREATE`, the old object is already gone. So before a changed script runs, SchemaQuench gives the server the new definition under a name made for that deploy, `SchemaSmith_Check_` and 32 characters, and drops that again.
 
 **When the server refuses it**, the script is not run. The object stays as it was, with its grants, the log says `The server refused the new definition of trigger ...`, and the deploy ends with exit code `2`.
 
 **A trigger's table is locked for the check.** A second trigger on the table would fire too, so the check holds `LOCK TABLES ... WRITE` on it for the moment it takes. If another session holds the table, the deploy waits for it, as it would for the `DROP TRIGGER` itself. With `Target:LockTimeoutSeconds` unset it waits as long as the server lets it, by default a year on MySQL and a day on MariaDB, so a deploy can seem stuck there. Set `Target:LockTimeoutSeconds`: when that time is up the deploy fails, names the script and the setting, and the trigger is still in place.
 
-**The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it no lock is taken. MariaDB finds the same errors by trying the new trigger over the old one. On MySQL the deploy makes an empty copy of the table, `SchemaSmith_Check`, tries the new trigger on it and drops the copy. If you have a table of that name, the copy is `SchemaSmith_Check_2`, and so on. If no copy can be made either, for instance because the account may not create a table, MySQL finds only errors of syntax: a trigger that names a column its table does not have is then lost, and the deploy logs a warning, with the grant, before it runs the script.
+**The right it needs.** Locking takes `LOCK TABLES` and `SELECT` on the database: `GRANT LOCK TABLES, SELECT ON db.* TO ...`. Without it no lock is taken. MariaDB finds the same errors by trying the new trigger over the old one. On MySQL the deploy makes an empty copy of the table under that name, tries the new trigger on it and drops the copy. If no copy can be made either, for instance because the account may not create a table, MySQL finds only errors of syntax: a trigger that names a column its table does not have is then lost, and the deploy logs a warning, with the grant, before it runs the script.
 
 **What it costs.** One more `CREATE` and `DROP` for each script that runs over an object that is there: about 20 ms a script on our test servers. An [unchanged script](#unchanged-object-scripts) does not run and costs nothing, so give each script folder its `ObjectType`; without one, every script of the folder runs on every deploy.
 
-**A trigger keeps its place in the firing order.** Triggers for the same table, time and event fire in the order they were created in, so one that is created again would go last. SchemaQuench reads the order before a script runs and gives the new trigger its old place. Where the script says `FOLLOWS` or `PRECEDES`, the script decides. After a script that still changed the order, the log warns and names the two triggers.
+**A trigger keeps its place in the firing order.** Triggers for the same table, time and event fire in the order they were created in, so one that is created again would go last. SchemaQuench reads the order before a script runs, and before a [rebuild](configuration.md#rebuildpolicy) of the table, and gives the new trigger its old place. Where the script says `FOLLOWS` or `PRECEDES`, the script decides. After a script that still changed the order, the log warns and names the two triggers.
 
-A trigger can already be out of place, from an earlier deploy or a change by hand. A deploy and its preview then warn when a script says `FOLLOWS` or `PRECEDES` another trigger and the server has it on the other side. To put it right, stop writes to the table, drop the trigger the warning names and deploy again; check the rows written in between. Without either clause SchemaQuench cannot know which order you meant and says nothing, so write one wherever the order matters.
+A trigger can already be out of place, from an earlier deploy or a change by hand. A deploy and its preview then warn when a script says `FOLLOWS` or `PRECEDES` another trigger and the server has it on the other side. To put it right, stop writes to the table and move the clause: where `b` says `FOLLOWS a` and fires before it, write `PRECEDES b` in the script of `a`, take the clause out of `b`, and deploy once. Or drop the trigger the warning names and deploy again, and repeat until no warning is left, since with three triggers or more the next one may be out of place then. Check the rows written in between. Without either clause SchemaQuench cannot know which order you meant and says nothing, so write one wherever the order matters.
 
 **What the check does not cover.**
 
-- A run that is killed between the script's `DROP` and `CREATE` leaves the object missing until the next deploy runs the script again. A trigger then goes last in the firing order, unless its script names its place.
+- A run that is killed between the script's `DROP` and `CREATE`, or between a table's rebuild and its triggers' scripts, leaves the object missing until the next deploy runs the script again. A trigger then goes last in the firing order, unless its script names its place.
 - A hand-written script that does more before its `CREATE` than drop that object and `SET` variables runs as written, without a check. So does one that drops and creates a view; use `CREATE OR REPLACE VIEW`.
 - On MySQL before 5.7.23, on MariaDB before 10.2.17, and where the server has `automatic_sp_privileges` off, a routine or package is tried over the one that is there, which finds errors of syntax.
 - A script's own event is tried over the event that is there, which finds errors of syntax.
@@ -1543,7 +1543,7 @@ A trigger can already be out of place, from an earlier deploy or a change by han
 
 When a script does drop its object and then fails, the log says that the object is gone.
 
-**The name `SchemaSmith_Check`.** A run killed during the check can leave an object of that name. The next deploy drops it and says so, by the row it wrote in `SchemaSmith_ScriptStamp`. A table is dropped only when it was created at the moment that row names and holds no rows, so a table of your own with that name stays; the log says when one is left. A trigger or routine of your own with that name is never dropped: the script that would need the name is not run, and the error names it.
+**What a killed run leaves.** A run killed during the check can leave an object named `SchemaSmith_Check_` and 32 characters, `0` to `9` and `a` to `f`. The next deploy drops every object with such a name and says so; a table that holds rows stays, and the log names it. No deploy gives out a name twice, so an object of your own is never taken for one, as long as you do not name it that way.
 
 ## Preserved Permissions
 

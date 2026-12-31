@@ -18,12 +18,40 @@ namespace Schema.Delivery;
 /// </summary>
 public sealed class TriggerPlace
 {
-    private sealed record Created(string Schema, string Name, string Table, string Timing, string Event, string Place, string Other, int PlaceAt);
+    internal sealed record Created(string Schema, string Name, string Table, string Timing, string Event, string Place, string Other, int PlaceAt);
 
     private const string Token = ModuleScriptIdentity.MySqlToken;
     private static readonly Regex Create = new(
         $@"(?<!\w)CREATE\s[^;]*?\bTRIGGER\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?<schema>{Token})\s*\.\s*)?(?<name>{Token})\s+(?<timing>BEFORE|AFTER)\s+(?<event>INSERT|UPDATE|DELETE)(?:\s+OF\s[^;]*?)?\s+ON\s+(?:{Token}\s*\.\s*)?(?<table>{Token})\s+FOR\s+EACH\s+ROW\b(?:\s+(?<place>FOLLOWS|PRECEDES)\s+(?<other>{Token}))?",
         RegexOptions.IgnoreCase | RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+    /// <summary>Every trigger of a database, in firing order, read once for scripts that run after something else took triggers away.</summary>
+    public sealed class Firing
+    {
+        private readonly string _database;
+        private readonly ILookup<string, string> _names;
+
+        private Firing(string database, ILookup<string, string> names) => (_database, _names) = (database, names);
+
+        /// <param name="database">The connection's current database.</param>
+        public static Firing Read(IDbCommand command, string database)
+        {
+            var read = new List<(string Moment, string Name)>();
+            command.CommandText = "SELECT EVENT_OBJECT_TABLE, ACTION_TIMING, EVENT_MANIPULATION, TRIGGER_NAME FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() ORDER BY ACTION_ORDER";
+            using var reader = command.ExecuteReader();
+            while (reader.Read()) read.Add((Moment(reader.GetString(0), reader.GetString(1), reader.GetString(2)), reader.GetString(3)));
+            return new Firing(database, read.ToLookup(r => r.Moment, r => r.Name, StringComparer.OrdinalIgnoreCase));
+        }
+
+        internal List<string> At(Created trigger) =>
+            trigger.Schema == null || Same(trigger.Schema, _database) ? _names[Moment(trigger.Table, trigger.Timing, trigger.Event)].ToList() : [];
+
+        private static string Moment(string table, string timing, string firedBy) => $"{timing} {firedBy} {table}";
+    }
+
+    /// <summary>Whether a script creates a trigger without saying which one it fires before or after.</summary>
+    public static bool LeavesOneOpen(Platform platform, IReadOnlyList<string> batches) =>
+        platform.GetBasePlatform() == Platform.MySQL && batches.Where(b => b.Contains("TRIGGER", StringComparison.OrdinalIgnoreCase)).SelectMany(b => CreatedIn(b)).Any(t => t.Place == null);
 
     // What fired after each trigger the script creates, in order, before the script ran.
     private readonly Dictionary<Created, List<string>> _later;
@@ -31,7 +59,8 @@ public sealed class TriggerPlace
     private TriggerPlace(Dictionary<Created, List<string>> later) => _later = later;
 
     /// <summary>Read before the script first runs. Null when it replaces no trigger that another fires after.</summary>
-    public static TriggerPlace Of(IDbCommand command, Platform platform, IReadOnlyList<string> batches)
+    /// <param name="before">The order as it was before something else dropped triggers; it stands in for one that is not there now.</param>
+    public static TriggerPlace Of(IDbCommand command, Platform platform, IReadOnlyList<string> batches, Firing before = null)
     {
         if (platform.GetBasePlatform() != Platform.MySQL) return null;
         var later = new Dictionary<Created, List<string>>();
@@ -39,6 +68,11 @@ public sealed class TriggerPlace
         {
             var order = Order(command, trigger);
             var at = order.FindIndex(n => Same(n, trigger.Name));
+            if (at < 0 && before != null)
+            {
+                order = before.At(trigger);
+                at = order.FindIndex(n => Same(n, trigger.Name));
+            }
             if (at >= 0 && at < order.Count - 1) later[trigger] = order.Skip(at + 1).ToList();
         }
         return later.Count > 0 ? new TriggerPlace(later) : null;
@@ -78,7 +112,8 @@ public sealed class TriggerPlace
             var follows = trigger.Place == "FOLLOWS";
             if (mine < 0 || other < 0 || mine > other == follows) continue;
             yield return $"Trigger `{trigger.Name}` fires {(follows ? "before" : "after")} `{trigger.Other}`, but its script says {trigger.Place} `{trigger.Other}`. "
-                         + $"Rows written to {trigger.Table} in the meantime may hold wrong values. To put it right, stop writes to the table, drop `{trigger.Name}` and deploy again.";
+                         + $"Rows written to {trigger.Table} in the meantime may hold wrong values. To put it right, stop writes to the table, write {(follows ? "PRECEDES" : "FOLLOWS")} `{trigger.Name}` in the script of `{trigger.Other}`, take the {trigger.Place} out of this one and deploy. "
+                         + $"Or drop `{trigger.Name}` and deploy again, and repeat until no warning is left.";
         }
     }
 

@@ -3440,7 +3440,7 @@ ORDER BY po.ObjectName"
             }
         }
 
-        _definitionCheck?.Finish(destCmd);
+        _definitionCheck?.Finish();
         RefuseATransactionLeftOpen(destCmd, slot);
         _debugFileLocation = "";
         if (showErrors) LogScriptErrors(templateObjects);
@@ -3534,10 +3534,18 @@ ORDER BY po.ObjectName"
     // Kept for a script that drops its trigger, fails and is tried again: by then the trigger is not there to ask about.
     private readonly Dictionary<SqlScript, TriggerPlace> _triggerPlaces = new();
 
+    // A table rebuild takes the triggers of its table along, and their scripts run after it.
+    private TriggerPlace.Firing _triggersBeforeTheTables;
+
+    internal void ReadTheTriggerOrder(IDbCommand command, IEnumerable<SqlScript> scripts)
+    {
+        if (!_whatIfOnly && scripts.Any(s => TriggerPlace.LeavesOneOpen(_product.Platform, s.Batches))) _triggersBeforeTheTables = TriggerPlace.Firing.Read(command, _databaseName);
+    }
+
     private TriggerPlace PlaceOfItsTriggers(IDbCommand destCmd, SqlScript script)
     {
         if (_triggerPlaces.TryGetValue(script, out var place)) return place;
-        place = TriggerPlace.Of(destCmd, _product.Platform, script.Batches);
+        place = TriggerPlace.Of(destCmd, _product.Platform, script.Batches, _triggersBeforeTheTables);
         if (place != null) _triggerPlaces[script] = place;
         return place;
     }

@@ -30,7 +30,7 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
             Assert.That(run.Failure, Is.Not.Null);
             Assert.That(run.Log, Has.Some.Contains("refused the new definition of trigger `ndc_g`").And.Contains("Unknown column 'nope'"));
             Assert.That(run.Log, Has.None.Contains("GRANT LOCK TABLES"));
-            Assert.That(CopiesAndMarks(), Is.Zero);
+            Assert.That(CopiesLeft(), Is.Zero);
         });
     }
 
@@ -46,7 +46,7 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
             Assert.That(run.Failure, Is.Null, string.Join("\n", run.Log));
             Assert.That(Live("TRIGGER", "ndc_g"), Does.EndWith("SET NEW.a = 2"));
             Assert.That(run.Log, Has.None.Contains("GRANT LOCK TABLES"));
-            Assert.That(CopiesAndMarks(), Is.Zero);
+            Assert.That(CopiesLeft(), Is.Zero);
         });
     }
 
@@ -63,7 +63,7 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
         {
             Assert.That(Live("TRIGGER", "ndc_g"), Is.EqualTo(before), string.Join("\n", run.Log));
             Assert.That(run.Log, Has.Some.Contains("refused the new definition of trigger `ndc_g`"));
-            Assert.That(CopiesAndMarks(), Is.Zero);
+            Assert.That(CopiesLeft(), Is.Zero);
         });
     }
 
@@ -81,62 +81,40 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
     }
 
     [Test]
-    public void ACopyAStoppedDeployLeft_IsDropped([Values] bool theNameWasTaken)
+    public void ACopyAStoppedDeployLeft_IsDropped()
     {
-        var copy = LeaveACopy(theNameIsTaken: theNameWasTaken);
+        var copy = LeaveACopy();
 
         var run = Deploy();
-        if (theNameWasTaken) Exec($"DROP TABLE `{Trial}`");
 
         Assert.Multiple(() =>
         {
-            Assert.That(run.Log, Has.Some.Contains($"Dropped table `{copy}`, left by a stopped deploy"));
-            Assert.That(CopiesAndMarks(), Is.Zero);
+            Assert.That(run.Log, Has.Exactly(1).Contains($"Dropped table `{copy}`, left by a stopped deploy"));
+            Assert.That(run.Log, Has.Exactly(1).Contains("left by a stopped deploy"), "the trigger goes with its table");
+            Assert.That(CopiesLeft(), Is.Zero);
         });
-    }
-
-    [Test]
-    public void ATableTheUserMadeWhereTheCopyWas_StaysWithItsRows([Values(0, 2)] int rows)
-    {
-        var copy = LeaveACopy(theNameIsTaken: true);
-        Exec($"DROP TABLE `{copy}`");
-        System.Threading.Thread.Sleep(1100); // the server keeps the time in whole seconds
-        Exec($"CREATE TABLE `{copy}` (kept INT)");
-        for (var i = 0; i < rows; i++) Exec($"INSERT INTO `{copy}` VALUES ({i})");
-
-        var run = Deploy();
-        var again = Deploy();
-
-        AssertKept(copy, "kept", rows, run, again);
     }
 
     [Test]
     public void ACopySomebodyPutRowsInto_StaysWithThem()
     {
-        var copy = LeaveACopy(theNameIsTaken: false);
+        var copy = LeaveACopy();
         Exec($"INSERT INTO `{copy}` (id) VALUES (1)");
 
         var run = Deploy();
-        var again = Deploy();
+        var rows = Count($"SELECT COUNT(*) FROM `{copy}`");
+        Exec($"DROP TABLE `{copy}`");
 
-        AssertKept(copy, "id", 1, run, again);
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows, Is.EqualTo(1));
+            Assert.That(run.Log, Has.Exactly(1).Contains($"Table `{copy}`, left by a stopped deploy, is not dropped: it holds rows"));
+        });
     }
 
-    private void AssertKept(string table, string column, int rows, DeployResult run, DeployResult again) => Assert.Multiple(() =>
-    {
-        Assert.That(Count($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}' AND COLUMN_NAME = '{column}'"), Is.EqualTo(1), string.Join("\n", run.Log));
-        if (Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{table}'") == 1)
-            Assert.That(Count($"SELECT COUNT(*) FROM `{table}`"), Is.EqualTo(rows));
-        Assert.That(run.Failure, Is.Null);
-        Assert.That(run.Log, Has.Exactly(1).Contains($"`{table}` is not dropped"));
-        Assert.That(again.Log, Has.None.Contains(table));
-        Assert.That(Count($"SELECT COUNT(*) FROM SchemaSmith_ScriptStamp WHERE PathHash LIKE '{Trial}%'"), Is.Zero);
-    });
-
     // The deploy's session is killed while the new trigger stands on the copy. The package then has the live trigger again.
-    private string LeaveACopy(bool theNameIsTaken)
+    private string LeaveACopy()
     {
-        if (theNameIsTaken) Exec($"CREATE TABLE `{Trial}` (kept INT)");
         using var killer = Another();
         try
         {
@@ -147,8 +125,8 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
             });
         }
         catch (OperationCanceledException) { /* how the run ends is not what is asked here */ }
-        var copy = theNameIsTaken ? $"{Trial}_2" : Trial;
-        Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE = '{copy}'"), Is.EqualTo(1), "set-up: the killed run left its copy");
+        var copy = Scalar($"SELECT EVENT_OBJECT_TABLE FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND EVENT_OBJECT_TABLE {IsATrial}")?.ToString();
+        Assert.That(copy, Is.Not.Null, "set-up: the killed run left its copy");
         Declare("TRIGGER", "ndc_g", " " + Good);
         return copy;
     }
@@ -166,32 +144,27 @@ public class NewDefinitionCheckTests : NewDefinitionCheckSharedTests
         {
             Assert.That(run.Failure, Is.Null, string.Join("\n", run.Log));
             Assert.That(Scalar("SELECT a FROM `ndc_t`"), Is.EqualTo(8));
-            Assert.That(CopiesAndMarks(), Is.Zero);
+            Assert.That(CopiesLeft(), Is.Zero);
         });
     }
 
     [Test]
-    public void WithTablesOfTheUsersUnderTheChecksName_TheTriggerIsCheckedUnderAnother_AndTheUsersStay()
+    public void ATableOfTheUsersNamedLikeTheCheck_Stays()
     {
         Exec($"CREATE TABLE `{Trial}` (kept INT)");
-        Exec($"CREATE TABLE `{Trial}_2` (kept INT)");
 
         var run = DeployAnUnknownColumnWithoutTheLockRight(out var before);
-        Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
             Assert.That(before, Is.Not.Null);
             Assert.That(Live("TRIGGER", "ndc_g"), Is.EqualTo(before), string.Join("\n", run.Log));
             Assert.That(run.Log, Has.None.Contains("GRANT LOCK TABLES"));
-            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}_3'"), Is.Zero);
-            Assert.That(Count($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}_2' AND COLUMN_NAME = 'kept'"), Is.EqualTo(1));
+            Assert.That(CopiesLeft(), Is.Zero);
             Assert.That(Count($"SELECT COUNT(*) FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = '{Trial}' AND COLUMN_NAME = 'kept'"), Is.EqualTo(1));
         });
     }
 
-    private long CopiesAndMarks() =>
-        Count($"SELECT (SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME LIKE '{Trial}%')"
-              + $" + (SELECT COUNT(*) FROM information_schema.TRIGGERS WHERE TRIGGER_SCHEMA = DATABASE() AND TRIGGER_NAME = '{Trial}')"
-              + $" + (SELECT COUNT(*) FROM SchemaSmith_ScriptStamp WHERE PathHash LIKE '{Trial}%')");
+    private long CopiesLeft() =>
+        Count($"SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME {IsATrial}") + TrialsLeft();
 }
