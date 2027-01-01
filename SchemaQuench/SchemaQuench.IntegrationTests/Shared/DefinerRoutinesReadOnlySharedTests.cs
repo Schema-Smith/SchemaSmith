@@ -42,7 +42,7 @@ public abstract partial class DefinerRoutinesReadOnlySharedTests : ObjectScriptD
 
     private static readonly string[] ChangingRoutines =
     [
-        "ConvergePrimaryKeys", "CreateMissingFullTextIndexes", "DestructiveChangeGate", "DropModifiedFullTextIndexes", "EventQuench",
+        "ConvergePrimaryKeys", "CreateMissingFullTextIndexes", "DestructiveChangeGate", "EventQuench",
         "ExpressionMapAdopt", "ExpressionMapRecord", "ForeignKeyQuench", "IndexOnlyQuench", "MissingIndexesAndConstraintsQuench",
         "MissingTableAndColumnQuench", "ModifiedTableQuench", "ParseTableJson", "RebuildTable", "TableQuench", "SequenceQuench",
         "ExecuteOnline", "ReapplyPermissions", "KeepHistoryForNewVersionedTable", "SetSystemVersioningAlterHistory",

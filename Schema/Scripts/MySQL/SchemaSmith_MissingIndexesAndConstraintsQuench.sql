@@ -207,7 +207,8 @@ BEGIN
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing indexes');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT(
+        SELECT CONNECTION_ID(), IF(d.CopyRebuild = 2, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName, ' ALTER INDEX ', i.IndexName,
+                      CASE WHEN i.IsVisible = 0 THEN SchemaSmith_IndexInvisibleClause() WHEN CAST(SchemaSmith_IndexInvisibleClause() AS BINARY) = CAST(' IGNORED' AS BINARY) THEN ' NOT IGNORED' ELSE ' VISIBLE' END), CONCAT(
                       CASE WHEN d.IndexName IS NOT NULL
                            THEN CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
                                        ' DROP INDEX ', i.IndexName, ', ADD ')
@@ -226,7 +227,9 @@ BEGIN
                       CASE WHEN UPPER(i.IndexType) = 'VECTOR' THEN CONCAT(IF(i.VectorM IS NULL, '', CONCAT(' M=', i.VectorM)), IF(i.VectorDistance IS NULL, '', CONCAT(' DISTANCE=', QUOTE(i.VectorDistance), ''))) ELSE '' END,
                       CASE WHEN i.Comment IS NOT NULL AND i.Comment != ''
                            THEN CONCAT(' COMMENT ', QUOTE(i.Comment), '')
-                           ELSE '' END)
+                           ELSE '' END,
+                      CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
+                      IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')))
         FROM _SchemaSmith_Indexes i
         LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
                ON d.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(i.TableName) USING utf8mb4) COLLATE utf8mb4_bin
@@ -295,7 +298,8 @@ BEGIN
         SELECT
             CONCAT('  Create index: ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName),
                 CASE WHEN COALESCE(i.VariantName, '') <> '' THEN CONCAT(' (variant: ', i.VariantName, ')') ELSE '' END),
-            CONCAT(
+            IF(d.CopyRebuild = 2, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName, ' ALTER INDEX ', i.IndexName,
+                      CASE WHEN i.IsVisible = 0 THEN SchemaSmith_IndexInvisibleClause() WHEN CAST(SchemaSmith_IndexInvisibleClause() AS BINARY) = CAST(' IGNORED' AS BINARY) THEN ' NOT IGNORED' ELSE ' VISIBLE' END), CONCAT(
                 CASE WHEN d.IndexName IS NOT NULL
                      THEN CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
                                  ' DROP INDEX ', i.IndexName, ', ADD ')
@@ -317,7 +321,7 @@ BEGIN
                      ELSE '' END,
                 CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
                 IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')
-            ),
+            )),
             CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
             IF(d.CopyRebuild = 1, 2, d.IndexName IS NOT NULL),
             i.TableKey, i.IndexKey

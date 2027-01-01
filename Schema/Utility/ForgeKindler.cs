@@ -1382,7 +1382,6 @@ public static class ForgeKindler
                 new("SchemaSmith_ValidateTableOwnership.sql"),
                 new("SchemaSmith_MissingTableAndColumnQuench.sql"),
                 // #530: a table's FullTextIndexes, created and re-created by both index paths, not only the index-only one.
-                new("SchemaSmith_DropModifiedFullTextIndexes.sql"),
                 new("SchemaSmith_CreateMissingFullTextIndexes.sql"),
                 new("SchemaSmith_ColumnChangeLoss.sql"),
                 new("SchemaSmith_SetAsideForeignKey.sql"),

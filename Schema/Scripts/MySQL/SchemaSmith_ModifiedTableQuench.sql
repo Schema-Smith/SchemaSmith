@@ -5012,6 +5012,17 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     -- 1. The new index name doesn't exist
     -- 2. The old index exists and is owned by the product
     -- 3. The column list matches exactly
+    -- The names the package declares, of either kind. One of them is never the old name of a missing index: with two indexes
+    -- over the same columns the rename took the other one's name away, and its ownership row stopped the deploy. A temporary
+    -- table of its own, because the insert below reads _SchemaSmith_Indexes already.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeclaredIndexNames;
+    CREATE TEMPORARY TABLE _SchemaSmith_DeclaredIndexNames (
+        TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        IndexKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (TableKey, IndexKey)
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+    INSERT IGNORE INTO _SchemaSmith_DeclaredIndexNames (TableKey, IndexKey) SELECT TableKey, IndexKey FROM _SchemaSmith_Indexes;
+    INSERT IGNORE INTO _SchemaSmith_DeclaredIndexNames (TableKey, IndexKey) SELECT TableKey, IndexKey FROM _SchemaSmith_FullTextIndexes;
     INSERT INTO _SchemaSmith_IndexRenames (TableName, OldIndexName, NewIndexName, TableKey, OldIndexKey, NewIndexKey)
     SELECT
         SchemaSmith_StripBacktickWrapping(i.TableName) AS TableName,
@@ -5038,6 +5049,13 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
       -- Same uniqueness
       AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1 AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1))
       AND i.IsUnique = (snap.NonUnique = 0)
+      -- Same kind (a full-text index over the same column is another index), and the old name is not declared
+      AND SchemaSmith_IndexTypesMatch(i.IndexType, snap.IndexType, p_DatabaseName, i.TableName) = 1
+      AND NOT EXISTS (
+          SELECT 1 FROM _SchemaSmith_DeclaredIndexNames dn
+          WHERE dn.TableKey = snap.TableKey
+            AND dn.IndexKey = snap.IndexKey
+      )
     -- Indexes alike in all but name pair every old name with every new one. The two keys let each name into one pair, the
     -- first that comes; what is left over is dropped or created.
     ORDER BY snap.IndexKey, i.IndexKey
@@ -5210,8 +5228,17 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     SELECT
         SchemaSmith_StripBacktickWrapping(i.TableName) AS TableName,
         SchemaSmith_StripBacktickWrapping(i.IndexName) AS IndexName,
-        VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1
-            AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1),
+        -- 2: only the visibility differs. Both engines apply nothing when one ALTER drops an index and adds it again changed
+        -- in nothing else, so the create step uses ALTER INDEX for it.
+        CASE WHEN VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1104 AND SchemaSmith_SupportsWithoutOverlaps() = 1
+                  AND (snap.WithoutOverlaps = 1) <> (i.WithoutOverlaps = 1) THEN 1
+             WHEN SchemaSmith_SupportsInvisibleIndex() = 1 AND i.IsVisible != viz.IsVisible
+                  AND CAST(snap.IndexName AS BINARY) = CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)
+                  AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
+                  AND i.IsUnique = (snap.NonUnique = 0)
+                  AND SchemaSmith_IndexTypesMatch(i.IndexType, snap.IndexType, p_DatabaseName, i.TableName) = 1
+                  AND CAST(COALESCE(snap.IndexComment, '') AS BINARY) = CAST(COALESCE(i.Comment, '') AS BINARY) THEN 2
+             ELSE 0 END,
         -- Respelled by case over the same columns, uniqueness and WITHOUT OVERLAPS: no stored row can refuse the new one.
         CAST(snap.IndexName AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(i.IndexName) AS BINARY)
             AND CAST(SchemaSmith_NormalizeIndexColumns(i.CompareColumns) AS BINARY) = CAST(snap.NormColumns AS BINARY)
@@ -5264,11 +5291,10 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
           OR (CAST(COALESCE(snap.IndexComment, '') AS BINARY) != CAST(COALESCE(i.Comment, '') AS BINARY))
       );
 
-    -- Drop modified indexes (they'll be recreated later). Two kinds are listed instead, and MissingIndexesAndConstraintsQuench
-    -- replaces them in a single ALTER: one a foreign key needs, which cannot be dropped on its own (1553), and which MySQL
-    -- checks against the key only once both the drop and the add are done; and a unique one, which rows can refuse, so a
-    -- refusal leaves the old index instead of none. The list is kept in SchemaSmith_PendingIndexSwaps, not only in this
-    -- session, so a run resumed after this step still replaces them (#871).
+    -- Modified indexes are listed here, and MissingIndexesAndConstraintsQuench replaces each in a single ALTER, so that one
+    -- the server refuses leaves the old index instead of none. One a foreign key needs cannot be dropped on its own at all
+    -- (1553), and MySQL checks it against the key only once both the drop and the add are done. The list is kept in
+    -- SchemaSmith_PendingIndexSwaps, not only in this session, so a run resumed after this step still replaces them (#871).
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_DeferredIndexSwaps;
     CREATE TEMPORARY TABLE _SchemaSmith_DeferredIndexSwaps (
         TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
@@ -5280,11 +5306,10 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
     SELECT m.TableName, m.IndexName, m.CopyRebuild
       FROM _SchemaSmith_ModifiedIndexes m
       JOIN _SchemaSmith_Indexes i ON i.TableKey = SchemaSmith_IdentifierKey(m.TableName) AND i.IndexKey = SchemaSmith_NameKeyCI(m.IndexName)
-     WHERE i.IsUnique = 1
        -- The one-statement swap keeps the old spelling on the patches SchemaSmith_CaseRespellKeepsOldSpelling names, so a
        -- case-only respelling is dropped and re-created instead; one whose definition changes too swaps under the old
        -- spelling first, and the next deploy respells it.
-       AND NOT (m.RespellOnly = 1 AND SchemaSmith_CaseRespellKeepsOldSpelling() = 1);
+     WHERE NOT (m.RespellOnly = 1 AND SchemaSmith_CaseRespellKeepsOldSpelling() = 1);
     IF p_WhatIf = 0 THEN
         -- What an earlier run of these tables left is decided again here.
         DELETE p FROM SchemaSmith_PendingIndexSwaps p
@@ -5320,7 +5345,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         FROM _SchemaSmith_ModifiedIndexes m
         WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_DeferredIndexSwaps d WHERE d.TableName = m.TableName AND d.IndexName = m.IndexName);
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('    ', TableName, '.', IndexName, ' is unique: it is replaced in one statement when it is recreated')
+        SELECT CONNECTION_ID(), CONCAT('  Drop and recreate index: ', TableName, '.', IndexName, ' (in one statement, with the missing indexes)')
         FROM _SchemaSmith_DeferredIndexSwaps;
         UPDATE _SchemaSmith_DropModIdxStmts s
           JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(s.TableName)
@@ -5356,9 +5381,6 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         INSERT INTO SchemaSmith_PendingIndexSwaps (TableName, IndexName, CopyRebuild)
         SELECT TableName, IndexName, CopyRebuild FROM _SchemaSmith_DeferredIndexSwaps;
     END IF;
-    -- A FULLTEXT index whose columns or comment changed goes with the other modified indexes (#530);
-    -- MissingIndexesAndConstraintsQuench re-creates it.
-    CALL SchemaSmith_DropModifiedFullTextIndexes(p_DatabaseName, p_WhatIf);
 
     -- =========================================================================
     -- No-drop protection tier (#270): capture indexes that WOULD have been dropped by absence but
