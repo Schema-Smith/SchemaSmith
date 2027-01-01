@@ -163,20 +163,20 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
 
     // DataTongs writes the offset for such a column, and the server turns the moment into the session's zone.
     [Test]
-    public void AScriptFromATimestamptzColumn_WarnsWhereTheTargetHoldsNoZone([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding)
+    public void AScriptFromATimestamptzColumn_WarnsWhereTheTargetHoldsNoZone([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding, [Values("+01:00", "+00:00", "Z")] string zone)
     {
         WriteTimes("TIMESTAMPTZ(0)");
         Deploy();
-        var script = ScriptOfTimes(mergeType, encoding).Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00+01:00");
-        Assert.That(RunScript(script, whatIf: true).Log, Has.None.Contains("has a time with an offset"), "the column holds it");
-        const string said = "has a time with an offset in column 'at', in row 1. The column is a timestamp in \"public\".\"nkd_t\", which holds no time zone: what is stored is that moment in the session's time zone, " +
-                            "so a session in another zone stores another time. Make the column a timestamp with time zone, or generate the script from a timestamp column.";
+        var script = ScriptOfTimes(mergeType, encoding).Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone);
+        Assert.That(RunScript(script, whatIf: true).Log, Has.None.Contains("has a time with a"), "the column holds it");
+        const string said = "has a time with a time zone in column 'at', in row 1. The column is a timestamp in \"public\".\"nkd_t\", which holds none: what is stored is that moment in the deploying session's time zone. " +
+                            "A session in UTC stores a UTC time as written, and a session in another zone stores another time. Make the column a timestamp with time zone, or generate the script from a timestamp column.";
 
         WriteTimes("TIMESTAMP(0)");
         Assert.That(RunScript(script, whatIf: true).Log, Has.Some.StartWith("WARN ").And.Contains(said), "before the column changes");
         DropTables();
         Assert.That(RunScript(script, whatIf: true).Log, Has.Some.StartWith("WARN ").And.Contains(said), "before the table");
         Assert.That(RunScript(script).Log, Has.Some.StartWith("WARN ").And.Contains(said));
-        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = TIMESTAMPTZ '2026-12-31T10:00:00+01:00' AT TIME ZONE current_setting('TimeZone')"), Is.EqualTo(1));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = TIMESTAMPTZ '2026-12-31T10:00:00{zone}' AT TIME ZONE current_setting('TimeZone')"), Is.EqualTo(1));
     }
 }

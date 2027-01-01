@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using Schema.DataAccess;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
@@ -384,5 +385,60 @@ public class DataScriptTests
             return table.CreateDataReader();
         });
         return command;
+    }
+
+    private static string ScriptWithATime(string value) =>
+        "SET @json_data = " + GeneratedScriptContent.MarkFor("t.tabledata", false, ["at"], []) + "'[{\"at\":\"" + value + "\"}]';\nINSERT INTO `t` (`at`) SELECT jt.`at` FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (`at` DATETIME PATH '$.at')) AS jt;";
+
+    private static List<string> AskedFor(string serverVersion, string mode, string value, bool preview, out string refusal, string askedBefore = null)
+    {
+        var asked = new List<string>();
+        IDbCommand command = null;
+        command = On(serverVersion, other: () =>
+        {
+            asked.Add(command!.CommandText);
+            return command.CommandText.Contains("sql_mode", StringComparison.Ordinal) ? mode : null;
+        });
+        if (askedBefore != null) using (MySqlSessionSettings.UseParseNeutralSqlMode(command)) { }
+        refusal = null;
+        try { DataScript.Check(command, Platform.MySQL, "t.sql", [ScriptWithATime(value)], preview); }
+        catch (DataException e) { refusal = e.Message; }
+        return asked.Where(a => a.Contains("sql_mode", StringComparison.Ordinal)).ToList();
+    }
+
+    [TestCase("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", true)]
+    [TestCase("10.6.20-MariaDB", "STRICT_ALL_TABLES", "2026-12-31 10:00:00.5+00:00", true)]
+    [TestCase("10.6.20-MariaDB", "NO_ENGINE_SUBSTITUTION", "2026-12-31T10:00:00Z", false)]
+    [TestCase("8.0.18", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", true)]
+    [TestCase("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", false)]
+    [TestCase("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00\\\\u005A", true)]
+    public void APreviewSaysThatAStrictServerRefusesATimeInUtc(string version, string mode, string value, bool refused)
+    {
+        AskedFor(version, mode, value, preview: true, out var refusal);
+        Assert.That(refusal, refused ? Does.Contain("has a time in UTC in column 'at', in row 1. The script reads it as a type that holds no time zone, and this server refuses '2026-12-31").And.Contains("Take the zone off the value. No row was changed.") : Is.Null);
+
+        Assert.That(AskedFor(version, mode, value, preview: false, out refusal), Is.Empty, "a deploy leaves it to the server");
+        Assert.That(refusal, Is.Null);
+    }
+
+    [Test]
+    public void APreviewAsksForTheSqlMode_OnlyForATimeInUtc_AndOnce()
+    {
+        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00", preview: true, out _), Is.Empty);
+        Assert.That(AskedFor("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", preview: true, out _), Is.Empty, "the server reads it");
+        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", preview: true, out _), Has.Count.EqualTo(1));
+        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", preview: true, out var refusal, askedBefore: "kindling"), Has.Count.EqualTo(1), "the answer it has is used");
+        Assert.That(refusal, Is.Not.Null);
+    }
+
+    // As DataTongs writes them for a DATETIME2(7) column; this release's script reads the row three times.
+    [TestCase("DECLARE @v_json NVARCHAR(MAX) = N'[{\"id\":1,\"d\":\"2026-12-31T10:00:00+01:00\"}]';\r\nMERGE INTO [dbo].[t] AS Target\r\nUSING (\r\n  SELECT [id], [d]\r\n    FROM OPENJSON(@v_json)\r\n    WITH (\r\n           [id] int,\r\n           [d] datetime2(7)\r\n)\r\n) AS Source", true)]
+    [TestCase("DECLARE @v_xml XML = N'<rows><row><c n=\"d\">2026-12-31T10:00:00+01:00</c></row></rows>';\r\nMERGE INTO [dbo].[t] AS Target\r\nUSING (\r\n  SELECT Src.n.value(N'(c[@n=\"d\"]/text())[1]','DATETIME2(7)') AS [d] FROM @v_xml.nodes('/rows/row') AS Src(n)\r\n) AS Source", false)]
+    public void Check_ReadsTheTypeInASqlServerScriptOf2026_12(string script, bool refused)
+    {
+        void Check() => DataScript.Check(On(null), Platform.SqlServer, "t.sql", [script]);
+
+        if (refused) Assert.That(Assert.Throws<DataException>(Check)!.Message, Does.Contain("has a time with an offset in column 'd', in row 1."));
+        else Assert.DoesNotThrow(Check, "out of Xml the time is stored in UTC");
     }
 }

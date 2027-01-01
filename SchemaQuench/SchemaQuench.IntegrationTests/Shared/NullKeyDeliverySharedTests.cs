@@ -926,6 +926,23 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         }
     }
 
+    // A strict MariaDB or MySQL refuses it in a script, where the others store the UTC time. The preview has to end as the deploy does.
+    [Test]
+    public void AScript_WithATimeInUtcForATimeWithoutAZone_EndsThePreviewAsTheDeploy([Values("Z", "+00:00")] string zone)
+    {
+        var type = Platform.GetBasePlatform() switch { Platform.SqlServer => "DATETIME2(0)", Platform.PostgreSQL => "TIMESTAMP(0)", _ => "DATETIME" };
+        WriteTimes(type);
+        Deploy();
+        var script = ScriptOfTimes("Insert/Update", "Json").Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone);
+        var refused = Platform == Platform.MariaDb || (Platform == Platform.MySQL && (zone == "Z" ||
+            Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") < 80019));
+
+        var preview = RunScript(script, expectSuccess: !refused, whatIf: true);
+        if (refused) Assert.That(preview.Log, Has.Some.Contains($"has a time in UTC in column 'at', in row 1. The script reads it as a type that holds no time zone, and this server refuses '2026-12-31T10:00:00{zone}' for it."));
+        RunScript(script, expectSuccess: !refused);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(refused ? 0 : 1));
+    }
+
     protected void WriteTimes(string type)
     {
         WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");

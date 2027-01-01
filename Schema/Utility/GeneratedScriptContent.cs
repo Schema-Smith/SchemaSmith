@@ -134,7 +134,7 @@ internal static class GeneratedScriptContent
             }
             if (needs.Exists && MatchColumnTypes.Problem(platform, MatchedInScript(platform, ownStatements), MatchColumnTypes.OnServer(platform, command, schema, table)) is { } unmatchable)
                 throw new DataException($"{source} is not delivered: {unmatchable} No row was changed.");
-            var (offset, leftOut) = LostOffsets.InScript(platform, command, schema, table, preview ? declaredTable?.Invoke(schema, table)?.Columns : null, ownStatements, content, isXml);
+            var (offset, leftOut) = LostOffsets.InScript(platform, command, schema, table, preview ? declaredTable?.Invoke(schema, table)?.Columns : null, ownStatements, content, isXml, preview);
             if (offset != null) throw new DataException($"{source} {offset} No row was changed.");
             if (leftOut != null) warnings.Add($"{source} {leftOut}");
             if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)

@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
 
@@ -22,10 +23,16 @@ internal static class LostOffsets
 
     private static readonly Regex TimeWithAnyOffset = Expression(@"[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?\s*[-+][0-9]{1,2}:?[0-9]{2}\s*$");
 
+    private static readonly Regex TimeWithAnyZone = Expression(@"[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?\s*([zZ]|[-+][0-9]{1,2}(:?[0-9]{2})*)\s*$");
+
     private static readonly Regex TimeWithOffsetMySql = Expression(@"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[-+](?!00:00)[0-9]{2}:[0-9]{2}\s*$");
 
     // The same in a document, where the sign can be escaped. It finds more than that; the values are then read one by one.
     private static readonly Regex MayHaveAnOffset = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+]|\\u002[bBdD]|&#)");
+
+    private static readonly Regex TimeInUtcMySql = Expression(@"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*([zZ]|[-+]00:00)\s*$");
+
+    private static readonly Regex MayBeInUtc = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+zZ]|\\u00[2-7][0-9a-fA-F]|&#)");
 
     private static readonly Regex TimestampWithoutZone = Expression(@"^(pg_catalog\.)?_?""?timestamp""?\s*(\([0-9\s]*\))?(\s*without\s+time\s+zone)?(\s*array)?(\s*\[[0-9]*\])*$");
 
@@ -56,10 +63,11 @@ internal static class LostOffsets
     /// <param name="declared">For a preview, the columns as the package declares them; null for a deploy.</param>
     /// <param name="statements">The script's text without its data. A column whose type is not found in it is not judged.</param>
     /// <returns>What to refuse the script for, or what to warn of where the source's column holds a zone and the target's does not. That can be meant.</returns>
-    internal static (string Problem, string Warning) InScript(Platform platform, IDbCommand command, string schema, string tableName, IReadOnlyCollection<IDeliverableColumn> declared, string statements, string content, bool isXml)
+    internal static (string Problem, string Warning) InScript(Platform platform, IDbCommand command, string schema, string tableName, IReadOnlyCollection<IDeliverableColumn> declared, string statements, string content, bool isXml, bool preview = false)
     {
         var engine = platform.GetBasePlatform();
-        if (!MayHaveAnOffset.IsMatch(content)) return default;
+        if (preview && engine == Platform.MySQL && RefusedInUtcMySql(command, statements, content, isXml) is { } refusedInUtc) return (refusedInUtc, null);
+        if (!(engine == Platform.PostgreSQL ? MayBeInUtc : MayHaveAnOffset).IsMatch(content)) return default;
         var lost = isXml && engine == Platform.SqlServer ? [] : Offsets(platform, TypesRead(platform, ReadWithoutAZone[engine], statements), content, isXml);
         if (lost.Count > 0 && !(engine == Platform.MySQL && ReadsOffsetsMySql(command == null ? null : MergeScriptHelper.ServerVersionMySql(command))))
             return (RefusesOffsets(platform, lost[0].Type) ? Refused(lost, lost[0].Type)
@@ -69,17 +77,31 @@ internal static class LostOffsets
         var read = TypesRead(platform, withAZone, statements);
         if (read.Count == 0) return default;
         var target = ColumnsWithoutAZone(platform, MatchColumnTypes.OnServer(platform, command, schema, tableName), declared);
-        var left = Offsets(platform, target.Where(c => read.ContainsKey(c.Key)).ToDictionary(c => c.Key, c => c.Value, StringComparer.OrdinalIgnoreCase), content, isXml);
+        var filled = target.Where(c => read.ContainsKey(c.Key)).ToDictionary(c => c.Key, c => c.Value, StringComparer.OrdinalIgnoreCase);
+        // PostgreSQL turns a time in UTC into the session's zone as well.
+        var left = engine == Platform.PostgreSQL && filled.Count > 0 ? ValuesOf(filled, content, isXml, _ => TimeWithAnyZone) : Offsets(platform, filled, content, isXml);
         if (left.Count == 0) return default;
         var refused = left.Where(v => RefusesOffsets(platform, v.Type)).ToList();
         if (refused.Count > 0) return (Refused(refused, refused[0].Type), null);
         var value = left[0].Value.Trim();
         var table = (string.IsNullOrEmpty(schema) ? "" : RowNeeds.Quoted(platform, schema) + ".") + RowNeeds.Quoted(platform, tableName);
         return (null, engine == Platform.PostgreSQL
-            ? $"{Found(left)} The column is a timestamp in {table}, which holds no time zone: what is stored is that moment in the session's time zone, so a session in another zone stores another time. " +
-              "Make the column a timestamp with time zone, or generate the script from a timestamp column."
+            ? $"{Found(left, "a time with a time zone")} The column is a timestamp in {table}, which holds none: what is stored is that moment in the deploying session's time zone. " +
+              "A session in UTC stores a UTC time as written, and a session in another zone stores another time. Make the column a timestamp with time zone, or generate the script from a timestamp column."
             : $"{Found(left)} The column is a DATETIME2 in {table}, which holds no time zone: the offset is left out, and '{value}' is stored as '{OffsetAtTheEnd.Replace(value, "")}'. " +
               "To keep the offset, make the column a DATETIMEOFFSET.");
+    }
+
+    // A strict MariaDB or MySQL refuses such a value in a script itself, so only a preview has to say it. Without strict mode it is stored as UTC.
+    private static string RefusedInUtcMySql(IDbCommand command, string statements, string content, bool isXml)
+    {
+        if (command == null || !MayBeInUtc.IsMatch(content)) return null;
+        var types = TypesRead(Platform.MySQL, ReadWithoutAZone[Platform.MySQL], statements);
+        var inUtc = types.Count == 0 ? [] : ValuesOf(types, content, isXml, _ => TimeInUtcMySql);
+        if (inUtc.Count > 0 && ReadsOffsetsMySql(MergeScriptHelper.ServerVersionMySql(command))) inUtc.RemoveAll(v => !v.Value.TrimEnd().EndsWith("z", StringComparison.OrdinalIgnoreCase));
+        if (inUtc.Count == 0 || !MySqlSessionSettings.SqlModeOfPreview(command).Contains("STRICT_", StringComparison.OrdinalIgnoreCase)) return null;
+        return $"{Found(inUtc, "a time in UTC")} The script reads it as a type that holds no time zone, " +
+               $"and this server refuses '{inUtc[0].Value.Trim()}' for it. Take the zone off the value{(inUtc.Count == 1 ? "" : "s")}.";
     }
 
     private static readonly Regex OffsetAtTheEnd = Expression(@"\s*[-+][0-9:]+$");
@@ -111,20 +133,22 @@ internal static class LostOffsets
 
     private static List<(string Column, string Type, string Value, int Row)> Offsets(Platform platform, Dictionary<string, string> types, string content, bool isXml)
     {
-        if (types.Count == 0) return [];
-        return DeliveredContent.RowsOf(content, isXml)
-            .SelectMany((row, i) => row.Where(v => v.Value != null && types.TryGetValue(v.Key, out var type) && OffsetIn(type).IsMatch(v.Value)).Select(v => (v.Key, types[v.Key], v.Value, i + 1))).ToList();
+        return types.Count == 0 ? [] : ValuesOf(types, content, isXml, OffsetIn);
 
         Regex OffsetIn(string type) => platform.GetBasePlatform() == Platform.MySQL ? TimeWithOffsetMySql : RefusesOffsets(platform, type) ? TimeWithAnyOffset : TimeWithOffset;
     }
+
+    private static List<(string Column, string Type, string Value, int Row)> ValuesOf(Dictionary<string, string> types, string content, bool isXml, Func<string, Regex> wanted) =>
+        DeliveredContent.RowsOf(content, isXml)
+            .SelectMany((row, i) => row.Where(v => v.Value != null && types.TryGetValue(v.Key, out var type) && wanted(type).IsMatch(v.Value)).Select(v => (v.Key, types[v.Key], v.Value, i + 1))).ToList();
 
     private static bool RefusesOffsets(Platform platform, string type) => platform.GetBasePlatform() == Platform.SqlServer && (type is "datetime" or "smalldatetime");
 
     private static string Refused(List<(string Column, string Type, string Value, int Row)> lost, string type) =>
         $"{Found(lost)} A {type.ToUpperInvariant()} column holds no time zone, and SQL Server refuses '{lost[0].Value.Trim()}' for it. {TakeItOff(lost)}";
 
-    private static string Found(List<(string Column, string Type, string Value, int Row)> lost) =>
-        $"has a time with an offset in column '{lost[0].Column}', in row {lost[0].Row}{(lost.Count == 1 ? "" : $", and {lost.Count - 1} more")}.";
+    private static string Found(List<(string Column, string Type, string Value, int Row)> lost, string what = "a time with an offset") =>
+        $"has {what} in column '{lost[0].Column}', in row {lost[0].Row}{(lost.Count == 1 ? "" : $", and {lost.Count - 1} more")}.";
 
     private static string TakeItOff(List<(string Column, string Type, string Value, int Row)> lost) => $"Take the offset off the value{(lost.Count == 1 ? "" : "s")}.";
 

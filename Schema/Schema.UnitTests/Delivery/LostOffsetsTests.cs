@@ -120,8 +120,8 @@ public class LostOffsetsTests
     [TestCase(Platform.SqlServer, "Src.n.value(N'(c)[1]','NVARCHAR(50)') AS [at]", "DATETIME2", "the offset is left out")]
     [TestCase(Platform.SqlServer, "[at] NVARCHAR(50)", "DATETIMEOFFSET", null)]
     [TestCase(Platform.SqlServer, "[at] NVARCHAR(50)", "NVARCHAR(50)", null)]
-    [TestCase(Platform.PostgreSQL, "(elem ->> 'at')::timestamp with time zone AS \"at\"", "timestamp(0)", "what is stored is that moment in the session's time zone")]
-    [TestCase(Platform.PostgreSQL, "\"at\" timestamp(3) with time zone PATH 'c'", "timestamp without time zone", "what is stored is that moment in the session's time zone")]
+    [TestCase(Platform.PostgreSQL, "(elem ->> 'at')::timestamp with time zone AS \"at\"", "timestamp(0)", "what is stored is that moment in the deploying session's time zone")]
+    [TestCase(Platform.PostgreSQL, "\"at\" timestamp(3) with time zone PATH 'c'", "timestamp without time zone", "A session in UTC stores a UTC time as written")]
     [TestCase(Platform.PostgreSQL, "(elem ->> 'at')::timestamptz AS \"at\"", "timestamptz", null)]
     [TestCase(Platform.PostgreSQL, "(elem ->> 'at')::timestamptz AS \"at\"", "text", null)]
     public void AScriptFromAColumnWithAZone_IsWarnedOf_WhereTheTargetHoldsNone(Platform platform, string statements, string target, string said)
@@ -132,6 +132,9 @@ public class LostOffsetsTests
 
         Assert.That(problem, Is.Null);
         Assert.That(warning, said == null ? Is.Null : Does.Contain(said));
-        Assert.That(LostOffsets.InScript(platform, null, "s", "t", declared, statements, """[{"at":"2026-12-31T10:00:00+00:00"}]""", false).Warning, Is.Null);
+        foreach (var utc in new[] { "+00:00", "Z" })
+            Assert.That(LostOffsets.InScript(platform, null, "s", "t", declared, statements, $$"""[{"at":"2026-12-31T10:00:00{{utc}}"}]""", false).Warning,
+                said != null && platform == Platform.PostgreSQL ? Does.Contain(said) : Is.Null, utc);
+        Assert.That(LostOffsets.InScript(platform, null, "s", "t", declared, statements, """[{"at":"2026-12-31T10:00:00"}]""", false).Warning, Is.Null);
     }
 }
