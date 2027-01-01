@@ -41,6 +41,22 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
     }
 
     [Test]
+    public void AnOffsetForADatetime_ThatTheServerLeavesOut_IsRefused()
+    {
+        if (!Scalar("SELECT VERSION()").ToString()!.Contains("MariaDB")) Assert.Ignore("MariaDB leaves it out in every version, MySQL before 8.0.19 only.");
+        WritePackage("");
+        WriteFile("Tables", "row.json", """
+            { "Name": "nsd_row", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "DATETIME", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "Insert/Update" } }
+            """);
+        WriteFile("", "row.tabledata", """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
+
+        Assert.That(Deploy(expectSuccess: false, deliverData: true).Log, Has.Some.Contains("The refused row: id = 1, row 1 of 1, column at."));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Row}"), Is.Zero);
+    }
+
+    [Test]
     public void ACharacterTheColumnsCharacterSetLacks_IsRefusedByName([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values("latin1", "utf8")] string characterSet)
     {
         WritePackage("");

@@ -145,23 +145,27 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
     }
 
     [Test]
-    public void AnOffset_ForADatetime_IsRefusedWhereTheServerWouldLeaveItOut_AndReadAsTheServerReadsItElsewhere([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType)
+    public void AnOffset_ForADatetime_IsRefusedWhereTheServerWouldLeaveItOut_AndReadAsTheServerReadsItElsewhere([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool storedWithoutIt)
     {
         WritePackage("");
-        WriteTimes("DATETIME", mergeType, """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
+        WriteTimes("DATETIME", mergeType, """[ { "id": 1, "at": "2026-12-31 10:00:00" }, { "id": 2, "at": "2026-12-31 10:00:00" } ]""");
+        if (storedWithoutIt) Deploy(deliverData: true);
+        WriteFile("", "row.tabledata", """[ { "id": 1, "at": "2026-12-31 10:00:00" }, { "id": 2, "at": "2026-12-31T10:00:00+01:00" } ]""");
         if (Platform != Schema.Domain.Platform.MariaDb &&
             Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019)
         {
             // MySQL reads an offset from 8.0.19 on, and stores what the clock of the session's zone shows then.
             Deploy(deliverData: true);
-            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = CONVERT_TZ('2026-12-31 09:00:00', '+00:00', @@GLOBAL.time_zone)"), Is.EqualTo(1));
+            var stored = storedWithoutIt && mergeType == "Insert" ? "'2026-12-31 10:00:00'" : "CONVERT_TZ('2026-12-31 09:00:00', '+00:00', @@GLOBAL.time_zone)";
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND at = {stored}"), Is.EqualTo(1));
             return;
         }
 
+        // The server leaves it out of a comparison too, so the stored row looks the same as the file's.
         var run = Deploy(expectSuccess: false, deliverData: true);
 
-        Assert.That(run.Log, Has.Some.Contains("The refused row: id = 1, row 1 of 1, column at."));
-        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero);
+        Assert.That(run.Log, Has.Some.Contains("would leave out the offset of '2026-12-31T10:00:00+01:00'").And.Contains("The refused row: id = 2, row 2 of 2, column at."));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(storedWithoutIt ? 2 : 0));
     }
 
     private const string ColumnsOfOtherForms = """

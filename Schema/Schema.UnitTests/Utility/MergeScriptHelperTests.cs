@@ -3462,7 +3462,7 @@ public class MergeScriptHelperTests
         List<MergeScriptHelper.MySqlColumnInfo> columns = [new() { Name = "s", DataType = "varchar", Ordinal = 1 }, new() { Name = "at", DataType = "timestamp", Ordinal = 7 }];
         var rows = $$"""[{"s": "{{value}}", "at": "{{value}}"}, {"s": null, "at": null}]""";
 
-        var (data, read) = MergeScriptHelper.TimesInUtcMySql(rows, columns);
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql(rows, columns, () => throw new AssertionException("the version is not needed"));
 
         Assert.That(data, Is.EqualTo(utc == null ? rows : $$"""[{"s": "{{value}}", "at": "{{utc}}", "_ss_utc_7": 1}, {"s": null, "at": null}]"""));
         Assert.That(read.Select(c => c.HasUtcMark), Is.EqualTo(new[] { false, utc != null }));
@@ -3473,11 +3473,18 @@ public class MergeScriptHelperTests
     [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31T10:00:00+01:00")]
     public void TimesInUtcMySql_TakesAZOffADatetime_AndLeavesAnOffset(string value, string written)
     {
-        var (data, read) = MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"{{value}}"}]""", [new() { Name = "at", DataType = "datetime" }]);
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"{{value}}"}]""", [new() { Name = "at", DataType = "datetime" }], () => "8.0.19");
 
         Assert.That(data, Is.EqualTo($$"""[{"at":"{{written}}"}]"""));
         Assert.That(read.Single().HasUtcMark, Is.False);
     }
+
+    [TestCase("8.0.18")]
+    [TestCase("5.7.44-log")]
+    [TestCase("11.4.2-MariaDB-ubu2404")]
+    public void TimesInUtcMySql_RefusesAnOffsetForADatetime_WhereTheServerLeavesItOut(string serverVersion) =>
+        Assert.That(() => MergeScriptHelper.TimesInUtcMySql("""[{"at":null},{"at":"2026-12-31T10:00:00+01:00"}]""", [new() { Name = "at", DataType = "datetime" }], () => serverVersion),
+            Throws.InvalidOperationException.With.Message.Contains("'2026-12-31T10:00:00+01:00'"));
 
     // A script kept from a failed delivery is rebuilt for the server it runs on, where that reads rows another way.
     [Test]
