@@ -119,6 +119,8 @@ internal static class GeneratedScriptContent
             var ownStatements = statements.ToString(at, next - at);
             var (schema, table) = FilledTable(platform, ownStatements);
             var needs = table == null ? RowNeeds.None() : RowNeeds.OnServer(platform, command, schema, table, () => MatchedColumns(platform, command, schema, table, ownStatements));
+            // Whether a key can be NULL is known from the server, or from the table's file when the run has yet to create it.
+            var knowsTheKey = needs.Exists || needs.NotNull.Count > 0;
             if (preview && command != null && table != null && !needs.Exists)
             {
                 var compared = MatchedInScript(platform, ownStatements);
@@ -128,13 +130,14 @@ internal static class GeneratedScriptContent
                                  "which columns its rows are matched by. The deploy checks it.";
                 if (declared == null && !warnings.Contains(notChecked)) warnings.Add(notChecked);
                 needs = declared ?? needs;
+                knowsTheKey |= declared != null;
             }
             if (needs.Exists && MatchColumnTypes.Problem(platform, MatchedInScript(platform, ownStatements), MatchColumnTypes.OnServer(platform, command, schema, table)) is { } unmatchable)
                 throw new DataException($"{source} is not delivered: {unmatchable} No row was changed.");
             if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)
                 throw new DataException($"{source} {keyless} No row was changed.");
             // A row that has to have its key is the check above. A key the table cannot be asked about is left to the server.
-            if ((needs.Exists || needs.NotNull.Count > 0) &&
+            if (knowsTheKey &&
                 DeliveredContent.NullKeyProblem(content, isXml, MatchedByEquals(platform, ownStatements).Except(needs.NotNull, StringComparer.OrdinalIgnoreCase)) is { } unmatched)
                 throw new DataException($"{source} {unmatched} No row was changed. Generate the script again with this release's DataTongs.");
             if (needs.Exists && table != null) filled.Add((source, schema, table, needs, content, isXml, ownStatements));

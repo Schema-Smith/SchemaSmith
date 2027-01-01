@@ -192,6 +192,30 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Deliver(true, mergeType, "id", Rows.Edited("\"id\":null", "\"id\":9").Edited("\"w\":7", "\"w\":9"), whatIf: whatIf, edit: ComparedWithEquals);
     }
 
+    // No column of the table is NOT NULL. Its file says so, and the preview knows from it what the deploy will find.
+    [Test]
+    public void AnEarlierScript_ForATableTheRunCreates_IsRefusedByThePreviewToo_WhereARowsKeyIsNull([Values("Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        void Write(string rows, bool expectSuccess)
+        {
+            DeployTheTable();
+            Deliver(true, mergeType, "id", rows, expectSuccess: expectSuccess, whatIf: true, edit: ComparedWithEquals);
+            Exec(DropSql("t"));
+            WriteFile("Tables", "t.json", $$"""
+                { {{Identity("t")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": true }, { "Name": "w", "DataType": "INT", "Nullable": true }, { "Name": "x", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "ux_nkd_w", "Unique": true, "IndexColumns": "w" } ] }
+                """);
+        }
+
+        Write(Rows.Edited("\"id\":null", "\"id\":9").Edited("\"w\":7", "\"w\":9"), expectSuccess: true);
+        Assert.That(Deploy(whatIf: true).Log.Where(l => l != null), Has.None.Contains("for 'id'"), "every row has its key");
+
+        Write(Rows, expectSuccess: false);
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Deploy(expectSuccess: false, whatIf: whatIf).Log.Where(l => l != null),
+                Has.Some.Contains("has no value for 'id' (missing or null) in row 3, and the script finds a row by that column with a plain ="), $"preview: {whatIf}");
+    }
+
     // The script of a release before this one is the same but for its check of two rows with one key: that one does not see this.
     [Test]
     public void ARowOfAScript_ThatMatchesDifferentRowsOfTheTable_IsRefused([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool oneIsAsInTheData)
