@@ -154,7 +154,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: Unit Tests
@@ -351,7 +351,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: SQL Server Integration Tests
@@ -440,7 +440,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: PostgreSQL ${{ matrix.pg }} Integration Tests
@@ -527,7 +527,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: MySQL ${{ matrix.mysql }} Integration Tests
@@ -625,7 +625,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: MariaDB ${{ matrix.mariadb }} Integration Tests
@@ -704,7 +704,7 @@ jobs:
           retention-days: 7
 
       - name: Test Summary
-        uses: dorny/test-reporter@d1b5dff021aa968b288b02285a8bf47471c5928a # v3.2.0
+        uses: dorny/test-reporter@14de1c42f731ff496d1e7aab59552145f4d84f13 # v3.3.3
         if: ${{ !cancelled() && hashFiles('TestResults/*.trx') != '' }}
         with:
           name: ${{ matrix.engine }} ${{ matrix.version }} lower_case_table_names=1 Integration Tests
