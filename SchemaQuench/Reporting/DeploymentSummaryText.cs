@@ -407,9 +407,10 @@ public static class DeploymentSummaryText
         lines.Add($"- DestructiveChangePolicy: {destructive.Policy}");
         foreach (var change in destructive.Changes)
         {
+            var made = change.Outcome is not (DestructiveLog.NotApplied or DestructiveLog.Unknown);
             var what = change.Kind switch
             {
-                "tableDrop" => string.IsNullOrEmpty(change.Detail) ? "table dropped" : $"table handed to the drop hook {change.Detail}", "columnDrop" => "column dropped", "policyDrop" => "policy dropped", "typeChange" => "type change", "columnReplaced" => "column replaced",
+                "tableDrop" => string.IsNullOrEmpty(change.Detail) ? made ? "table dropped" : "table drop" : $"table handed to the drop hook {change.Detail}", "columnDrop" => made ? "column dropped" : "column drop", "policyDrop" => "policy dropped", "typeChange" => "type change", "columnReplaced" => "column replaced",
                 _ => change.Kind,
             };
             var rows = change.EstimatedRows is { } n ? $", about {DestructiveLog.Rows(n)}" : "";

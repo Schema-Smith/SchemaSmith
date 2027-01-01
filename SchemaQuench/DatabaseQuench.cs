@@ -256,6 +256,7 @@ public partial class DatabaseQuench
     private bool _muteServerMessages;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
     private bool _auditUnread;
+    private bool _modifiedTablesUnfinished;
     private string _auditRemedy;
     // The audit's highest Id when the work unit started: this run's rows are the ones above it in its own session.
     private long? _auditWatermark;
@@ -1948,7 +1949,10 @@ CALL ""SchemaSmith"".""ModifiedTableQuench""(p_DropUnknownIndexes := {SqlFlag(_d
         }
 
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Modified Tables"), ReadsTheParsedTables(tableCommand.CommandText));
+        // While it is set, the drain asks the catalog which of the recorded drops were made.
+        _modifiedTablesUnfinished = !_whatIfOnly;
         ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);
+        _modifiedTablesUnfinished = false;
         _debugFileLocation = "";
         RunDeferredOnlineWork(tableCommand);
     }
@@ -3473,6 +3477,8 @@ ORDER BY po.ObjectName"
         // One spelling of objectName in every section, the package's, whichever procedure wrote the row.
         var rows = DestructiveLog.OfOneStep(ObjectNameSpelling.WithPreviewRenames(_product.Platform,
             read.Select(r => ObjectNameSpelling.ForPackage(_product.Platform, r, _databaseName)).ToList()));
+        if (_modifiedTablesUnfinished)
+            rows = DestructiveLog.OfAFailedStep(_product.Platform, _databaseName, rows, new DroppedObjectCheck(auditCmd, _product.Platform).StillThere);
         foreach (var r in rows) ChangeAudit.Record(r, AuditTarget);
         foreach (var line in DowngradeLog.Lines(_product.Platform, rows)) SafeProgressLog(line);
         foreach (var (warn, line) in DestructiveLog.Lines(LogPrefix, rows))
