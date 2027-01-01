@@ -355,6 +355,7 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         DeployedPAndC();
         WriteP("b");
         WriteC("b");
+        ThePreviewRefusesNothing();
 
         // Red before: the deploy failed. The index step kept the old unique key (the child's key still needed a), the
         // foreign-key step dropped the child's key, and its add on b failed for want of an index: the child had no key.
@@ -378,6 +379,7 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         // b has no index, and the package declares none.
         WriteC("b");
 
+        ThePreviewRefuses($"{C}.{CKey}", "as declared");
         // Red before: the key was dropped and its add failed (no index on b), so the child had no key.
         var run = Deploy(expectSuccess: false);
         // A server that requires a whole primary or unique key (MySQL 8.4's setting) says that instead.
@@ -404,6 +406,7 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         DeployedPAndC(nonUniqueColumn: "b");
         WriteC("b");
 
+        ThePreviewRefuses($"{C}.{CKey}", "restrict_fk_on_non_standard_key");
         // Red before: the key was dropped and its add refused (6125), so the child had no key.
         var run = Deploy(expectSuccess: false);
 
@@ -429,6 +432,116 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
     }
 
     protected static bool IsOn(string value) => value != null && (value == "1" || value.Equals("ON", StringComparison.OrdinalIgnoreCase));
+
+    // ----- What the deploy refuses, its preview refuses -----
+
+    private void ThePreviewRefuses(string name, string why)
+    {
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Failure, Is.Not.Null, "the preview fails as the deploy does" + Why(preview));
+            Assert.That(preview.Audit.Where(r => r.Action == "wouldRefuse").Select(r => r.ObjectName), Is.EqualTo(new[] { name }), preview.DescribeAudit());
+            Assert.That(preview.Log.Any(l => l != null && l.StartsWith("WARN") && l.Contains("Would refuse") && l.Contains(name) && l.Contains(why)), Is.True, "the log says why" + Why(preview));
+        });
+    }
+
+    private void ThePreviewRefusesNothing()
+    {
+        var preview = Deploy(whatIf: true);
+        Assert.That(preview.Audit.Where(r => r.Action == "wouldRefuse"), Is.Empty, preview.DescribeAudit());
+    }
+
+    private void WriteTypedPair(string type, string onlineApply = "Off", bool keyDeclared = true, bool rebuildChild = false)
+    {
+        WriteFile("Tables", P + ".json", $$"""
+            { "Name": "{{P}}", "OnlineApply": "{{onlineApply}}", "Columns": [ { "Name": "id", "DataType": "{{type}}", "Nullable": false } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }
+            """);
+        WriteFile("Tables", C + ".json", $$"""
+            { "Name": "{{C}}", "OnlineApply": "{{onlineApply}}", "RebuildPolicy": { "Mode": "{{(rebuildChild ? "ALWAYS" : "NEVER")}}" },
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "pid", "DataType": "{{type}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ]
+              {{(keyDeclared ? $$""", "ForeignKeys": [ { "Name": "{{CKey}}", "Columns": "pid", "RelatedTable": "{{P}}", "RelatedColumns": "id" } ]""" : "")}} }
+            """);
+    }
+
+    [Test]
+    public void ATypeChangeUnderAKeyThePackageDoesNotDeclare_IsRefusedByThePreviewToo()
+    {
+        WritePackage("");
+        WriteTypedPair("INT", keyDeclared: false);
+        Deploy();
+        Exec($"ALTER TABLE {Q(C)} ADD CONSTRAINT {CKey} FOREIGN KEY (pid) REFERENCES {Q(P)} (id)");
+        WriteTypedPair("BIGINT", keyDeclared: false);
+
+        ThePreviewRefuses($"{C}.{CKey}", "is not in the package");
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(run.Failure, Is.Not.Null, Why(run));
+            Assert.That(ForeignKeyCount(C, CKey), Is.EqualTo(1), "the key is still there");
+        });
+    }
+
+    // The rebuild of the child takes the key along, so nothing is left to refuse.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATypeChangeUnderAKeyTheDeployGetsOutOfTheWay_IsRefusedByNeither(bool byARebuild)
+    {
+        WritePackage("");
+        WriteTypedPair("INT");
+        Deploy();
+        WriteTypedPair("BIGINT", keyDeclared: !byARebuild, rebuildChild: byARebuild);
+
+        ThePreviewRefusesNothing();
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ForeignKeyCount(C, CKey), Is.EqualTo(byARebuild ? 0 : 1), Why(run));
+            Assert.That(Scalar($"SELECT DATA_TYPE FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{MainDb}' AND TABLE_NAME = '{P}' AND COLUMN_NAME = 'id'")?.ToString(), Is.EqualTo("bigint"));
+        });
+    }
+
+    [Test]
+    public void OnlineApplyRequire_AKeyColumnThatCannotChangeOnline_IsRefusedByThePreviewAsByTheDeploy()
+    {
+        WritePackage("");
+        WriteTypedPair("INT", "Require");
+        Deploy();
+        WriteTypedPair("BIGINT", "Require");
+
+        if (TakesAKeyColumnChangeOnline)
+        {
+            ThePreviewRefusesNothing();
+            Deploy();
+            return;
+        }
+        ThePreviewRefuses($"{C}.pid", "OnlineApply is Require");
+        Assert.That(Deploy(expectSuccess: false).Failure, Is.Not.Null);
+    }
+
+    /// <summary>MariaDB 11.2 and later copy a table without a lock.</summary>
+    protected abstract bool TakesAKeyColumnChangeOnline { get; }
+
+    [Test]
+    public void AKeyOnARenamedColumn_IsRefusedByNeither()
+    {
+        DeployedPAndC();
+        WriteFile("Tables", P + ".json", $$"""
+            { "Name": "{{P}}",
+              "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "a2", "OldName": "a", "DataType": "INT", "Nullable": false }, { "Name": "b", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" }, { "Name": "{{PUnique}}", "Unique": true, "IndexColumns": "a2" } ] }
+            """);
+        WriteC("a2");
+
+        ThePreviewRefusesNothing();
+        Deploy();
+
+        Assert.That(ReferencedColumn(C, CKey), Is.EqualTo("a2"));
+    }
 
     // ----- One refusal among several changes -----
 

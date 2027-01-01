@@ -226,7 +226,7 @@ BEGIN
     -- MySQL 8.4 takes a key only on a whole primary or unique key while restrict_fk_on_non_standard_key is on. The setting is
     -- named only inside a prepared statement: a server without it would refuse to create this procedure.
     SET @ss_fk_strict := 0;
-    IF p_WhatIf = 0 AND VERSION() NOT LIKE '%MariaDB%' THEN
+    IF VERSION() NOT LIKE '%MariaDB%' THEN
         BEGIN
             DECLARE EXIT HANDLER FOR SQLEXCEPTION SET @ss_fk_strict := 0;
             PREPARE ss_fk_strict_stmt FROM 'SET @ss_fk_strict := @@SESSION.restrict_fk_on_non_standard_key';
@@ -262,8 +262,7 @@ BEGIN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), @ss_fk_audit, ' as declared: ',
                                             @ss_fk_breaking, ' row(s) have no matching row in the referenced table; the key as it is stays'));
-        ELSEIF p_WhatIf = 0 THEN
-            -- Under WhatIf the index step changed nothing, so the referenced table's indexes are not yet what this run makes them.
+        ELSE
             SET v_FkRefSchemaCi = (SELECT RefSchema FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
             SET v_FkRefTableCi = (SELECT RefTable FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
             SET v_FkRefSchemaKey = (SELECT RefSchemaKey FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
@@ -284,16 +283,31 @@ BEGIN
                               WHERE IF(v_FkStrict = 1,
                                        x.NonUnique = 0 AND CAST(LOWER(x.Cols) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
                                        CAST(LEFT(CONCAT(LOWER(x.Cols), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY) = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)));
+            -- A preview's index step built nothing, so an index the package declares serves as well as one that is there. Of a
+            -- table this template does not declare, or one with a column to add or rename, it cannot say what the run leaves.
+            IF v_FkReady = 0 AND p_WhatIf = 1 THEN
+                SET v_FkReady = IF(v_FkRefSchemaKey <> v_DbKey
+                                   OR NOT EXISTS (SELECT 1 FROM _SchemaSmith_Tables t WHERE t.TableKey = v_FkRefTableKey)
+                                   OR EXISTS (SELECT 1 FROM _SchemaSmith_Columns c WHERE c.TableKey = v_FkRefTableKey AND c.NewColumn = 1), 1, 0);
+            END IF;
+            IF v_FkReady = 0 AND p_WhatIf = 1 THEN
+                SET v_FkReady = (SELECT COUNT(*) FROM _SchemaSmith_Indexes i
+                                  WHERE i.TableKey = v_FkRefTableKey
+                                    AND IF(v_FkStrict = 1,
+                                           (i.IsPrimaryKey = 1 OR i.IsUnique = 1) AND CAST(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
+                                           CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY)
+                                               = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)));
+            END IF;
             IF v_FkReady = 0 THEN
                 -- The index step can have held back the swap that builds it: a foreign key on the old columns stopped it (1553),
                 -- and when that key is this one, the swap can run once its old form is dropped below.
-                SET v_FkHeld = (SELECT COUNT(*) FROM _SchemaSmith_HeldIndexSwaps h
+                SET v_FkHeld = IF(p_WhatIf = 1, 0, (SELECT COUNT(*) FROM _SchemaSmith_HeldIndexSwaps h
                                   JOIN _SchemaSmith_Indexes i ON i.TableKey = h.TableKey AND i.IndexKey = h.IndexKey
                                  WHERE h.DbKey = v_DbKey AND v_FkRefSchemaKey = v_DbKey AND h.TableKey = v_FkRefTableKey
                                    AND IF(v_FkStrict = 1,
                                           i.IsUnique = 1 AND CAST(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)) AS BINARY) = CAST(LOWER(v_FkRefColumns) AS BINARY),
                                           CAST(LEFT(CONCAT(LOWER(SchemaSmith_NormalizeIndexColumns(i.CompareColumns)), ','), CHAR_LENGTH(v_FkRefColumns) + 1) AS BINARY)
-                                              = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY)));
+                                              = CAST(CONCAT(LOWER(v_FkRefColumns), ',') AS BINARY))));
                 IF v_FkHeld > 0 THEN
                     UPDATE _SchemaSmith_ModifiedFKs
                        SET HeldTableKey = v_FkRefTableKey,
@@ -309,13 +323,17 @@ BEGIN
                     SET @ss_fk_refused := @ss_fk_refused + 1;
                     UPDATE _SchemaSmith_ModifiedFKs SET Refused = 1 WHERE TableName = v_FkTableName AND ConstraintName = v_FkConstraintName;
                     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                    VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', CONVERT(@ss_fk_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci, ' as declared: ',
+                    VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), CONVERT(@ss_fk_audit USING utf8mb4) COLLATE utf8mb4_unicode_ci, ' as declared: ',
                                                     CONVERT(v_FkRefSchemaCi USING utf8mb4) COLLATE utf8mb4_unicode_ci, '.',
                                                     CONVERT(v_FkRefTableCi USING utf8mb4) COLLATE utf8mb4_unicode_ci,
                                                     IF(v_FkStrict = 1, ' has no primary or unique key on exactly (', ' has no index that begins with ('),
                                                     CONVERT(v_FkRefColumns USING utf8mb4) COLLATE utf8mb4_unicode_ci,
                                                     IF(v_FkStrict = 1, '), which this server requires while restrict_fk_on_non_standard_key is on', ')'),
                                                     '; the key as it is stays'));
+                    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                    SELECT CONNECTION_ID(), 'foreignKey', @ss_fk_audit, 'wouldRefuse',
+                           IF(v_FkStrict = 1, 'The referenced columns have no primary or unique key of their own, which this server requires', 'No index begins with the referenced columns')
+                      FROM (SELECT 1) one WHERE p_WhatIf = 1;
                 END IF;
             END IF;
         END IF;

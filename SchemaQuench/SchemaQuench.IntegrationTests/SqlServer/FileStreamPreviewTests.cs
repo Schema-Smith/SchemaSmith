@@ -1,5 +1,8 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System.Collections.Generic;
+using System.Linq;
+using Microsoft.Data.SqlClient;
 using NUnit.Framework;
 using Schema.Domain;
 using SchemaQuench.IntegrationTests.Shared;
@@ -28,6 +31,9 @@ public class FileStreamPreviewTests : ObjectScriptDeployFixture
     [TestCase("UNIQUEIDENTIFIER ROWGUIDCOL", 0, 1, "[g], [h]", 1)]
     public void ANewTable_IsJudgedFromItsDeclaration(string type, int nullable, int uniqueConstraint, string key, int refused)
     {
+        var messages = new List<string>();
+        void Collect(object sender, SqlInfoMessageEventArgs e) => messages.Add(e.Message);
+        ((SqlConnection)Connection).InfoMessage += Collect;
         var rows = Scalar($"""
             SET NOCOUNT ON
             IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
@@ -45,7 +51,12 @@ public class FileStreamPreviewTests : ObjectScriptDeployFixture
             DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID
             SELECT @n
             """);
+        ((SqlConnection)Connection).InfoMessage -= Collect;
 
-        Assert.That(rows, Is.EqualTo(refused));
+        Assert.Multiple(() =>
+        {
+            Assert.That(rows, Is.EqualTo(refused));
+            Assert.That(messages.Count(m => m.Contains("WARNING: Would refuse [dbo].[fsp_t].[doc]")), Is.EqualTo(refused), "the log says so: " + string.Join(" | ", messages));
+        });
     }
 }
