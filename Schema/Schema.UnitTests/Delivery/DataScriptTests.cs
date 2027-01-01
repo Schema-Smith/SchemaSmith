@@ -224,7 +224,20 @@ public class DataScriptTests
 
         var told = DataScript.ErrorOf(server, platform, ["SELECT 1;", $"UPDATE x SET y = CAST('two rows of the data have the same key' AS DECIMAL); {inserts}"]);
 
-        Assert.That(told.Message, Is.EqualTo($"Two rows of the data would change the same row of {table}."));
+        Assert.That(told.Message, Is.EqualTo($"Two rows of the data would change the same row of {table}. Name match columns that tell the rows apart, or give the table the rows of that key that the file has."));
+        Assert.That(told.InnerException, Is.SameAs(server));
+    }
+
+    // These servers say it themselves, and not what to do about it.
+    [TestCase(Platform.PostgreSQL, "21000: two rows of the data would change the same row of \"public\".\"t\"")]
+    [TestCase(Platform.SqlServer, "Two rows of the data would change the same row of [dbo].[t].")]
+    public void ErrorOf_SaysWhatToDoAboutTwoRowsWithOneKey(Platform platform, string message)
+    {
+        var server = new ServerException(message);
+
+        var told = DataScript.ErrorOf(server, platform, ["SELECT 1;"]);
+
+        Assert.That(told.Message, Does.StartWith(message).And.EndWith(". Name match columns that tell the rows apart, or give the table the rows of that key that the file has."));
         Assert.That(told.InnerException, Is.SameAs(server));
     }
 

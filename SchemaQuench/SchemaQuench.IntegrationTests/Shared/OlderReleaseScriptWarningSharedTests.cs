@@ -45,7 +45,7 @@ public abstract class OlderReleaseScriptWarningSharedTests : ObjectScriptDeployF
         Create(index);
 
         Assert.That(Warned(whatIf: true), Has.One.Contains("Populate dt.sql is delivered by a script that DataTongs 2026.12.0 or earlier wrote. It finds a row of `dt` only by a primary key or a unique index"), "preview");
-        Assert.That(Warned(whatIf: false), Has.Length.EqualTo(1), "deploy");
+        Assert.That(Warned(whatIf: false), Has.One.Contains("   Templates/Main/Table Data/Populate dt.sql: "), "deploy, which names the script by its place in the package");
 
         Exec($"UPDATE `{MainDb}`.dt SET n = 0 WHERE id = 1");
         Deploy(deliverData: true);

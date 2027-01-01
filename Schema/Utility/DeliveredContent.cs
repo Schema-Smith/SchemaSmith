@@ -215,8 +215,8 @@ internal static class DeliveredContent
     /// table's rows such a row is, nothing says. Two rows of one key change none of them where the table holds the row, and are refused where it does not.
     /// </summary>
     /// <param name="held">The keys that several rows of the table have, which differ from each other in a delivered column.</param>
-    /// <returns><c>Alone</c>: no other key of the file is in it twice.</returns>
-    internal static (string Content, string Warning, bool Alone)? WithRowsTwice(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    /// <returns><c>Alone</c>: no other key of the file is in it twice. <c>Keys</c>: those of the rows written twice.</returns>
+    internal static (string Content, string Warning, bool Alone, List<object[]> Keys)? WithRowsTwice(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
     {
         if (held.Count == 0) return null;
         var delivered = ByHeldKey(RowsOf(content, isXml), columns, held);
@@ -229,7 +229,14 @@ internal static class DeliveredContent
         return (isXml
                 ? $"<rows>{string.Concat(XmlRows(content).SelectMany((r, i) => Enumerable.Repeat(r.ToString(SaveOptions.DisableFormatting), twice.Contains(i) ? 2 : 1)))}</rows>"
                 : MergeScriptHelper.JsonArrayOf(MergeScriptHelper.SplitJsonArrayRows(JsonText.Minify(content.TrimStart('\uFEFF').Trim())).SelectMany((r, i) => Enumerable.Repeat(r, twice.Contains(i) ? 2 : 1))),
-            warning, !RepeatsAKey(content, isXml, columns));
+            warning, !RepeatsAKey(content, isXml, columns), [.. several.Select(h => h.Key)]);
+    }
+
+    /// <summary>The keys of <paramref name="held"/> that are not among <paramref name="keys"/>.</summary>
+    internal static List<(object[] Key, long Rows)> WithoutKeys(IEnumerable<(object[] Key, long Rows)> held, IEnumerable<object[]> keys)
+    {
+        var without = keys.Select(StoredKey).ToHashSet(StringComparer.Ordinal);
+        return [.. held.Where(h => !without.Contains(StoredKey(h.Key)))];
     }
 
     private static string Shown(object value) => value switch
@@ -265,7 +272,7 @@ internal static class DeliveredContent
         decimal.TryParse(value, NumberStyles.Float, CultureInfo.InvariantCulture, out var number) ? number.ToString("G29", CultureInfo.InvariantCulture) : value;
 
     // Without case, accents, width and trailing spaces.
-    private static string Folded(string value) =>
+    internal static string Folded(string value) =>
         string.Concat(Number(value).Replace("\u00DF", "ss", StringComparison.Ordinal).Normalize(System.Text.NormalizationForm.FormKD)
             .Where(c => CharUnicodeInfo.GetUnicodeCategory(c) is not (UnicodeCategory.NonSpacingMark or UnicodeCategory.Control or UnicodeCategory.Format))).ToUpperInvariant().TrimEnd();
 

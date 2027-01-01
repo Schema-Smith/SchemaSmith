@@ -95,9 +95,15 @@ public static class DataScript
         if (command.Connection is not { State: not ConnectionState.Open }) GeneratedScriptContent.EndFailedMerge(command, platform, batches);
     }
 
-    /// <summary>The error to report for a script that failed: the refusal of two rows with one key in words, where MySQL and MariaDB can only report a number that does not convert.</summary>
+    /// <summary>The error to report for a script that failed: a refusal in words, where MySQL and MariaDB can only report a number that does not convert, and for two rows with one key what to do about them.</summary>
     /// <param name="error">What the server or the driver threw.</param>
     /// <param name="platform">The target's platform.</param>
     /// <param name="batches">The script's batches.</param>
-    public static Exception ErrorOf(Exception error, Platform platform, IReadOnlyCollection<string> batches) => MergeScriptHelper.InOwnWords(error, platform, batches);
+    public static Exception ErrorOf(Exception error, Platform platform, IReadOnlyCollection<string> batches)
+    {
+        var told = MergeScriptHelper.InOwnWords(error, platform, batches);
+        return told is System.Data.Common.DbException or InvalidOperationException && told.Message.Contains(MergeScriptHelper.TwoRows, StringComparison.OrdinalIgnoreCase)
+            ? new InvalidOperationException($"{told.Message.TrimEnd().TrimEnd('.')}.{MergeScriptHelper.TellThemApart}", error)
+            : told;
+    }
 }

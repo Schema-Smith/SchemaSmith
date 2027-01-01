@@ -243,14 +243,17 @@ public class DataDeliveryProcessor : IDataDelivery
                     }
                     if (Deletes(delivery) && needs.EmptyRowsWarning(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name, content, IsXml(delivery)) is { } emptied)
                         (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {emptied}");
-                    if (Deletes(delivery) && MoreRowsWarning(context, table, delivery, needs, content) is { } kept)
-                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {kept}");
+                    var (repeated, heldTwice) = KeysHeldTwice(context, table, delivery, needs);
                     var oneForSeveral = "";
-                    if (OneRowForSeveral(context, table, delivery, needs, content) is { } several)
+                    var several = OneRowForSeveral(context, table, delivery, needs, content, repeated, heldTwice);
+                    // A key that is warned of for its one row is not warned of again for its delete.
+                    if (Deletes(delivery) && DeliveredContent.MoreRowsThanTheFile([content], IsXml(delivery), repeated, several == null ? heldTwice : DeliveredContent.WithoutKeys(heldTwice, several.Value.Keys)) is { } kept)
+                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {kept}");
+                    if (several != null)
                     {
-                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {several.Warning}");
-                        content = several.Content;
-                        oneForSeveral = several.Alone ? "One row of the data would change several rows of" : "One row of the data would change several rows, or two rows the same row, of";
+                        (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {several.Value.Warning}");
+                        content = several.Value.Content;
+                        oneForSeveral = several.Value.Alone ? "One row of the data would change several rows of" : "One row of the data would change several rows, or two rows the same row, of";
                     }
                     if (gateTokenPlatform.GetBasePlatform() == Platform.SqlServer && !IsXml(delivery)) content = ContentKeys.WithoutBase64LineBreaks(content, types.Binary);
                     content = WithJsonStrings(context, table, delivery, content);
@@ -534,6 +537,8 @@ public class DataDeliveryProcessor : IDataDelivery
 
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
+    private static bool Updates(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase);
+
     private static bool Deletes(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase);
 
     private static string MatchProblem(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, bool onServer)
@@ -548,22 +553,23 @@ public class DataDeliveryProcessor : IDataDelivery
     }
 
     // For an update. Rows of the table that are the same in every delivered column are still updated together.
-    private static (string Content, string Warning, bool Alone)? OneRowForSeveral(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content)
+    private static (string Content, string Warning, bool Alone, List<object[]> Keys)? OneRowForSeveral(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content,
+        List<string> columns, List<(object[] Key, long Rows)> heldTwice)
     {
-        if (context.Command == null || !(delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase) || MatchedBy(context, table, delivery, needs) is not { } keys) return null;
+        if (!Updates(delivery) || !DeliveredContent.NamesSeveralRows(content, IsXml(delivery), columns, heldTwice)) return null;
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
         var schemaOrDb = GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName);
-        var columns = RowNeeds.Columns(keys, platform);
-        if (!DeliveredContent.NamesSeveralRows(content, IsXml(delivery), columns, needs.KeysOfSeveralRows(platform, context.Command, schemaOrDb, table.Name, columns, delivery.MergeUpdateDescendents))) return null;
         var updated = MergeScriptHelper.GetUpdatedColumns(platform, context.Command, schemaOrDb, table.Name, columns, IsXml(delivery) ? MergeScriptHelper.GetXmlDataKeys(content) : MergeScriptHelper.GetJsonDataKeys(content));
         return DeliveredContent.WithRowsTwice(content, IsXml(delivery), columns, needs.KeysOfSeveralRows(platform, context.Command, schemaOrDb, table.Name, columns, delivery.MergeUpdateDescendents, updated));
     }
 
-    private static string MoreRowsWarning(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string content)
+    // The match columns, and their values that more than one row of the table has. Asked once for an update and a delete: it reads the whole table.
+    private static (List<string> Columns, List<(object[] Key, long Rows)> Held) KeysHeldTwice(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs)
     {
-        if (MatchedBy(context, table, delivery, needs) is not { } keys) return null;
+        if (context.Command == null || !(Updates(delivery) || Deletes(delivery)) || MatchedBy(context, table, delivery, needs) is not { } keys) return ([], []);
         var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
-        return needs.MoreRowsWarning(platform, context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name, keys, delivery.MergeUpdateDescendents, [content], IsXml(delivery));
+        var columns = RowNeeds.Columns(keys, platform);
+        return (columns, needs.KeysOfSeveralRows(platform, context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name, columns, delivery.MergeUpdateDescendents));
     }
 
     // The match columns of a table that is there, or null where no two of its rows can have the same.

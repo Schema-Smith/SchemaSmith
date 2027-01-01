@@ -801,6 +801,8 @@ A row value that is a JSON object or array, delivered into a text column, arrive
 
 The chosen idiom is platform-specific -- `MERGE` on SQL Server and on PostgreSQL 15 and later (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` on an older PostgreSQL target), an `UPDATE`, an `INSERT ... WHERE NOT EXISTS` and a `DELETE` on MySQL and MariaDB -- but the declarative contract is the same on every platform. A row the table refuses fails the delivery on every one of them: see [Refused rows](schemaquench.md#refused-rows).
 
+Before a delivery that updates or deletes, SchemaQuench asks the table which values of the match columns more than one row has. On a large table, an index on the match columns makes that question fast.
+
 ### Content Encoding
 
 `ContentEncoding` selects how SchemaQuench shreds the `ContentFile`, and every platform accepts `Xml` -- but the reason to reach for it, and how it's actually applied, differs by engine.

@@ -460,7 +460,9 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":1,\"up\":1},{\"k\":6,\"v\":2,\"up\":3}]");
         foreach (var whatIf in new[] { true, false, false })
         {
-            Assert.That(Deploy(whatIf: whatIf, deliverData: true).Log.Where(l => l != null), Has.Some.Match("nkd_kid: .*kid.tabledata' has 1 row where k = 5, and the table has 2, which differ from each other\\."), $"preview: {whatIf}");
+            var warned = Deploy(whatIf: whatIf, deliverData: true).Log.Where(l => l != null && l.Contains("has 1 row where k = 5, and the table has 2", StringComparison.Ordinal)).ToList();
+            Assert.That(warned, Has.One.Match("nkd_kid: .*kid.tabledata' has 1 row where k = 5, and the table has 2, which differ from each other\\."), $"preview: {whatIf}");
+            Assert.That(warned, Has.Count.EqualTo(1), $"one warning for the key, also where the delivery deletes; preview: {whatIf}");
             Assert.That(new[] { Kids("k = 5 AND v = 1 AND up = 1"), Kids("k = 5 AND v = 1 AND up = 2"), Kids("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 3 }), $"preview: {whatIf}");
         }
 

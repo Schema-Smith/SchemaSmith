@@ -3512,7 +3512,7 @@ ORDER BY po.ObjectName"
 
     private void WarnOf(SqlScript script, IReadOnlyList<string> warnings)
     {
-        foreach (var warning in warnings) lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {script.LogPath}: {warning}");
+        foreach (var warning in warnings) lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {GetPackageScriptPath(script.LogPath)}: {warning}");
     }
 
     /// <summary>For a test: called while the check's own object exists, and when the check is over.</summary>
