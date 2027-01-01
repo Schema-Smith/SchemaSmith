@@ -274,7 +274,7 @@ public class MySqlScriptGuardTests
             {
                 tablesChecked++;
                 var statement = code[start.Index..].Split(';')[0];
-                if (!Regex.IsMatch(statement, @"\bPRIMARY\s+KEY\b", RegexOptions.IgnoreCase))
+                if (!CopiesAUsersTable(statement) && !Regex.IsMatch(statement, @"\bPRIMARY\s+KEY\b", RegexOptions.IgnoreCase))
                     offenders.Add($"{name}: {start.Groups[1].Value}");
             }
         }
@@ -300,7 +300,7 @@ public class MySqlScriptGuardTests
         var inScripts = WorkingTables(scripts).ToList();
         var inTools = WorkingTablesOfTheTools();
 
-        var offenders = inScripts.Concat(inTools).Where(t => !Regex.IsMatch(t.Statement, @"\bROW_FORMAT\s*=\s*DYNAMIC\b", RegexOptions.IgnoreCase))
+        var offenders = inScripts.Concat(inTools).Where(t => !CopiesAUsersTable(t.Statement) && !Regex.IsMatch(t.Statement, @"\bROW_FORMAT\s*=\s*DYNAMIC\b", RegexOptions.IgnoreCase))
             .Select(t => $"{t.Name}: {Regex.Replace(t.Statement, @"\s+", " ")[..Math.Min(110, Regex.Replace(t.Statement, @"\s+", " ").Length)]}").ToList();
 
         Assert.That(inScripts, Has.Count.GreaterThan(150), "too few working tables found in the scripts; the scan is broken");
@@ -309,6 +309,10 @@ public class MySqlScriptGuardTests
             "A working table takes the server's default row format, so a deploy fails where that is COMPACT or REDUNDANT. "
             + "Add ROW_FORMAT=DYNAMIC to its options:\n  " + string.Join("\n  ", offenders));
     }
+
+    // CREATE ... LIKE takes the key and the row format of the table it copies, which the server has accepted already.
+    private static bool CopiesAUsersTable(string statement) =>
+        Regex.IsMatch(statement, @"^CREATE\s+TEMPORARY\s+TABLE\s+\w+\s+LIKE\s+`'", RegexOptions.IgnoreCase);
 
     // PostgreSQL's temporary tables are left out by their names.
     private static List<(string Name, string Statement)> WorkingTablesOfTheTools() =>

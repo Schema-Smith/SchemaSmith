@@ -1283,6 +1283,152 @@ BEGIN
     -- counting work a rebuild does not save would fire rebuilds that cost data movement and buy nothing.
     CALL SchemaSmith_SnapshotCatalogColumns(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+
+    -- MariaDB keeps a column's own check in the column's definition, so a statement that restates the column without it
+    -- removes it. Where the setting keeps checks the package does not declare, the live one goes into the definition here,
+    -- before anything is compared, and every later pass restates it. A JSON column's automatic check is its type's.
+    IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1
+       AND (p_DropCheckConstraintsRemovedFromProduct = 0 OR EXISTS (SELECT 1 FROM _SchemaSmith_Tables WHERE COALESCE(DropCheckConstraintsRemovedFromProduct, 1) = 0)) THEN
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptOwnChecks;
+        CREATE TEMPORARY TABLE _SchemaSmith_KeptOwnChecks (
+            RowId INT NOT NULL PRIMARY KEY,
+            TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ColumnName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            Clause TEXT,
+            ScriptClause TEXT,
+            HasColumnsName TINYINT NOT NULL,
+            IsTables TINYINT NOT NULL DEFAULT 0
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        SET @v_mtDbCi = v_DbCi;
+        SET @exec_sql = CONCAT(
+            'INSERT IGNORE INTO _SchemaSmith_KeptOwnChecks (RowId, TableName, ColumnName, Clause, HasColumnsName, IsTables) ',
+            'SELECT col.RowId, CONVERT(cc.TABLE_NAME USING utf8mb4), SchemaSmith_StripBacktickWrapping(col.ColumnName), ',
+            '       SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), 1, tl.TableKey IS NOT NULL ',
+            'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+            'JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) AND t.NewTable = 0 ',
+            '                          AND (', p_DropCheckConstraintsRemovedFromProduct, ' = 0 OR COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 0) ',
+            'JOIN _SchemaSmith_Columns col ON col.TableKey = t.TableKey AND col.ColumnKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) AND col.NewColumn = 0 ',
+            'LEFT JOIN _SchemaSmith_TableLevelColumnChecks tl ON tl.TableKey = col.TableKey AND tl.ColumnKey = col.ColumnKey ',
+            'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+            '  AND (@ss_exempt_held IS NULL OR cc.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(cc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0)');
+        PREPARE stmt FROM @exec_sql;
+        EXECUTE stmt;
+        DEALLOCATE PREPARE stmt;
+
+        -- After RENAME COLUMN the check is listed under the old name and the catalog does not say whose it is. Every column it
+        -- reads carries it when it is changed: the same check twice refuses no more rows than once. Where one of them
+        -- declares a check, which may replace this one, or where two such checks read one column, it is not carried.
+        IF SchemaSmith_ServerVersionNum() >= 1005 THEN
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptStaleChecks;
+            CREATE TEMPORARY TABLE _SchemaSmith_KeptStaleChecks (
+                Id INT AUTO_INCREMENT PRIMARY KEY,
+                RowId INT NOT NULL,
+                TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                ColumnName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+                Clause TEXT,
+                IsDeclared TINYINT
+            ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+            SET @exec_sql = CONCAT(
+            'INSERT INTO _SchemaSmith_KeptStaleChecks (RowId, TableName, ConstraintName, ColumnName, Clause, IsDeclared) ',
+            'SELECT col.RowId, CONVERT(cc.TABLE_NAME USING utf8mb4), CONVERT(cc.CONSTRAINT_NAME USING utf8mb4), SchemaSmith_StripBacktickWrapping(col.ColumnName), ',
+            '       SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), TRIM(COALESCE(col.CompareCheckExpression, '''')) <> '''' ',
+            'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
+            'JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) AND t.NewTable = 0 ',
+            '                          AND (', p_DropCheckConstraintsRemovedFromProduct, ' = 0 OR COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 0) ',
+            'JOIN _SchemaSmith_Columns col ON col.TableKey = t.TableKey AND col.NewColumn = 0 ',
+            '                             AND LOCATE(CAST(col.ColumnName AS BINARY), CAST(CONVERT(cc.CHECK_CLAUSE USING utf8mb4) AS BINARY)) > 0 ',
+            'LEFT JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = t.TableKey AND isc.ColumnKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) ',
+            'LEFT JOIN _SchemaSmith_KeptOwnChecks k ON k.RowId = col.RowId ',
+            'WHERE cc.CONSTRAINT_SCHEMA = @v_mtDbCi AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(', QUOTE(p_DatabaseName), ') ',
+            '  AND (@ss_exempt_held IS NULL OR cc.CONSTRAINT_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(cc.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) ',
+            '  AND cc.LEVEL = ''Column'' AND isc.ColumnKey IS NULL AND k.RowId IS NULL');
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ReplacedStaleChecks;
+            CREATE TEMPORARY TABLE _SchemaSmith_ReplacedStaleChecks (Id INT AUTO_INCREMENT PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci AS
+            SELECT TableName, ConstraintName FROM _SchemaSmith_KeptStaleChecks WHERE IsDeclared = 1 GROUP BY TableName, ConstraintName;
+            DELETE s FROM _SchemaSmith_KeptStaleChecks s
+              JOIN _SchemaSmith_ReplacedStaleChecks r ON r.TableName = s.TableName AND r.ConstraintName = s.ConstraintName;
+            INSERT INTO _SchemaSmith_KeptOwnChecks (RowId, TableName, ColumnName, Clause, HasColumnsName)
+            SELECT RowId, MIN(TableName), MIN(ColumnName), MIN(Clause), 0 FROM _SchemaSmith_KeptStaleChecks GROUP BY RowId HAVING COUNT(*) = 1;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ReplacedStaleChecks;
+            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptStaleChecks;
+        END IF;
+
+        DELETE k FROM _SchemaSmith_KeptOwnChecks k
+          JOIN _SchemaSmith_Columns c ON c.RowId = k.RowId
+         WHERE TRIM(COALESCE(c.CheckExpression, '')) <> ''
+            OR c.KeptCheck IS NOT NULL
+            OR (CAST(SchemaSmith_NormalizeCheckExpression(k.Clause) AS BINARY) = CAST(SchemaSmith_NormalizeCheckExpression(SchemaSmith_JsonAliasCheck(k.ColumnName)) AS BINARY)
+                AND (UPPER(TRIM(c.DataType)) = 'JSON' OR SchemaSmith_IsJsonAliasColumn(p_DatabaseName, k.TableName, k.ColumnName) = 1));
+
+        -- A table's check with the column's name stays when the column is restated, and a second one would be made by restating
+        -- it. Before 10.5 the catalog does not tell the two apart; the server does, as it drops only a table's check by name.
+        IF SchemaSmith_ServerVersionNum() < 1005 THEN
+            SELECT (SELECT MIN(RowId) FROM _SchemaSmith_KeptOwnChecks) INTO @v_kept_id;
+            WHILE @v_kept_id IS NOT NULL DO
+                BEGIN
+                    DECLARE v_IsTables TINYINT DEFAULT 1;
+                    DECLARE CONTINUE HANDLER FOR SQLEXCEPTION SET v_IsTables = 0;
+                    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckProbe;
+                    SELECT CONCAT('CREATE TEMPORARY TABLE _SchemaSmith_CheckProbe LIKE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '`'),
+                           CONCAT('ALTER TABLE _SchemaSmith_CheckProbe ', SchemaSmith_DropCheckClause(), ' `', SchemaSmith_EscapeBackticks(ColumnName), '`')
+                      INTO @exec_sql, @v_kept_drop
+                      FROM _SchemaSmith_KeptOwnChecks WHERE RowId = @v_kept_id;
+                    PREPARE stmt FROM @exec_sql;
+                    EXECUTE stmt;
+                    DEALLOCATE PREPARE stmt;
+                    IF v_IsTables = 1 THEN
+                        PREPARE stmt FROM @v_kept_drop;
+                        EXECUTE stmt;
+                        DEALLOCATE PREPARE stmt;
+                    END IF;
+                    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CheckProbe;
+                    UPDATE _SchemaSmith_KeptOwnChecks SET IsTables = v_IsTables WHERE RowId = @v_kept_id;
+                END;
+                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_KeptOwnChecks WHERE RowId > @v_kept_id) INTO @v_kept_id;
+            END WHILE;
+        END IF;
+        DELETE tl FROM _SchemaSmith_TableLevelColumnChecks tl
+          JOIN _SchemaSmith_Columns c ON c.TableKey = tl.TableKey AND c.ColumnKey = tl.ColumnKey
+          JOIN _SchemaSmith_KeptOwnChecks k ON k.RowId = c.RowId;
+
+        -- A preview has renamed nothing, so the statement it shows gets the new names.
+        UPDATE _SchemaSmith_KeptOwnChecks SET ScriptClause = Clause;
+        SELECT IF(p_WhatIf = 1 AND EXISTS (SELECT 1 FROM _SchemaSmith_KeptOwnChecks),
+                  (SELECT MIN(Id) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType = 'wouldRename'), NULL) INTO @v_kept_id;
+        WHILE @v_kept_id IS NOT NULL DO
+            SELECT ObjectName, Detail INTO @v_kept_new, @v_kept_old FROM SchemaSmith_ChangeAudit WHERE Id = @v_kept_id;
+            UPDATE _SchemaSmith_KeptOwnChecks k
+               SET k.ScriptClause = REPLACE(k.ScriptClause COLLATE utf8mb4_bin,
+                                            CONCAT('`', SchemaSmith_EscapeBackticks(SUBSTRING(@v_kept_old, CHAR_LENGTH(k.TableName) + 2)), '`') COLLATE utf8mb4_bin,
+                                            CONCAT('`', SchemaSmith_EscapeBackticks(SUBSTRING(@v_kept_new, CHAR_LENGTH(k.TableName) + 2)), '`') COLLATE utf8mb4_bin)
+             WHERE CAST(LEFT(@v_kept_new, CHAR_LENGTH(k.TableName) + 1) AS BINARY) = CAST(CONCAT(k.TableName, '.') AS BINARY);
+            SELECT (SELECT MIN(Id) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType = 'wouldRename' AND Id > @v_kept_id) INTO @v_kept_id;
+        END WHILE;
+
+        -- A check listed under an old name is compared as absent, as the catalog shows it, so it changes no column by itself.
+        UPDATE _SchemaSmith_Columns c
+          JOIN _SchemaSmith_KeptOwnChecks k ON k.RowId = c.RowId
+           SET c.KeptCheck = k.Clause,
+               c.KeptTableCheck = k.IsTables,
+               c.CompareCheckExpression = IF(k.HasColumnsName = 1, k.Clause, c.CompareCheckExpression),
+               c.ColumnScript = IF(k.IsTables = 1, c.ColumnScript, CONCAT(c.ColumnScript, ' CHECK (', k.ScriptClause, ')'));
+
+        -- As the constraints step records a table's check that protection keeps.
+        IF p_CaptureWouldDrop = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', CONCAT(k.TableName, '.', k.ColumnName), 'dropSuppressed'
+              FROM _SchemaSmith_KeptOwnChecks k
+              JOIN _SchemaSmith_Columns c ON c.RowId = k.RowId
+              JOIN _SchemaSmith_Tables t ON t.TableKey = c.TableKey
+             WHERE k.HasColumnsName = 1 AND COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 1;
+        END IF;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptOwnChecks;
+    END IF;
+
     INSERT INTO _SchemaSmith_RebuildFacts (TableName, ModificationPasses, UnreadableChecks)
     SELECT c.TableName, COUNT(*),
            GROUP_CONCAT((SELECT uc.ColumnNames FROM _SchemaSmith_UnreadableChecks uc
@@ -1677,7 +1823,7 @@ BEGIN
                                   WHERE c.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND c.ConstraintKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))
                  AND NOT (VERSION() LIKE '%MariaDB%'
                           AND (EXISTS (SELECT 1 FROM _SchemaSmith_Columns col
-                                        WHERE col.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND col.ColumnKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))
+                                        WHERE col.TableKey = SchemaSmith_IdentifierKey(@v_rebuild_table) AND col.ColumnKey = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) AND col.KeptTableCheck = 0)
                                OR EXISTS (SELECT 1 FROM _SchemaSmith_Periods pd
                                            WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(pd.TableName)) = SchemaSmith_IdentifierKey(@v_rebuild_table)
                                              AND SchemaSmith_NameKeyCI(SchemaSmith_StripBacktickWrapping(pd.PeriodName)) = SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME))

@@ -295,10 +295,7 @@ public class CheckConstraintGatingTests
     // The package also changes the column, so its MODIFY takes the check along.
     [TestCase("", "", "", "BIGINT")]
     [TestCase("`low`", "", " AND `qty` > `low`", "BIGINT")]
-    // Also where the table keeps its undeclared checks.
-    [TestCase("", "", "", "BIGINT", true)]
-    [TestCase("`low`", "", " AND `qty` > `low`", "BIGINT", true)]
-    public void From1005_AnUndeclaredCheckOfAColumnRenamedByHand_IsRemoved_AndThePreviewNamesIt(string before, string after, string more, string type = "INT", bool kept = false)
+    public void From1005_AnUndeclaredCheckOfAColumnRenamedByHand_IsRemoved_AndThePreviewNamesIt(string before, string after, string more, string type = "INT")
     {
         if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
         Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL{Sql(before)}, `qty` INT NULL CHECK (`qty` >= 0{more}){Sql(after)}, CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
@@ -306,7 +303,7 @@ public class CheckConstraintGatingTests
         Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
         static string Sql(string name) => name == "" ? "" : $", {name} INT NULL";
         static string Json(string name, string type = "INT") => name == "" ? "" : $", {{ \"Name\": \"{name}\", \"DataType\": \"{type}\", \"Nullable\": true }}";
-        void Deploy(bool whatIf) => Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\",{(kept ? " \"DropCheckConstraintsRemovedFromProduct\": false," : "")} \"Engine\": \"InnoDB\", \"Columns\": [ "
+        void Deploy(bool whatIf) => Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
              + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }" + Json(before) + Json("`amount`", type) + Json(after)
              + $" ], \"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
 
@@ -346,6 +343,164 @@ public class CheckConstraintGatingTests
             });
         }
         Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    private void DeployKeepingChecks(string columns, bool whatIf = false, string table = "")
+    {
+        Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+        var json = $$"""
+            [{ "Name": "{{TableName}}", "DropCheckConstraintsRemovedFromProduct": false, {{table}} "Engine": "InnoDB",
+               "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, {{columns}} ],
+               "Indexes": [ { "Name": "PRIMARY", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ] }]
+            """;
+        Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '{json.Replace("'", "''")}', {(whatIf ? 1 : 0)}, 0, 0)");
+    }
+
+    private string Log() => Text("SELECT GROUP_CONCAT(Message ORDER BY Id SEPARATOR '\n') FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
+
+    private string Text(string sql)
+    {
+        using var cmd = _connection.CreateCommand();
+        cmd.CommandText = sql;
+        return $"{cmd.ExecuteScalar()}";
+    }
+
+    private long CheckChanges() => Scalar("SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'constraint'");
+
+    private string ColumnShape(string column) =>
+        Text($"SELECT CONCAT(DATA_TYPE, ' ', EXTRA) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}' AND COLUMN_NAME = '{column}'").Trim();
+
+    // With the drop switched off, a column's own check is kept as a table's is, whatever else the deploy does to the column.
+    [TestCase("int", "qty", """{ "Name": "qty", "DataType": "INT", "Nullable": true }""")]
+    [TestCase("bigint", "qty", """{ "Name": "qty", "DataType": "BIGINT", "Nullable": true }""")]
+    [TestCase("int", "amount", """{ "Name": "amount", "OldName": "qty", "DataType": "INT", "Nullable": true }""")]
+    [TestCase("bigint", "amount", """{ "Name": "amount", "OldName": "qty", "DataType": "BIGINT", "Nullable": true }""")]
+    [TestCase("bigint", "qty", """{ "Name": "qty", "DataType": "BIGINT", "Nullable": true }""", "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },")]
+    [TestCase("int STORED GENERATED", "qty", """{ "Name": "qty", "DataType": "INT", "GenerationExpression": "`id` + 5", "Generated": "STORED" }""")]
+    public void From10222_WithTheDropOff_AColumnsUndeclaredCheck_IsKept(string shape, string column, string declared, string table = "")
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        if (shape.Contains("GENERATED", StringComparison.Ordinal) && Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100300)
+            Assert.Ignore("MariaDB 10.2 refuses a check on a generated column (error 4029).");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (1, 6)");
+
+        DeployKeepingChecks(declared, whatIf: true, table);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Log(), Does.Not.Contain("its CHECK"), "the preview");
+            Assert.That(CheckChanges(), Is.Zero, "the preview");
+            if (shape != "int") Assert.That(Log(), Does.Contain($"CHECK (`{column}` >= 0)"), "the statement the preview shows restates the check");
+        });
+
+        DeployKeepingChecks(declared, table: table);
+        Assert.Multiple(() =>
+        {
+            Assert.That(Log(), Does.Not.Contain("its CHECK"));
+            Assert.That(CheckChanges(), Is.Zero);
+            Assert.That(ColumnShape(column), Is.EqualTo(shape), "the change itself is made");
+            Assert.That(Text($"SELECT SchemaSmith_ColumnLevelCheck('{_testDb}', '{TableName}', '{column}')"), Is.EqualTo($"`{column}` >= 0"));
+            Assert.That(Scalar($"SELECT COUNT(*) FROM `{_testDb}`.`{TableName}` WHERE `{column}` = 6"), Is.EqualTo(1));
+        });
+
+        DeployKeepingChecks(declared);
+        Assert.That(LoggedColumnChanges(), Is.Zero, "nothing is left to change");
+    }
+
+    [Test]
+    public void From10222_WithTheDropOff_ADeclaredCheck_StillReplacesTheColumnsOwn()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+
+        DeployKeepingChecks("""{ "Name": "qty", "DataType": "INT", "Nullable": true, "CheckExpression": "`qty` >= 5" }""");
+
+        Assert.That(Text($"SELECT SchemaSmith_ColumnLevelCheck('{_testDb}', '{TableName}', 'qty')"), Is.EqualTo("`qty` >= 5"));
+        Assert.That(LiveCheckCount(), Is.EqualTo(1));
+    }
+
+    // A table's check can have the column's name (a package from before column checks were modelled); it is not the column's.
+    [TestCase("INT", "int")]
+    [TestCase("BIGINT", "bigint")]
+    public void From10222_WithTheDropOff_ATablesCheckWithTheColumnsName_IsKeptAsOne(string declared, string shape)
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
+        try { MakeTheTable("INT NULL", ", CONSTRAINT `qty` CHECK (`qty` >= 0)"); }
+        catch (System.Data.Common.DbException e) when (e.Message.Contains("Duplicate", StringComparison.Ordinal)) { Assert.Ignore("This server refuses a table's check with a column's name."); }
+
+        DeployKeepingChecks($$"""{ "Name": "qty", "DataType": "{{declared}}", "Nullable": true }""");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(ColumnShape("qty"), Is.EqualTo(shape));
+            Assert.That(LiveCheckCount(), Is.EqualTo(1), "one check, not the same one twice");
+            Assert.That(CheckChanges(), Is.Zero);
+        });
+        DeployKeepingChecks($$"""{ "Name": "qty", "DataType": "{{declared}}", "Nullable": true }""");
+        Assert.That(LoggedColumnChanges(), Is.Zero, "nothing is left to change");
+        Assert.That(() => DeployKeepingChecks("""{ "Name": "qty", "DataType": "DECIMAL(20,0)", "Nullable": true }""", table: "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },"),
+            Throws.Exception.With.Message.Contains("undeclared check constraint qty would be lost"), "a rebuild, as for any check of the table");
+        AssertNegativeQtyIsRefused();
+    }
+
+    // The server gives a JSON column its check; that is the column's type and goes with it. A check a user wrote is kept.
+    [TestCase("JSON NULL", "LONGTEXT", "")]
+    [TestCase("JSON NULL", "JSON", "json_valid(`qty`)")]
+    [TestCase("JSON NULL CHECK (json_valid(`qty`) and json_length(`qty`) > 0)", "JSON", "json_valid(`qty`) and json_length(`qty`) > 0")]
+    public void From1004_WithTheDropOff_OnlyAUsersCheckOfAJsonColumnIsKept(string live, string declaredType, string expected)
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100403) Assert.Ignore("MariaDB gives a JSON column its check from 10.4.3.");
+        MakeTheTable(live);
+
+        DeployKeepingChecks($$"""{ "Name": "qty", "DataType": "{{declaredType}}", "Nullable": true }""");
+
+        Assert.That(Text($"SELECT SchemaSmith_ColumnLevelCheck('{_testDb}', '{TableName}', 'qty')"), Is.EqualTo(expected));
+        DeployKeepingChecks($$"""{ "Name": "qty", "DataType": "{{declaredType}}", "Nullable": true }""");
+        Assert.That(LoggedColumnChanges(), Is.Zero, "nothing is left to change");
+    }
+
+    // RENAME COLUMN by hand leaves the check listed under the old name, and the catalog does not say whose it is.
+    [TestCase("", "")]
+    [TestCase("`low` INT NULL, ", " AND `qty` > `low`")]
+    public void From1005_WithTheDropOff_TheCheckOfAColumnRenamedByHand_IsKept_WhenTheColumnChanges(string before, string more)
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, {before}`qty` INT NULL CHECK (`qty` >= 0{more}), CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
+        var low = before == "" ? "" : """{ "Name": "low", "DataType": "INT", "Nullable": true }, """;
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            DeployKeepingChecks(low + """{ "Name": "amount", "DataType": "BIGINT", "Nullable": true }""", whatIf);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Log(), Does.Not.Contain("its CHECK"));
+                Assert.That(CheckChanges(), Is.Zero);
+                Assert.That(LiveCheckCount(), Is.EqualTo(1));
+            });
+        }
+        Assert.That(ColumnShape("amount"), Is.EqualTo("bigint"));
+        Assert.That(() => Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `amount`) VALUES (9, -1)"), Throws.Exception, "the check must still be in force");
+    }
+
+    // The declared check may be the one that replaces it, so it is not carried, and the log says that it goes.
+    [Test]
+    public void From1005_WithTheDropOff_TheCheckOfAColumnRenamedByHand_Goes_WhereAnotherColumnItReadsDeclaresOne_AndTheLogNamesIt()
+    {
+        if (Scalar("SELECT SchemaSmith_SupportsRenameColumn()") == 0) Assert.Ignore("Needs RENAME COLUMN, MariaDB 10.5.2 or later.");
+        Exec($"CREATE TABLE `{_testDb}`.`{TableName}` (`id` INT NOT NULL, `low` INT NULL, `qty` INT NULL CHECK (`qty` > `low`), CONSTRAINT `pk_{TableName}` PRIMARY KEY (`id`)) ENGINE=InnoDB");
+        Exec($"ALTER TABLE `{_testDb}`.`{TableName}` RENAME COLUMN `qty` TO `amount`");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            DeployKeepingChecks("""{ "Name": "low", "DataType": "INT", "Nullable": true, "CheckExpression": "`low` >= 0" }, { "Name": "amount", "DataType": "BIGINT", "Nullable": true }""", whatIf);
+            Assert.Multiple(() =>
+            {
+                Assert.That(Log(), Does.Contain($"`{TableName}` {(whatIf ? "would drop" : "drops")} its CHECK (`amount` > `low`), which the package does not declare"));
+                Assert.That(CheckChanges(), Is.EqualTo(1));
+            });
+        }
     }
 
     [Test]

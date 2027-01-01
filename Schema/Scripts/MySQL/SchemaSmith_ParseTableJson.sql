@@ -331,6 +331,10 @@ BEGIN
         -- the declared JSON; everywhere else these are the declared values.
         CompareDataType VARCHAR(100) DEFAULT NULL,
         CompareCheckExpression TEXT DEFAULT NULL,
+        -- MariaDB: a check of the column's own that the package does not declare and the deploy keeps (ModifiedTableQuench).
+        KeptCheck TEXT DEFAULT NULL,
+        -- 1 when the check kept under the column's name is the table's, which no column definition carries.
+        KeptTableCheck TINYINT NOT NULL DEFAULT 0,
         CharacterSet VARCHAR(50) DEFAULT NULL,
         Collation VARCHAR(100) DEFAULT NULL,
         -- 1 when a generated column's declared collation was dropped because the server rejects COLLATE there.

@@ -1567,7 +1567,7 @@ Same explicit-false-sticky semantics as the other drop-control flags: a `false` 
 
 ## DropCheckConstraintsRemovedFromProduct
 
-Controls whether SchemaQuench drops table-level CHECK constraints that exist in the database but no longer appear in the table JSON. Four tiers compose to produce the effective value, resolved environment → product → template → table.
+Controls whether SchemaQuench drops CHECK constraints that exist in the database but no longer appear in the table JSON. Four tiers compose to produce the effective value, resolved environment → product → template → table.
 
 | Scope | Where to set | Default |
 |---|---|---|
@@ -1578,9 +1578,15 @@ Controls whether SchemaQuench drops table-level CHECK constraints that exist in 
 
 Same explicit-false-sticky semantics as the other drop-control flags: a `false` at any tier locks the effective value for all lower tiers, and a table can tighten to `false` but never re-enable a higher-tier suppression.
 
-**Table-level only; modified checks always reconcile.** This flag governs *table-level* checks (the `CheckConstraints` array). A column-level check — one driven by a column's `CheckExpression` — is reconciled by the column passes, not this flag. A second, named check on such a column that the package does not declare is governed by the flag. And only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
+**Checks the package does not declare; modified checks always reconcile.** This flag governs a table's checks that are missing from the `CheckConstraints` array, and a column's own check where the column has no `CheckExpression`. A second, named check on a column with a `CheckExpression` is governed by it too. Only by-absence removal is gated: a check whose expression merely changed is always dropped and recreated so the new expression takes effect.
 
 **Cross-engine — closes a normalization gap.** Previously only PostgreSQL dropped an orphaned table-level check by absence; SQL Server, MySQL, and MariaDB dropped a check only as a side effect of dropping its column, leaving a removed check in place. With this flag (default on), all four engines now reconcile orphaned table-level checks identically.
+
+**MariaDB: a column's own check is kept with the column.** MariaDB stores such a check in the column's definition, and a statement that restates the column without it removes it. With the flag off, the deploy restates the check when it changes, renames or rebuilds the column. Three limits:
+
+- Before 10.2.22 the server cannot say what the check is, so the deploy refuses to change or rename the column.
+- MariaDB 10.2 refuses a check on a generated column, so there a column with a kept check cannot become generated.
+- After a `RENAME COLUMN` by hand (10.5 and later) the server lists the check under the old name and does not say whose it is. If another column the check reads declares a `CheckExpression`, the check is not restated when its column changes, and the log names it.
 
 **SQL Server: a kept check goes through a column change.** SQL Server refuses to alter a column that a check uses, so the deploy drops the check, alters the column and adds the check back. With the flag off that covers a check the package does not declare, which comes back disabled or untrusted if it was.
 
