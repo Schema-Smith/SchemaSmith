@@ -460,7 +460,8 @@ public class ForgeKindlerTests
         // + ColumnReaders (what a column's change takes down and puts back).
         // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
         // + ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
-        Assert.That(postgres.Length, Is.EqualTo(89));
+        // + ColumnSequence, StartSequenceAfterRows (the sequence in use behind a column; a new one goes on after the rows).
+        Assert.That(postgres.Length, Is.EqualTo(91));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

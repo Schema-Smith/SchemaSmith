@@ -10,7 +10,7 @@ CREATE OR REPLACE FUNCTION "SchemaSmith"."SerialSequenceName"(p_schema TEXT, p_t
     LANGUAGE plpgsql STABLE
 AS $$
 DECLARE
-  v_owned REGCLASS;
+  v_owned REGCLASS := "SchemaSmith"."ColumnSequence"(p_schema, p_table, p_column, 'a');
   v_label TEXT;
   v_name TEXT;
   v_avail INT;
@@ -20,13 +20,8 @@ DECLARE
   v_part2 TEXT;
   v_pass INT := 0;
 BEGIN
-  IF TO_REGCLASS(QUOTE_IDENT(p_schema) || '.' || QUOTE_IDENT(p_table)) IS NOT NULL
-     AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-                  WHERE attrelid = TO_REGCLASS(QUOTE_IDENT(p_schema) || '.' || QUOTE_IDENT(p_table)) AND attname = p_column AND NOT attisdropped) THEN
-    v_owned := pg_get_serial_sequence(QUOTE_IDENT(p_schema) || '.' || QUOTE_IDENT(p_table), p_column)::REGCLASS;
-    IF v_owned IS NOT NULL THEN
-      RETURN (SELECT relname FROM pg_catalog.pg_class WHERE oid = v_owned);
-    END IF;
+  IF v_owned IS NOT NULL THEN
+    RETURN (SELECT relname FROM pg_catalog.pg_class WHERE oid = v_owned);
   END IF;
 
   LOOP

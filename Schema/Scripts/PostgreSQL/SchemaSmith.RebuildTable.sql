@@ -452,7 +452,7 @@ BEGIN
              OR c."IsSerial")
       ORDER BY c."_RowId"
   LOOP
-    v_SeqText := pg_get_serial_sequence(v_Qualified, v_Col."ColumnName");
+    v_SeqText := "SchemaSmith"."ColumnSequence"(v_SchemaRaw, v_TableRaw, v_Col."ColumnName", 'i')::TEXT;
 
     IF v_SeqText IS NULL THEN
       -- The live column carries no sequence but the package now declares one. There is no counter to carry

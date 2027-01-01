@@ -269,13 +269,9 @@ BEGIN
     -- A serial column's default names its sequence as the catalog renders it (search_path-aware), which the parse
     -- could only guess for a table this run created after it ran; read it again now that the column owns one.
     UPDATE temp_columns c
-       SET "Default" = 'nextval(''' || REPLACE(pg_get_serial_sequence(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"), c."Name")::regclass::text, '''', '''''') || '''::regclass)'
+       SET "Default" = 'nextval(''' || REPLACE("SchemaSmith"."ColumnSequence"(c."TableSchema", c."TableName", c."Name", 'a')::TEXT, '''', '''''') || '''::regclass)'
      WHERE c."IsSerial"
-       AND TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName")) IS NOT NULL
-       AND EXISTS (SELECT 1 FROM pg_attribute a
-                    WHERE a.attrelid = TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"))
-                      AND a.attname = c."Name" AND NOT a.attisdropped)
-       AND pg_get_serial_sequence(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"), c."Name") IS NOT NULL;
+       AND "SchemaSmith"."ColumnSequence"(c."TableSchema", c."TableName", c."Name", 'a') IS NOT NULL;
 
     RAISE NOTICE 'Collect Existing Column Definitions';
     DROP TABLE IF EXISTS temp_existing_columns;
@@ -2254,7 +2250,11 @@ BEGIN
            -- A column converging to serial needs its sequence first: created and owned by the column here, made the
            -- default by the ALTER below. IF NOT EXISTS keeps an earlier half-applied run harmless.
            COALESCE((SELECT STRING_AGG('CREATE SEQUENCE IF NOT EXISTS ' || QUOTE_IDENT(sc."TableSchema") || '.' || QUOTE_IDENT("SchemaSmith"."SerialSequenceName"(sc."TableSchema", sc."TableName", sc."Name")) ||
-                                       ' OWNED BY ' || QUOTE_IDENT(sc."TableSchema") || '.' || QUOTE_IDENT(sc."TableName") || '.' || QUOTE_IDENT(sc."Name") || ';', CHR(10))
+                                       ' OWNED BY ' || QUOTE_IDENT(sc."TableSchema") || '.' || QUOTE_IDENT(sc."TableName") || '.' || QUOTE_IDENT(sc."Name") || ';' ||
+                                       -- An identity's own sequence goes with it in the ALTER below, so its position is read first.
+                                       CASE WHEN COALESCE(sec."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%'
+                                            THEN CHR(10) || 'PERFORM "SchemaSmith"."StartSequenceAfterRows"(' || QUOTE_LITERAL(sc."TableSchema") || ', ' || QUOTE_LITERAL(sc."TableName") || ', ' || QUOTE_LITERAL(sc."Name") || ', ''a'');'
+                                            ELSE '' END, CHR(10))
                        FROM temp_columns sc
                        JOIN temp_existing_columns sec ON sec."TableSchema" = sc."TableSchema" AND sec."TableName" = sc."TableName" AND sec."ColumnName" = sc."Name"
                       WHERE sc."TableSchema" = c."TableSchema" AND sc."TableName" = c."TableName" AND sc."IsSerial"
@@ -2329,7 +2329,11 @@ BEGIN
            COALESCE(CHR(10) || STRING_AGG(CASE WHEN COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER'
                                                     AND "SchemaSmith"."ServerVersionNum"() < 13 AND "SchemaSmith"."DataTypeKey"(c."DataType") != "SchemaSmith"."DataTypeKey"(ec."DataType")
                                                THEN 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(c."TableSchema") || '.' || "SchemaSmith"."QuoteName"(c."TableName") ||
-                                                    ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ';' END, CHR(10)), '') AS "code"
+                                                    ' ALTER COLUMN ' || "SchemaSmith"."QuoteName"(c."Name") || ' ADD ' || c."Generated" || ';' END, CHR(10)), '') ||
+           -- The new sequence of a column with rows goes on after them, not from its first number.
+           COALESCE(CHR(10) || STRING_AGG(CASE WHEN (COALESCE(c."Generated", 'NEVER') LIKE 'GENERATED%IDENTITY%' AND COALESCE(ec."Generated", 'NEVER') = 'NEVER')
+                                                 OR (c."IsSerial" AND COALESCE(c."Default", '') != COALESCE(ec."Default", '') AND COALESCE(ec."Generated", 'NEVER') = 'NEVER')
+                                               THEN 'PERFORM "SchemaSmith"."StartSequenceAfterRows"(' || QUOTE_LITERAL(c."TableSchema") || ', ' || QUOTE_LITERAL(c."TableName") || ', ' || QUOTE_LITERAL(c."Name") || CASE WHEN c."IsSerial" THEN ', ''a'');' ELSE ', ''i'');' END END, CHR(10)), '') AS "code"
       FROM temp_columns c
       JOIN temp_existing_columns ec ON ec."TableSchema" = c."TableSchema"
                                    AND ec."TableName" = c."TableName"

@@ -24,7 +24,7 @@ BEGIN
                                    WHERE attrelid = v_rel AND attname = p_Column AND attnum > 0 AND NOT attisdropped) THEN
     RETURN '';
   END IF;
-  SELECT * INTO v_seq FROM pg_catalog.pg_sequence WHERE seqrelid = pg_get_serial_sequence(v_rel::TEXT, p_Column)::REGCLASS;
+  SELECT * INTO v_seq FROM pg_catalog.pg_sequence WHERE seqrelid = "SchemaSmith"."ColumnSequence"(p_Schema, p_Table, p_Column, 'i');
   IF NOT FOUND THEN RETURN ''; END IF;
 
   v_val := SUBSTRING(v_opts FROM 'START\s+(?:WITH\s+)?(-?\d+)');
