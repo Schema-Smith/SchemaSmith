@@ -205,6 +205,7 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
             Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019)
         {
             // MySQL reads an offset from 8.0.19 on, and stores what the clock of the session's zone shows then.
+            Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty);
             Deploy(deliverData: true);
             var stored = storedWithoutIt && mergeType == "Insert" ? "'2026-12-31 10:00:00'" : "CONVERT_TZ('2026-12-31 09:00:00', '+00:00', @@GLOBAL.time_zone)";
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND at = {stored}"), Is.EqualTo(1));
@@ -212,9 +213,10 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
         }
 
         // The server leaves it out of a comparison too, so the stored row looks the same as the file's.
-        var run = Deploy(expectSuccess: false, deliverData: true);
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true).Log,
+                Has.Some.Contains("row.tabledata' has a time with an offset in column 'at', in row 2. ").And.Contains("would leave out the offset of '2026-12-31T10:00:00+01:00'"), $"preview: {whatIf}");
 
-        Assert.That(run.Log, Has.Some.Contains("would leave out the offset of '2026-12-31T10:00:00+01:00'").And.Contains("The refused row: id = 2, row 2 of 2, column at."));
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(storedWithoutIt ? 2 : 0));
     }
 

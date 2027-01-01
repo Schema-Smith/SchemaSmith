@@ -3463,7 +3463,7 @@ public class MergeScriptHelperTests
         List<MergeScriptHelper.MySqlColumnInfo> columns = [new() { Name = "s", DataType = "varchar", Ordinal = 1 }, new() { Name = "at", DataType = "timestamp", Ordinal = 7 }];
         var rows = $$"""[{"s": "{{value}}", "at": "{{value}}"}, {"s": null, "at": null}]""";
 
-        var (data, read) = MergeScriptHelper.TimesInUtcMySql(rows, columns, () => throw new AssertionException("the version is not needed"));
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql(rows, columns);
 
         Assert.That(data, Is.EqualTo(utc == null ? rows : $$"""[{"s": "{{value}}", "at": "{{utc}}", "_ss_utc_7": 1}, {"s": null, "at": null}]"""));
         Assert.That(read.Select(c => c.HasUtcMark), Is.EqualTo(new[] { false, utc != null }));
@@ -3474,44 +3474,11 @@ public class MergeScriptHelperTests
     [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31T10:00:00+01:00")]
     public void TimesInUtcMySql_TakesAZOffADatetime_AndLeavesAnOffset(string value, string written)
     {
-        var (data, read) = MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"{{value}}"}]""", [new() { Name = "at", DataType = "datetime" }], () => "8.0.19");
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"{{value}}"}]""", [new() { Name = "at", DataType = "datetime" }]);
 
         Assert.That(data, Is.EqualTo($$"""[{"at":"{{written}}"}]"""));
         Assert.That(read.Single().HasUtcMark, Is.False);
     }
-
-    [TestCase("8.0.18")]
-    [TestCase("5.7.44-log")]
-    [TestCase("11.4.2-MariaDB-ubu2404")]
-    public void TimesInUtcMySql_RefusesAnOffsetForADatetime_WhereTheServerLeavesItOut(string serverVersion) =>
-        Assert.That(() => MergeScriptHelper.TimesInUtcMySql("""[{"at":null},{"at":"2026-12-31T10:00:00+01:00"}]""", [new() { Name = "at", DataType = "datetime" }], () => serverVersion),
-            Throws.InvalidOperationException.With.Message.Contains("'2026-12-31T10:00:00+01:00'"));
-
-    [TestCase(Platform.SqlServer, "datetime2", "2026-12-31T10:00:00+01:00")]
-    [TestCase(Platform.SqlServer, "datetime2", "2026-12-31 10:00:00.1234567 -05:30")]
-    [TestCase(Platform.PostgreSQL, "timestamp", "2026-12-31T10:00:00+01:00")]
-    [TestCase(Platform.PostgreSQL, "timestamp", "2026-12-31 10:00-05")]
-    [TestCase(Platform.PostgreSQL, "timestamp", "2026-12-31 10:00:00.5+0530")]
-    [TestCase(Platform.PostgreSQL, "_timestamp", "{2026-12-31T10:00:00+01}")]
-    public void RefuseOffsets_RefusesAnOffset_WhereTheColumnHoldsNoZone(Platform platform, string type, string value)
-    {
-        List<MergeColumnInfo> columns = [new() { Name = "at", DataType = type }];
-        Assert.That(() => MergeScriptHelper.RefuseOffsets(platform, $$"""[{"at":null},{"at":"{{value}}"}]""", false, columns), Throws.InvalidOperationException.With.Message.Contains("would leave out the offset of '"));
-        Assert.That(() => MergeScriptHelper.RefuseOffsets(platform, $$"""[{"at":"{{value.Replace("+", "\\u002B")}}"}]""", false, columns), Throws.InvalidOperationException, "an escaped sign");
-        Assert.That(() => MergeScriptHelper.RefuseOffsets(platform, $"<rows><row><c n=\"at\">{value.Replace("+", "&#43;")}</c></row></rows>", true, columns),
-            platform == Platform.SqlServer ? Throws.Nothing : Throws.InvalidOperationException, "XML, out of which SQL Server reads the offset");
-    }
-
-    [TestCase(Platform.SqlServer, "datetime2", "2026-12-31T10:00:00Z")]
-    [TestCase(Platform.SqlServer, "datetime2", "2026-12-31T10:00:00")]
-    [TestCase(Platform.SqlServer, "datetimeoffset", "2026-12-31T10:00:00+01:00")]
-    [TestCase(Platform.SqlServer, "nvarchar", "10:00:00+01:00")]
-    [TestCase(Platform.PostgreSQL, "timestamp", "2026-12-31 10:00:00z")]
-    [TestCase(Platform.PostgreSQL, "timestamp", "2026-12-31")]
-    [TestCase(Platform.PostgreSQL, "timestamptz", "2026-12-31 10:00:00+01")]
-    [TestCase(Platform.PostgreSQL, "timetz", "10:00:00+01")]
-    public void RefuseOffsets_LeavesAnyOtherValue(Platform platform, string type, string value) =>
-        Assert.That(() => MergeScriptHelper.RefuseOffsets(platform, $$"""[{"other":"10:00:00+01:00","at":"{{value}}"}]""", false, [new() { Name = "at", DataType = type }]), Throws.Nothing);
 
     // A script kept from a failed delivery is rebuilt for the server it runs on, where that reads rows another way.
     [Test]

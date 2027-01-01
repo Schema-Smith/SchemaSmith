@@ -230,6 +230,13 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {lost}");
                         continue;
                     }
+                    // Converted, it is read as an Xml file is.
+                    if (LostOffsets.Problem(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name,
+                            context.WhatIf ? table.DeliverableColumns : null, content, IsXml(delivery) || jsonAsXml) is { } offset)
+                    {
+                        contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {offset}");
+                        continue;
+                    }
                     var needs = NeedsOf(context, table, delivery, content);
                     if (MatchProblem(context, table, delivery, needs.Exists) is { } unmatchable)
                     {
@@ -243,6 +250,7 @@ public class DataDeliveryProcessor : IDataDelivery
                     }
                     if (Deletes(delivery) && needs.EmptyRowsWarning(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name, content, IsXml(delivery)) is { } emptied)
                         (context.WarningLog ?? log)($"    {tableKey}: Content file '{contentPath}' {emptied}");
+                    if (context.WhatIf) WarnOfLostCharacters(context, table, delivery, needs, contentPath, content);
                     var (repeated, heldTwice) = KeysHeldTwice(context, table, delivery, needs);
                     var oneForSeveral = "";
                     var several = OneRowForSeveral(context, table, delivery, needs, content, repeated, heldTwice);
@@ -769,6 +777,18 @@ public class DataDeliveryProcessor : IDataDelivery
         }
         if (refused == null) return;
         var warning = MergeScriptHelper.TheDeployWouldFail(content.Said(refused));
+        (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {warning}");
+        context.RecordWouldFail?.Invoke(tableKey, warning[MergeScriptHelper.WouldFailWarning.Length..]);
+    }
+
+    // The deploy's own statements refuse them, by the column as the run has made it.
+    private static void WarnOfLostCharacters(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, RowNeeds needs, string contentPath, string content)
+    {
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        if (LostCharacters.Problem(platform, context.Command, GetSchemaOrDb(table, context.DatabaseName, context.Platform, context.SchemaName), table.Name, content, IsXml(delivery), written: null,
+                [.. needs.Match], !IsInsertOnly(delivery), needs.Exists, table.DeliverableColumns) is not { } lost) return;
+        var tableKey = DataDeliveryHelper.GetTableKey(table, context.Platform);
+        var warning = MergeScriptHelper.TheDeployWouldFail($"Content file '{contentPath}' {lost}");
         (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {warning}");
         context.RecordWouldFail?.Invoke(tableKey, warning[MergeScriptHelper.WouldFailWarning.Length..]);
     }

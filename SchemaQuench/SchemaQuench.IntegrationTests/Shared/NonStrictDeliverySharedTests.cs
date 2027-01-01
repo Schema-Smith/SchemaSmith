@@ -54,7 +54,8 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
             """);
         WriteFile("", "row.tabledata", """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
 
-        Assert.That(Deploy(expectSuccess: false, deliverData: true).Log, Has.Some.Contains("The refused row: id = 1, row 1 of 1, column at."));
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true).Log, Has.Some.Contains("has a time with an offset in column 'at', in row 1. "), $"preview: {whatIf}");
         Assert.That(Count($"SELECT COUNT(*) FROM {Row}"), Is.Zero);
     }
 
@@ -72,6 +73,7 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
         Exec($"DROP TABLE {Row}");
         Create("latin1");
 
+        Assert.That(Deploy(whatIf: true).WouldFail(), Does.Contain("has a character in column s of the row where id = 2 that"));
         Assert.That(string.Join("\n", Deploy(expectSuccess: false).Log), Does.Contain("has a character in column s of the row where id = 2 that the column's character set does not have, and it would be stored as another one."));
         Assert.That(Count($"SELECT COUNT(*) FROM {Row}"), Is.Zero);
     }
@@ -92,6 +94,7 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
         Deploy(deliverData: true);
 
         WriteRows(characterSet == "latin1" ? "\u041f\u0440\u0438" : "a\U0001F600");
+        Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Does.Contain("has a character in column s of the row where id = 2 that the column's character set does not have"));
         var error = Deploy(expectSuccess: false, deliverData: true).Log.FirstOrDefault(l => l != null && l.Contains("Error delivering", StringComparison.Ordinal));
 
         Assert.That(error, Is.Not.Null, "the delivery must fail");

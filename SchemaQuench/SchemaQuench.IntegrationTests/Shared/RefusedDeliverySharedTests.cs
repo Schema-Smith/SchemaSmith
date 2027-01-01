@@ -79,23 +79,89 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         if (xml && Platform == Platform.SqlServer)
         {
             // Out of XML it stores the moment in UTC.
+            Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty);
             Deploy(deliverData: true);
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND at = '2026-12-31T{(offset[0] == '+' ? "09:00" : "15:30")}:00'"), Is.EqualTo(1));
             return;
         }
-        var said = string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log);
-        Assert.That(said, Does.Contain($"would leave out the offset of '2026-12-31T10:00:00{offset}'"));
-        Assert.That(said, Does.Contain($"The refused row: id = {(xml ? "\"2\"" : "2")}, row 2 of 2, column at."));
-        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero);
+        // The preview comes before the table, and then before a change to its rows.
+        WriteFile("Tables", "parent.json", $$"""
+            { {{Identity("parent")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("parent")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "parent.tabledata", "MergeType": "Insert" } }
+            """);
+        WriteFile("", "parent.tabledata", "[ { \"id\": 1 } ]");
+        void AssertRefused()
+        {
+            foreach (var whatIf in new[] { true, false })
+                Assert.That(Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true).Log,
+                    Has.Some.Contains("row.tabledata' has a time with an offset in column 'at', in row 2. ").And.Contains($"would leave out the offset of '2026-12-31T10:00:00{offset}'"), $"preview: {whatIf}");
+        }
+        AssertRefused();
+        Assert.That(new[] { Count($"SELECT COUNT(*) FROM {Table("row")}"), Count($"SELECT COUNT(*) FROM {Table("parent")}") }, Is.All.Zero, "no table is delivered, the other one included");
 
         Rows("2026-12-31T10:00:00Z");
+        Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty);
         Deploy(deliverData: true);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(2));
+        Rows("2026-12-31T10:00:00" + offset);
+        AssertRefused();
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(2));
     }
 
-    // Two tables that reference each other are filled in two passes. The first refuses the value, so neither table gets a row.
+    // The preview goes by the column as the package declares it. Only the server knows what a column of MySQL or MariaDB takes from its table.
     [Test]
-    public void AnOffset_ForATimeWithoutAZone_IsRefusedInTheFirstOfTwoPasses()
+    public void ACharacterThatTheColumnLacks_IsForetoldByThePreview([Values("Insert", "Insert/Update")] string mergeType, [Values] bool tableIsThere)
+    {
+        if (Platform.GetBasePlatform() == Platform.PostgreSQL) Assert.Ignore("A PostgreSQL column holds what its database does, and the server refuses any other character.");
+        var isMySql = Platform.GetBasePlatform() == Platform.MySQL;
+        void Write(string column, string table = "") => WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}{{table}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "s", {{column}}, "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}" } }
+            """);
+        void Rows(string second) => WriteFile("", "row.tabledata", $"[ {{ \"id\": 1, \"s\": \"caf\u00e9\" }}{(second == null ? "" : $", {{ \"id\": 2, \"s\": \"{second}\" }}")} ]");
+        string[] narrow = isMySql ? ["\"DataType\": \"VARCHAR(10)\", \"CharacterSet\": \"latin1\"", "\"DataType\": \"VARCHAR(10)\", \"Collation\": \"latin1_swedish_ci\""]
+            : ["\"DataType\": \"VARCHAR(10)\"", "\"DataType\": \"VARCHAR(10)\", \"Collation\": \"Latin1_General_CI_AS\""];
+        WritePackage("");
+        foreach (var column in narrow)
+        {
+            DropTables();
+            Write(column);
+            if (tableIsThere)
+            {
+                Rows(null);
+                Deploy(deliverData: true);
+            }
+            Rows("\u041f");
+
+            var preview = Deploy(whatIf: true, deliverData: true);
+            var refused = Deploy(expectSuccess: false, deliverData: true);
+
+            Assert.That(preview.WouldFail(), Does.Match(@"^dataDelivery .*rfd_row: Content file '.*row\.tabledata' has a character in column s of the row where id = 2 that the column's (code page|character set) does not have"), column);
+            Assert.That(preview.Log, Has.Some.Match("^WARN .*The deploy would fail\\. Content file "), column);
+            Assert.That(string.Join("\n", refused.Log), Does.Contain("The refused row: id = 2, row 2 of 2, column s."), column);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(tableIsThere ? 1 : 0), column);
+        }
+
+        if (isMySql && !tableIsThere)
+        {
+            DropTables();
+            Write("\"DataType\": \"VARCHAR(10)\"", ", \"CharacterSet\": \"latin1\"");
+            Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty, "the preview cannot know it");
+            Assert.That(string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log), Does.Contain("The refused row: id = 2, row 2 of 2, column s."));
+        }
+
+        // The same run makes the column one that has it.
+        Write(isMySql ? "\"DataType\": \"VARCHAR(10)\", \"CharacterSet\": \"utf8mb4\"" : "\"DataType\": \"NVARCHAR(10)\"");
+        Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty);
+        Deploy(deliverData: true);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(2));
+    }
+
+    // Two tables that reference each other are filled in two passes. Both files are read before the first, so neither table gets a row.
+    [Test]
+    public void AnOffset_ForATimeWithoutAZone_IsRefusedBeforeTheFirstOfTwoPasses()
     {
         if (Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("Its own test.");
         WritePackage("");
@@ -110,9 +176,11 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
             WriteFile("", $"{name}.tabledata", """[ { "id": 1, "ref": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
         }
 
-        var said = string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log);
-
-        Assert.That(said, Does.Contain("would leave out the offset of '2026-12-31T10:00:00+01:00'").And.Not.Contain("pass 2"));
+        foreach (var whatIf in new[] { true, false })
+        {
+            var said = string.Join("\n", Deploy(expectSuccess: false, whatIf: whatIf, deliverData: true).Log);
+            Assert.That(said, Does.Contain("row.tabledata' has a time with an offset").And.Contain("parent.tabledata' has a time with an offset").And.Not.Contain("pass 1"), $"preview: {whatIf}");
+        }
         Assert.That(new[] { Count($"SELECT COUNT(*) FROM {Table("row")}"), Count($"SELECT COUNT(*) FROM {Table("parent")}") }, Is.All.Zero);
     }
 

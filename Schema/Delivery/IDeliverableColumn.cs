@@ -14,4 +14,9 @@ public interface IDeliverableColumn
 
     /// <summary>The type the package declares, or null where the implementation does not carry it.</summary>
     string DataType => null;
+
+    /// <summary>MySQL and MariaDB: the character set the package declares; null where it declares none.</summary>
+    string CharacterSet => null;
+
+    string Collation => null;
 }

@@ -1,11 +1,12 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using Schema.Delivery;
 using Newtonsoft.Json;
 using System.ComponentModel;
 
 namespace Schema.Domain.SqlServer
 {
-    public class SqlServerColumn : Column
+    public class SqlServerColumn : Column, IDeliverableColumn
     {
         [JsonProperty(Order = 100)]
         public string CheckExpression { get; set; }

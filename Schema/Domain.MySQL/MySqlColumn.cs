@@ -1,11 +1,12 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using Schema.Delivery;
 using System.ComponentModel;
 using Newtonsoft.Json;
 
 namespace Schema.Domain.MySQL
 {
-    public class MySqlColumn : Column
+    public class MySqlColumn : Column, IDeliverableColumn
     {
         [JsonProperty(Order = 100)]
         public string GenerationExpression { get; set; }

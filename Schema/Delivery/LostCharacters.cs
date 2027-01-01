@@ -14,7 +14,7 @@ namespace Schema.Delivery;
 /// <summary>
 /// The characters of a script's data that a column of its target has no place for. SQL Server stores a question mark or a similar
 /// character for them without a word, and so do MySQL and MariaDB without a strict sql_mode. DataTongs writes a script from the
-/// source's columns, so only here is the target's known.
+/// source's columns, so only here is the target's known. The delivery of a content file checks its own rows; for that, this is the preview.
 /// </summary>
 internal static class LostCharacters
 {
@@ -25,10 +25,14 @@ internal static class LostCharacters
     /// <param name="written">The columns the script writes; null where it does not say.</param>
     /// <param name="keys">The columns it finds a row by.</param>
     /// <param name="updates">False for a script that only adds rows: one whose key is there is left as it is.</param>
-    internal static string Problem(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string content, bool isXml, IReadOnlyCollection<string> written, IReadOnlyList<string> keys, bool updates)
+    /// <param name="exists">False for a table that the run still has to make.</param>
+    /// <param name="declared">The columns as the package declares them, which the run makes them before it delivers; null for the table as it is.</param>
+    internal static string Problem(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string content, bool isXml, IReadOnlyCollection<string> written, IReadOnlyList<string> keys, bool updates,
+        bool exists = true, IReadOnlyCollection<IDeliverableColumn> declared = null)
     {
         if (command == null || platform.GetBasePlatform() == Platform.PostgreSQL || (Ascii.IsValid(content) && !content.Contains("\\u", StringComparison.Ordinal) && !content.Contains("&#", StringComparison.Ordinal))) return null;
         var columns = NarrowColumns(platform, command, schemaOrDb, tableName);
+        foreach (var column in declared ?? []) Declare(platform, columns, column);
         if (columns.Count == 0) return null;
 
         var rows = DeliveredContent.RowsOf(content, isXml);
@@ -44,7 +48,7 @@ internal static class LostCharacters
         if (!updates)
         {
             var onlyIfNew = refused.Where(r => !r.Columns.Exists(c => keys.Contains(c, StringComparer.OrdinalIgnoreCase))).ToList();
-            var there = Stored(platform, command, schemaOrDb, tableName, [.. onlyIfNew.Select(r => r.Row)], keys);
+            var there = !exists ? [] : Stored(platform, command, schemaOrDb, tableName, [.. onlyIfNew.Select(r => r.Row)], keys);
             refused = [.. refused.Except(onlyIfNew.Where((_, i) => there.Contains(i)))];
         }
         if (refused.Count == 0) return null;
@@ -73,6 +77,24 @@ SELECT c.COLUMN_NAME, c.CHARACTER_SET_NAME FROM INFORMATION_SCHEMA.COLUMNS c
             while (reader.Read()) columns[reader.GetString(0)] = reader.GetString(1);
         command.Parameters.Clear();
         return columns;
+    }
+
+    private static void Declare(Platform platform, Dictionary<string, string> columns, IDeliverableColumn column)
+    {
+        if (column.DataType == null || DeliveredTypes.IsUserType(platform, column.DataType)) return;
+        var name = Identifier.Unwrap(column.Name.Trim(), platform);
+        var type = DeliveredTypes.TypeName(platform, column.DataType);
+        if (platform.GetBasePlatform() == Platform.SqlServer)
+        {
+            if (type is not ("varchar" or "char" or "text")) columns.Remove(name);
+            else if (!string.IsNullOrWhiteSpace(column.Collation)) columns[name] = column.Collation.Trim();
+            else columns.TryAdd(name, "DATABASE_DEFAULT");
+            return;
+        }
+        // Without one of its own it has the table's or the database's, which the server knows once the column is there.
+        var set = (!string.IsNullOrWhiteSpace(column.CharacterSet) ? column.CharacterSet : (column.Collation ?? "").Split('_')[0]).Trim().ToLowerInvariant();
+        if (!MergeScriptHelper.MySqlTextTypes.Contains(type) || set == "utf8mb4") columns.Remove(name);
+        else if (set.Length > 0 && set != "binary") columns[name] = set;
     }
 
     // Those of the texts that come back changed.
