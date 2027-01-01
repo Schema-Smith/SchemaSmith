@@ -37,6 +37,39 @@ public class RefusedDeliveryTests : RefusedDeliverySharedTests
     protected override string TriggerStates() =>
         $"{Scalar($"SELECT MIN([name] + '=' + CAST(is_disabled AS CHAR(1))) + ', ' + MAX([name] + '=' + CAST(is_disabled AS CHAR(1))) FROM [{MainDb}].sys.triggers WHERE [name] LIKE 'rfd[_]%'")}";
 
+    protected override void AllowUpdates() => Exec($"EXEC [{MainDb}].sys.sp_executesql N'DROP TRIGGER [dbo].[rfd_touched]'");
+
+    // A statement that changes no row fires its triggers too.
+    protected override void AssertRedeliveryTouchesNothing(System.Action redeliver, string table, int id)
+    {
+        Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[rfd_touched] ON [dbo].[rfd_row] AFTER UPDATE AS IF EXISTS (SELECT 1 FROM inserted) BEGIN ROLLBACK; RAISERROR(N''the row was updated'', 16, 1) END'");
+        redeliver();
+    }
+
+    // Each spelling is the same moment with the same offset as the stored one, and a change of the offset alone is a change.
+    [Test]
+    public void ADateTimeOffset_IsNotUpdatedAgainByTheNextDelivery([Values] bool legacy, [Values(0, 3, 7)] int places)
+    {
+        if (legacy) UseTheLegacyEncodingDatabase();
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "DATETIMEOFFSET({{places}})", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "Insert/Update" } }
+            """);
+        WriteFile("", "row.tabledata", """
+            [ { "id": 1, "at": "2026-01-02T03:04:05+02:00" }, { "id": 2, "at": "2026-01-02T03:04:05Z" }, { "id": 3, "at": "2026-01-02 03:04:05.1234567 -05:30" }, { "id": 4, "at": null } ]
+            """);
+        Deploy(deliverData: true);
+
+        AssertRedeliveryTouchesNothing(() => Deploy(deliverData: true), Table("row"), 1);
+
+        AllowUpdates();
+        WriteFile("", "row.tabledata", "[ { \"id\": 1, \"at\": \"2026-01-02T02:04:05+01:00\" } ]");
+        Deploy(deliverData: true);
+        Assert.That(Count($"SELECT DATEPART(tz, [at]) FROM {Table("row")} WHERE id = 1"), Is.EqualTo(60), "the new offset");
+    }
+
     // The second value would be stored as "ab": a character the code page lacks is not always a question mark.
     [TestCase("modern", "При", "Insert")]
     [TestCase("legacy", "āb", "Insert/Update")]

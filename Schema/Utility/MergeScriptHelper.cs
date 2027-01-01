@@ -1320,6 +1320,9 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
         static string Bytes(string text) => $"CAST({text} AS VARBINARY(MAX))";
         static string Padded(string side, string column, MergeColumnInfo c) => side == "Target" || c.MaxLength <= 0 ? column
             : $"CAST({column} AS {c.DataType.ToUpperInvariant()}({c.MaxLength.ToString(CultureInfo.InvariantCulture)}))";
+        // Spaces past the column's length are dropped when the row is stored, and no other character is.
+        static string Trimmed(string side, string text, MergeColumnInfo c, int bytes) => side == "Target" || c.MaxLength <= 0 ? text
+            : string.Create(CultureInfo.InvariantCulture, $"CASE WHEN DATALENGTH({side}.{SqlServerBracket(c.Name)}) > {c.MaxLength * bytes} AND DATALENGTH(RTRIM({text})) <= {c.MaxLength * bytes} THEN CAST({text} AS {c.DataType.ToUpperInvariant()}({c.MaxLength})) ELSE {text} END");
         static string NullSafeNotEqual(string tExpr, string sExpr) =>
             $"((({tExpr}) IS NULL AND ({sExpr}) IS NOT NULL) OR (({tExpr}) IS NOT NULL AND ({sExpr}) IS NULL) OR ({tExpr}) <> ({sExpr}))";
         string Compared(string side, MergeColumnInfo c)
@@ -1333,11 +1336,12 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
                 "xml" or "json" or "ntext" => Bytes($"CAST({column} AS NVARCHAR(MAX))"),
                 "text" => Bytes($"CAST({column} AS VARCHAR(MAX))"),
                 // The source can arrive as NVARCHAR, whose bytes are others.
-                "varchar" => Bytes($"CAST({column} AS VARCHAR(MAX))"),
-                "nvarchar" => Bytes($"CAST({column} AS NVARCHAR(MAX))"),
+                "varchar" => Bytes(Trimmed(side, $"CAST({column} AS VARCHAR(MAX))", c, 1)),
+                "nvarchar" => Bytes(Trimmed(side, $"CAST({column} AS NVARCHAR(MAX))", c, 2)),
                 "char" or "nchar" => Bytes(Padded(side, column, c)),
                 "image" => $"CAST({column} AS VARBINARY(MAX))",
-                "datetimeoffset" => $"CAST({column} AS NVARCHAR(50))",
+                // One moment and offset have several spellings, and the column may keep fewer places than the file has.
+                "datetimeoffset" => $"CAST({(side == "Target" ? column : $"CAST({column} AS DATETIMEOFFSET({c.DateTimePrecision.ToString(CultureInfo.InvariantCulture)}))")} AS NVARCHAR(50))",
                 _ => column
             };
         }
@@ -1551,16 +1555,34 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
     }
 
     /// <summary>
-    /// MySQL and MariaDB have no error of the user's own inside an UPDATE, so there the refusal is a text that does not convert, and
-    /// the server's message speaks of a DECIMAL. This says what the other engines say; any other error is returned as it is.
+    /// MySQL and MariaDB have no error of the user's own inside an UPDATE, so there a refusal is a text that does not convert or a number
+    /// out of range, and the server's message speaks of that. This says what the other engines say; any other error is returned as it is.
     /// </summary>
-    internal static Exception InOwnWords(Exception error, Platform platform, IEnumerable<string> batches, string table = null) =>
-        platform.GetBasePlatform() == Platform.MySQL && error is System.Data.Common.DbException && error.Message.Contains($"'{RowMergeMySql.SameKey}'", StringComparison.OrdinalIgnoreCase)
-            ? new InvalidOperationException(SameRowMySql(string.Join("\n", batches.Where(b => b.Contains(RowMergeMySql.SameKey, StringComparison.Ordinal))), table), error)
+    internal static Exception InOwnWords(Exception error, Platform platform, IEnumerable<string> batches, string table = null)
+    {
+        if (platform.GetBasePlatform() != Platform.MySQL || error is not System.Data.Common.DbException) return error;
+        if (error.Message.Contains($"'{RowMergeMySql.SameKey}'", StringComparison.OrdinalIgnoreCase))
+            return new InvalidOperationException(SameRowMySql(ScriptsWith(RowMergeMySql.SameKey), table), error);
+        return error.Message.Contains(CharacterLost, StringComparison.Ordinal)
+            ? new InvalidOperationException($"The text for {FilledTableMySql(ScriptsWith(CharacterLost), table)} has a character that its column's character set does not have, and would be stored as another one.", error)
             : error;
 
+        string ScriptsWith(string mark) => string.Join("\n", batches.Where(b => b.Contains(mark, StringComparison.Ordinal)));
+    }
+
     private static string SameRowMySql(string script, string otherwise = null) =>
-        $"Two rows of the data would change the same row of {(GeneratedScriptContent.FilledTablesMySql(script) is [var table] ? table : otherwise ?? "a table")}.";
+        $"Two rows of the data would change the same row of {FilledTableMySql(script, otherwise)}.";
+
+    private static string FilledTableMySql(string script, string otherwise) =>
+        GeneratedScriptContent.FilledTablesMySql(script) is [var table] ? table : otherwise ?? "a table";
+
+    // The largest BIGINT. Adding to it is an error whatever the sql_mode, and the server's message quotes it.
+    private const string CharacterLost = "9223372036854775807";
+
+    /// <summary>True in SQL where a text has a character that the character set lacks: without a strict sql_mode the server stores a question mark for it. Null for a set that has them all.</summary>
+    internal static string LosesACharacterMySql(string text, string characterSet) =>
+        characterSet == null || characterSet.Equals("utf8mb4", StringComparison.OrdinalIgnoreCase) ? null
+            : $"LENGTH({text}) <> CHAR_LENGTH({text}) AND CONVERT(CONVERT({text} USING {characterSet}) USING utf8mb4) COLLATE utf8mb4_bin <> CONVERT({text} USING utf8mb4) COLLATE utf8mb4_bin";
 
     internal const string TwoRows = "two rows of the data";
 
@@ -2788,7 +2810,7 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         private string Value(MySqlColumnInfo c) => AssignedValueMySql(c, _hasTextTwins);
 
         private string Unchanged(MySqlColumnInfo c) =>
-            SameValueMySql(c, $"Target.{MyQuote(c.Name)}", _isMariaDb, IsHeldAsText(c)) + (_hasTextTwins ? AndReadWhole(c) : "");
+            SameValueMySql(c, $"Target.{MyQuote(c.Name)}", _isMariaDb, IsHeldAsText(c), _portableCollation) + (_hasTextTwins ? AndReadWhole(c) : "");
 
         // The chunked form. A chunk sees its own rows only, so what the table held of each key is noted for every chunk before
         // the first one changes a row; two rows of one key are then refused, left alone or added as in the single form.
@@ -2918,6 +2940,8 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
             if (IsBinaryTypeMySql(c.DataType))
                 // FROM_BASE64 gives NULL for text that is not base64; the CAST is an error in an INSERT or UPDATE under strict mode.
                 return $"IF(jt.{MyQuote(c.Name)} IS NOT NULL AND {typed} IS NULL, CAST('not base64' AS DECIMAL), {typed})";
+            if (MySqlTextTypes.Contains(c.DataType) && !c.IsJson && LosesACharacterMySql(typed, c.CharacterSet) is { } loses)
+                return $"IF({loses}, CAST({CharacterLost} + CHAR_LENGTH({typed}) AS CHAR), {typed})";
             if (!hasTextTwins || !HasTextTwinMySql(c)) return typed;
             var text = $"jt.{MyQuote(TextTwinMySql(c))}";
             return c.DataType.ToLowerInvariant() switch
@@ -2997,7 +3021,7 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
                 return new KeyPart($"HEX({target})", $"HEX({BuildSingleSelectExpressionMySql(c, source + ".")})");
             if (!MySqlCharacterTypes.Contains(c.DataType))
             {
-                var value = c.IsJson ? delivered : BuildSingleSelectExpressionMySql(c, source + ".");
+                var value = c.IsJson ? delivered : AsStoredMySql(c, BuildSingleSelectExpressionMySql(c, source + "."));
                 return IsBinaryTypeMySql(c.DataType) && bounded
                     ? new KeyPart(target, $"LEFT({value}, {c.CharMaxLength})", $" AND IFNULL(LENGTH({value}), 0) <= {c.CharMaxLength}")
                     : new KeyPart(target, value);
@@ -3038,19 +3062,41 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         // on MariaDB from 10.11.17 and 11.4.11 (MDEV-33083). So rows already present exactly as delivered are left out. Text
         // is compared as utf8mb4 bytes, because a case-insensitive or PAD SPACE collation would call a real change equal,
         // and a missed change is worse than an unneeded update; JSON is compared as documents.
-        private static string SameValueMySql(MySqlColumnInfo c, string live, bool isMariaDb, bool heldAsText)
+        private static string SameValueMySql(MySqlColumnInfo c, string live, bool isMariaDb, bool heldAsText, bool portableCollation)
         {
             var delivered = BuildSingleSelectExpressionMySql(c, "jt.");
             if (c.IsJson) return SameDocumentMySql(live, delivered, isMariaDb, heldAsText);
             if (MySqlCharacterTypes.Contains(c.DataType))
-                return $"CAST(CONVERT({live} USING utf8mb4) AS BINARY) <=> CAST(CONVERT({AsStoredMySql(c, delivered)} USING utf8mb4) AS BINARY)";
+            {
+                var same = $"{Utf8Bytes(live)} <=> {Utf8Bytes(AsStoredMySql(c, delivered))}";
+                return SameMemberMySql(c, live, delivered, portableCollation) is { } member ? $"({same} OR {member})" : same;
+            }
             // MySQL refuses to compare a VECTOR at all (1210), so its bytes are compared.
             if (c.DataType.Equals("vector", StringComparison.OrdinalIgnoreCase)) return $"HEX({live}) <=> HEX({delivered})";
             // A FLOAT keeps the nearest single-precision number, so 0.1 as stored is not the delivered 0.1 where that is read as
             // text or a double. Within half a step of the delivered number is what storing it would give.
             if (c.DataType.Equals("float", StringComparison.OrdinalIgnoreCase))
                 return $"({live} <=> {delivered} OR COALESCE(ABS({live} - {delivered}) <= POW(2, FLOOR(LOG2(ABS({delivered}))) - 24), FALSE))";
-            return $"{live} <=> {delivered}";
+            return $"{live} <=> {AsStoredMySql(c, delivered)}";
+        }
+
+        private static readonly Regex MemberOfAType = new("'(?<name>(?:[^']|'')*)'", RegexOptions.CultureInvariant | RegexOptions.Compiled);
+
+        // An ENUM stores the member that a text equals under the column's collation, or whose number it is; a SET stores its members in the
+        // order of the column. Null for another type, and where two members could be taken for each other.
+        private static string SameMemberMySql(MySqlColumnInfo c, string live, string delivered, bool portableCollation)
+        {
+            var isSet = c.DataType.Equals("set", StringComparison.OrdinalIgnoreCase);
+            if (!isSet && !c.DataType.Equals("enum", StringComparison.OrdinalIgnoreCase)) return null;
+            var members = MemberOfAType.Matches(c.ColumnType).Select(m => m.Groups["name"].Value.Replace("''", "'")).ToList();
+            if (members.Count == 0 || members.Exists(m => m.Contains('\\')) || portableCollation && members.Select(DeliveredContent.Folded).Distinct(StringComparer.Ordinal).Count() < members.Count) return null;
+            var part = KeyPartMySql(c, "jt", "Target", portableCollation);
+            var named = isSet
+                ? $"CHAR_LENGTH({live}) = CHAR_LENGTH({delivered}) AND {Utf8Bytes(live)} = {Utf8Bytes($"CONCAT_WS(',', {string.Join(", ", members.Select(m => NameLiteral(m, Platform.MySQL)).Select(m => $"IF(FIND_IN_SET({m}, {part.Delivered}), {m}, NULL)"))})")}"
+                : $"{part.Scanned} = {part.Delivered}{part.Also}";
+            // A number that is a member's name is that member.
+            var numbered = members.Exists(m => m.Trim().Length > 0 && m.Trim().All(char.IsAsciiDigit)) ? "" : $" OR IF({delivered} REGEXP '^[0-9]{{1,18}}$', {live} + 0 = {delivered} + 0, FALSE)";
+            return $"IFNULL({named}{numbered}, FALSE)";
         }
 
         // JSON_EXTRACT(x, '$') writes a document in the server's one form. On MariaDB the two texts are compared: compared as JSON, a
@@ -3069,12 +3115,15 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
 
         private static string Utf8Bytes(string text) => $"CAST(CONVERT({text} USING utf8mb4) AS BINARY)";
 
-        // The engine drops a CHAR's trailing spaces, and a VARCHAR's past its length, without refusing the value.
+        // The engine drops a CHAR's trailing spaces, and a VARCHAR's past its length, without refusing the value. It fills a BINARY up
+        // with zero bytes, and takes a YEAR of two digits for one from 1970 to 2069; the number 0 is the year 0000.
         private static string AsStoredMySql(MySqlColumnInfo c, string text) => c.DataType.ToLowerInvariant() switch
         {
             "char" => $"RTRIM({text})",
             "varchar" when c.CharMaxLength is > 0 =>
                 $"IF(CHAR_LENGTH({text}) > {c.CharMaxLength} AND CHAR_LENGTH(RTRIM({text})) <= {c.CharMaxLength}, LEFT({text}, {c.CharMaxLength}), {text})",
+            "binary" when c.CharMaxLength is > 0 => $"IF(LENGTH({text}) < {c.CharMaxLength}, RPAD({text}, {c.CharMaxLength}, 0x00), {text})",
+            "year" => $"({text} + IF({text} BETWEEN 1 AND 69, 2000, IF({text} BETWEEN 70 AND 99, 1900, 0)))",
             _ => text
         };
     }
@@ -3262,6 +3311,9 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // "Illegal mix of collations" (1267) when the two sides differ.
     private static readonly HashSet<string> MySqlCharacterTypes = new(StringComparer.OrdinalIgnoreCase)
         { "char", "varchar", "tinytext", "text", "mediumtext", "longtext", "enum", "set" };
+
+    // Those that hold any text, and not only the members the column names.
+    private static readonly HashSet<string> MySqlTextTypes = new(MySqlCharacterTypes.Except(["enum", "set"]), StringComparer.OrdinalIgnoreCase);
 
     // ---- MariaDB 10.2-10.5 chunked shred -------------------------------------------------------
     //

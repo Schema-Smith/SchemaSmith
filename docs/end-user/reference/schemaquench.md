@@ -2106,9 +2106,11 @@ The chosen idiom varies per platform -- `MERGE` on SQL Server and on PostgreSQL 
 
 ### Refused rows
 
-Delivery stores what a plain `INSERT` of the same value stores, and refuses what a plain `INSERT` refuses. Text longer than its column, a number outside its type's range, a date that does not exist, an object or array for a column that holds neither text nor JSON, a broken foreign key, a missing required value, a second unique index that already holds the value: each fails the delivery, and the run exits `2`. Rounding and trimming an engine does on any `INSERT` (`1.239` into `DECIMAL(5,2)`, spaces past the end of a `VARCHAR`) still happen. On MySQL and MariaDB this follows the server's `sql_mode`: with strict mode off, which is not the default, the server itself changes a value to fit.
+Delivery stores what a plain `INSERT` of the same value stores, and refuses what a plain `INSERT` refuses. Text longer than its column, a number outside its type's range, a date that does not exist, an object or array for a column that holds neither text nor JSON, a broken foreign key, a missing required value, a second unique index that already holds the value: each fails the delivery, and the run exits `2`. Rounding and trimming an engine does on any `INSERT` (`1.239` into `DECIMAL(5,2)`, spaces past the end of a `VARCHAR`) still happen. On MySQL and MariaDB this follows the server's `sql_mode`: with strict mode off, which is not the default, the server itself changes most values to fit.
 
 One SQL Server value is refused although a plain `INSERT` takes it: text with a character its `CHAR`, `VARCHAR` or `TEXT` column's code page does not have. SQL Server stores `?` for it, or a character that looks like it (`a` for `ā`), and says nothing. Make the column `NVARCHAR`, or give it a collation that has the character. A row an `Insert` delivery skips because its key is already there is not refused for its other columns.
+
+MySQL and MariaDB refuse a character that the column's character set does not have, such as Cyrillic text in a `latin1` column, only under a strict `sql_mode`, and otherwise store `?`. A delivery refuses it in both cases. Make the column `utf8mb4`.
 
 The message names the table, the row by its key and its place in the content file, and the column when one value is at fault:
 

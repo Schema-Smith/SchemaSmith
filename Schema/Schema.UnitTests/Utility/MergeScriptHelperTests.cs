@@ -2052,6 +2052,7 @@ public class MergeScriptHelperTests
     [TestCase("text", "CAST(Target.[C] AS VARCHAR(MAX))")]
     [TestCase("image", "CAST(Target.[C] AS VARBINARY(MAX))")]
     [TestCase("datetimeoffset", "CAST(Target.[C] AS NVARCHAR(50))")]
+    [TestCase("datetimeoffset", "CAST(CAST(Source.[C] AS DATETIMEOFFSET(")]
     [TestCase("int", "(Target.[C]) <> (Source.[C])")]
     public void BuildMergeScript_SqlServer_UpdateCompare_ReadsEachTypeThroughOneWithEquality(string dataType, string expected)
     {
@@ -2336,7 +2337,7 @@ public class MergeScriptHelperTests
             tokenizeScripts: false, mergeFilter: null);
 
         // An offset change naming the same instant is still a change: compared as its text
-        Assert.That(result, Does.Contain("CAST(Target.[EventTime] AS NVARCHAR(50))) <> (CAST(Source.[EventTime] AS NVARCHAR(50))"));
+        Assert.That(result, Does.Contain("CAST(Target.[EventTime] AS NVARCHAR(50))) <> (CAST(CAST(Source.[EventTime] AS DATETIMEOFFSET("));
         Assert.That(result, Does.Contain("[EventTime] = Source.[EventTime]"));
     }
 
@@ -3735,6 +3736,45 @@ public class MergeScriptHelperTests
     {
         Assert.That(TextKeyMerge("latin1", "latin1_swedish_ci", portable: false).Insert(), Does.Contain(
             "CONVERT(CONVERT(LEFT(jt.`k`, 20) USING latin1) USING utf8mb4) COLLATE utf8mb4_bin <=> CONVERT(LEFT(jt.`k`, 20) USING utf8mb4) COLLATE utf8mb4_bin"));
+    }
+
+    // Only a set that lacks characters is checked, and only a column that holds any text: an ENUM stores a member or nothing.
+    [TestCase("varchar", "latin1", "USING latin1)")]
+    [TestCase("longtext", "utf8mb3", "USING utf8mb3)")]
+    [TestCase("varchar", "utf8mb4", null)]
+    [TestCase("varchar", null, null)]
+    [TestCase("enum", "latin1", null)]
+    public void RowMergeMySql_ChecksForACharacterTheColumnsSetLacks(string type, string characterSet, string expected)
+    {
+        var sql = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "s", DataType = type, ColumnType = "enum('a')", CharMaxLength = 20, CharacterSet = characterSet }]).Insert();
+
+        Assert.That(sql, expected == null ? Does.Not.Contain("9223372036854775807") : Does.Contain("9223372036854775807").And.Contain(expected));
+    }
+
+    // Where two members differ only in case or accents, a script for another server cannot tell which one a text names, and compares bytes.
+    [TestCase("enum('a','b')", true, true)]
+    [TestCase("enum('a','A')", true, false)]
+    [TestCase("enum('e','\u00e9')", true, false)]
+    [TestCase("enum('a','A')", false, true)]
+    [TestCase("enum('a\\\\b')", false, false)]
+    [TestCase("set('a','b')", true, true)]
+    public void RowMergeMySql_TakesATextForTheMemberItNames_WhereOnlyOneCanBeMeant(string type, bool portable, bool named)
+    {
+        var sql = new MergeScriptHelper.RowMergeMySql("db", "t",
+            [new() { Name = "k", DataType = "int", IsNullable = false }, new() { Name = "e", DataType = type[..type.IndexOf('(')], ColumnType = type, CharMaxLength = 3, CharacterSet = "latin1", Collation = "latin1_swedish_ci" }],
+            "(SELECT 1) AS jt", "`k`", portable, hasTextTwins: false, isMariaDb: false).Update();
+
+        Assert.That(sql.Contains("IFNULL(", StringComparison.Ordinal) && sql.Contains("REGEXP", StringComparison.Ordinal), Is.EqualTo(named), sql);
+    }
+
+    // '2' is then the member of that name, and not the second one.
+    [TestCase("enum('2','1')", false)]
+    [TestCase("enum('x','y')", true)]
+    public void RowMergeMySql_TakesANumberForAMember_OnlyWhereNoMemberIsNamedByOne(string type, bool numbered)
+    {
+        var sql = MergeOf([new() { Name = "Id", DataType = "int" }, new() { Name = "e", DataType = "enum", ColumnType = type, CharMaxLength = 1, CharacterSet = "utf8mb4", Collation = "utf8mb4_general_ci" }]).Update();
+
+        Assert.That(sql.Contains("REGEXP", StringComparison.Ordinal), Is.EqualTo(numbered));
     }
 
     // The delivered key is cut so that the server can hash it; one that was longer must not match the row it was cut into.

@@ -738,8 +738,8 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND f > 123456.79"), Is.EqualTo(1), "a small change is delivered");
     }
 
-    /// <summary>Fails when <paramref name="redeliver"/> writes to the row; engines without a way to see that check nothing.</summary>
-    protected virtual void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id) => redeliver();
+    /// <summary>Fails when <paramref name="redeliver"/> writes to the row.</summary>
+    protected abstract void AssertRedeliveryTouchesNothing(Action redeliver, string table, int id);
 
     [Test]
     public void ABinaryKey_IsMatched()

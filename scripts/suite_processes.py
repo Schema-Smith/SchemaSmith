@@ -31,7 +31,7 @@ ALONE = "ServerGlobal"
 # The globals the integration tests set and restore. A setter that is killed leaves its value behind, so the runner reads
 # these around each engine's processes. ServerGlobalGuardUseTests compares the list with the tests.
 SERVER_GLOBALS = ("connect_timeout", "explicit_defaults_for_timestamp", "innodb_file_per_table", "innodb_force_primary_key",
-                  "log_bin_trust_function_creators", "mysql56_temporal_format")
+                  "log_bin_trust_function_creators", "mysql56_temporal_format", "sql_mode")
 # A run that passed leaves this file in its results folder; later runs compare their times with it.
 GREEN = "green"
 # A fixture is named when it took this many times as long as the unchanged ones suggest, and this many seconds more.

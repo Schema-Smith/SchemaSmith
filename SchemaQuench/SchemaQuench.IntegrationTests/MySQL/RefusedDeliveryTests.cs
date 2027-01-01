@@ -10,7 +10,7 @@ namespace SchemaQuench.IntegrationTests.MySQL;
 [Category("MySQL")]
 [Category("Integration")]
 [NonParallelizable]
-public class RefusedDeliveryTests : RefusedDeliverySharedTests
+public class RefusedDeliveryTests : RefusedDeliveryMySqlFamilySharedTests
 {
     protected override Platform Platform => Platform.MySQL;
     protected override string MainDb => FixtureSetup.MainDb;

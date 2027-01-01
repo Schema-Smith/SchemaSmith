@@ -387,6 +387,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a delivery refuses a character its column's character set does not have, whatever the `sql_mode`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MySQL and MariaDB: a delivery refuses a time zone in a `TIMESTAMP` or `DATETIME` value that the server would leave out",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a delivery with `MergeDisableTriggers` keeps foreign keys enforced",
       "packageFormat": false
     },

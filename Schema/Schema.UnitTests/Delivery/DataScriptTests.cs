@@ -241,6 +241,19 @@ public class DataScriptTests
         Assert.That(told.InnerException, Is.SameAs(server));
     }
 
+    // The server calls it a number out of range.
+    [TestCase(Platform.MySQL)]
+    [TestCase(Platform.MariaDb)]
+    public void ErrorOf_SaysThatACharacterWouldBeLost(Platform platform)
+    {
+        var server = new ServerException("BIGINT value is out of range in '(9223372036854775807 + char_length(`jt`.`s`))'");
+
+        var told = DataScript.ErrorOf(server, platform, ["SELECT 1;", "INSERT INTO `d`.`t` (`s`) SELECT IF(1, CAST(9223372036854775807 + CHAR_LENGTH(jt.`s`) AS CHAR), jt.`s`);"]);
+
+        Assert.That(told.Message, Is.EqualTo("The text for `d`.`t` has a character that its column's character set does not have, and would be stored as another one."));
+        Assert.That(told.InnerException, Is.SameAs(server));
+    }
+
     [Test]
     public void ErrorOf_LeavesAnyOtherErrorAsItIs()
     {

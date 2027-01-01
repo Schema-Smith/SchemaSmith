@@ -10,7 +10,7 @@ namespace SchemaQuench.IntegrationTests.MariaDb;
 [Category("MariaDb")]
 [Category("Integration")]
 [NonParallelizable]
-public class RefusedDeliveryTests : RefusedDeliverySharedTests
+public class RefusedDeliveryTests : RefusedDeliveryMySqlFamilySharedTests
 {
     protected override Platform Platform => Platform.MariaDb;
     protected override string MainDb => FixtureSetup.MainDb;
