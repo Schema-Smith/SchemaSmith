@@ -16,6 +16,9 @@ public abstract class DestructiveChangeMySqlFamilyTests : DestructiveChangeShare
 {
     private const string Typed = "dc_typed";
 
+    // MySQL before 8.0.16 has none, and MariaDB before 10.2.22 cannot list the ones it has.
+    protected override bool HasChecks => System.Convert.ToInt64(Scalar("SELECT COUNT(*) FROM information_schema.TABLES WHERE TABLE_SCHEMA = 'information_schema' AND TABLE_NAME = 'CHECK_CONSTRAINTS'")) == 1;
+
     private void DeployTyped(string type, string value)
     {
         Exec($"DROP TABLE IF EXISTS `{MainDb}`.{Typed}");

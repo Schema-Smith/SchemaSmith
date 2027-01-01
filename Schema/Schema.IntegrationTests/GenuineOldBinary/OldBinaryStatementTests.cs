@@ -100,13 +100,17 @@ public class OldBinaryStatementTests
                 { "Name": "[D]", "DataType": "INT", "Nullable": false, "Default": "1" }
                 """));
             Execute(cmd, "INSERT INTO dbo.OldBinStatements (Id, V) VALUES (1, 1.2345)");
+            Execute(cmd, "CREATE INDEX ix_gone ON dbo.OldBinStatements (D) WHERE Gone IS NOT NULL");
+            Execute(cmd, "ALTER TABLE dbo.OldBinStatements ADD CONSTRAINT ck_gone CHECK (Gone > 0)");
+            Execute(cmd, "CREATE STATISTICS st_gone ON dbo.OldBinStatements (Gone)");
 
             var change = Table("""
                 { "Name": "[V]", "DataType": "decimal(10,2)", "Nullable": true }, { "Name": "[D]", "DataType": "INT", "Nullable": false, "Default": "2" },
                 { "Name": "[Added]", "DataType": "datetime2", "Nullable": true }
                 """);
             var refused = Assert.Throws<SqlException>(() => Run(cmd, "SchemaSmith.TableQuench", change, ("@DestructiveChangePolicy", "fail")));
-            Assert.That(refused!.Message, Does.Contain("OldBinStatements.V").And.Contain("OldBinStatements.Gone"));
+            Assert.That(refused!.Message, Does.Contain("OldBinStatements.V").And.Contain("column dbo.OldBinStatements.Gone dropped together with check constraint dbo.OldBinStatements.ck_gone, "
+                + "index dbo.OldBinStatements.ix_gone, statistics dbo.OldBinStatements.st_gone"));
 
             Execute(cmd, "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID");
             Run(cmd, "SchemaSmith.TableQuench", change);

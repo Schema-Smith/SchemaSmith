@@ -59,18 +59,38 @@ BEGIN
   END IF;
 
   IF p_DropColumns THEN
-    -- Another table's key over the column goes with it, and nothing puts back one the package does not declare: whoever
-    -- accepts the column under 'fail' accepts that too, so Detail names it. Otherwise the drop warns of it by itself.
+    -- The keys, checks, indexes and statistics over the column go with it, another table's key too, and nothing puts back one
+    -- the package does not declare: whoever accepts the column under 'fail' accepts that too, so Detail names it. Otherwise
+    -- the drop says it by itself.
     INSERT INTO temp_destructive ("Kind", "TableName", "ObjectName", "Detail")
       SELECT 'column drop', ec."TableSchema" || '.' || ec."TableName", ec."TableSchema" || '.' || ec."TableName" || '.' || ec."ColumnName",
-             (SELECT LEFT(STRING_AGG('foreign key ' || cn.nspname || '.' || cc.relname || '.' || fk.conname, ', ' ORDER BY cn.nspname, cc.relname, fk.conname), 400)
-                FROM pg_constraint fk
-                JOIN pg_attribute a ON a.attrelid = fk.confrelid AND a.attnum = ANY (fk.confkey) AND a.attname = ec."ColumnName"
-                JOIN pg_class cc ON cc.oid = fk.conrelid
-                JOIN pg_namespace cn ON cn.oid = cc.relnamespace
-               WHERE p_Policy = 'fail' AND fk.contype = 'f' AND fk.conrelid <> fk.confrelid
-                 AND fk.confrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
-                 AND NOT EXISTS (SELECT 1 FROM temp_fks f WHERE f."TableSchema" = cn.nspname AND f."TableName" = cc.relname AND f."Name" = fk.conname))
+             (SELECT CASE WHEN LENGTH(g."List") > 400 THEN LEFT(g."List", 397) || '...' ELSE g."List" END
+                FROM (SELECT STRING_AGG(DISTINCT k."Kind" || ' ' || tn.nspname || '.' || tc.relname || '.' || k."Name", ', '
+                                        ORDER BY k."Kind" || ' ' || tn.nspname || '.' || tc.relname || '.' || k."Name") AS "List"
+                        FROM pg_attribute a
+                        JOIN pg_depend dp ON dp.refclassid = 'pg_class'::regclass AND dp.refobjid = a.attrelid AND dp.refobjsubid = a.attnum
+                        JOIN LATERAL (
+                          SELECT CASE con.contype WHEN 'c' THEN 'check constraint' WHEN 'f' THEN 'foreign key' WHEN 'p' THEN 'primary key' WHEN 'u' THEN 'unique constraint' ELSE 'exclusion constraint' END AS "Kind",
+                                 con.conrelid AS "TableId", con.conname::TEXT AS "Name"
+                            FROM pg_constraint con
+                           WHERE dp.classid = 'pg_constraint'::regclass AND con.oid = dp.objid AND con.contype IN ('c', 'f', 'p', 'u', 'x')
+                          UNION ALL
+                          SELECT 'index', ix.indrelid, ic.relname::TEXT
+                            FROM pg_index ix JOIN pg_class ic ON ic.oid = ix.indexrelid
+                           WHERE dp.classid = 'pg_class'::regclass AND ix.indexrelid = dp.objid
+                          UNION ALL
+                          SELECT 'statistics', se.stxrelid, se.stxname::TEXT
+                            FROM pg_statistic_ext se
+                           WHERE dp.classid = 'pg_statistic_ext'::regclass AND se.oid = dp.objid) k ON TRUE
+                        JOIN pg_class tc ON tc.oid = k."TableId"
+                        JOIN pg_namespace tn ON tn.oid = tc.relnamespace
+                       WHERE p_Policy = 'fail' AND a.attname = ec."ColumnName"
+                         AND a.attrelid = to_regclass(QUOTE_IDENT(ec."TableSchema") || '.' || QUOTE_IDENT(ec."TableName"))
+                         AND NOT EXISTS (SELECT 1 FROM temp_fks x WHERE k."Kind" = 'foreign key' AND x."TableSchema" = tn.nspname AND x."TableName" = tc.relname AND x."Name" = k."Name")
+                         AND NOT EXISTS (SELECT 1 FROM temp_checks x WHERE k."Kind" = 'check constraint' AND x."TableSchema" = tn.nspname AND x."TableName" = tc.relname AND x."Name" = k."Name")
+                         AND NOT EXISTS (SELECT 1 FROM temp_excludes x WHERE k."Kind" = 'exclusion constraint' AND x."TableSchema" = tn.nspname AND x."TableName" = tc.relname AND x."Name" = k."Name")
+                         AND NOT EXISTS (SELECT 1 FROM temp_statistics x WHERE k."Kind" = 'statistics' AND x."TableSchema" = tn.nspname AND x."TableName" = tc.relname AND x."Name" = k."Name")
+                         AND NOT EXISTS (SELECT 1 FROM temp_indexes x WHERE k."Kind" IN ('primary key', 'unique constraint', 'index') AND x."TableSchema" = tn.nspname AND x."TableName" = tc.relname AND x."Name" = k."Name")) g)
         FROM temp_existing_columns ec
         JOIN temp_tables tt ON tt."Schema" = ec."TableSchema" AND tt."Name" = ec."TableName"
         WHERE NOT EXISTS (SELECT 1 FROM temp_columns c

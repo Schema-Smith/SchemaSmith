@@ -129,6 +129,64 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    /// <summary>False on a server that has no check constraints.</summary>
+    protected virtual bool HasChecks => true;
+    /// <summary>A statement that makes the statistics object dc_st over column b. Null where there is none.</summary>
+    protected virtual string MakeStatistics => null;
+
+    // Whoever accepts the column accepts the loss of these too, and nothing puts one back.
+    [Test]
+    public void UnderFail_WhatTheColumnTakesAlong_IsNamed_WhenThePackageDoesNotDeclareIt()
+    {
+        const string child = "dc_child";
+        Exec($"CREATE UNIQUE INDEX dc_ux ON {Qualified(Kept)} (b)");
+        Exec($"CREATE INDEX dc_two ON {Qualified(Kept)} (a, b)");
+        Exec($"CREATE INDEX dc_other ON {Qualified(Kept)} (a)");
+        if (MakeStatistics != null) Exec(MakeStatistics);
+        if (HasChecks) Exec($"ALTER TABLE {Qualified(Kept)} ADD CONSTRAINT dc_ck CHECK (b > 0)");
+        Exec($"CREATE TABLE {Qualified(child)} (r INT, CONSTRAINT dc_fk FOREIGN KEY (r) REFERENCES {Qualified(Kept)} (b))");
+        try
+        {
+            WritePackage("");
+            WriteFile("Tables", TableFileName(Kept), TableJson(Kept, "a"));
+            WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+            var expected = (HasChecks ? $"check constraint {Qualified(Kept)}.dc_ck, " : "")
+                           + $"foreign key {Qualified(child)}.dc_fk, index {Qualified(Kept)}.dc_two, index {Qualified(Kept)}.dc_ux"
+                           + (MakeStatistics == null ? "" : $", statistics {Qualified(Kept)}.dc_st");
+
+            var preview = Deploy(whatIf: true, expectSuccess: false, settings: Policy("fail"));
+            var refused = Deploy(expectSuccess: false, settings: Policy("fail"));
+            var still = ColumnExists(Kept, "b");
+            var accepted = Deploy(settings: Policy("fail", $"{Qualified(Kept)}.b"));
+
+            Assert.Multiple(() =>
+            {
+                foreach (var run in new[] { preview, refused, accepted })
+                    Assert.That(run.Audit.Where(r => r.Action == "destructive").Select(r => r.Detail), Is.EqualTo(new[] { expected }), run.DescribeAudit());
+                Assert.That(refused.Failure?.Error, Does.Contain($"column {Qualified(Kept)}.b dropped together with {expected}"));
+                Assert.That(still, Is.True);
+                Assert.That(accepted.Log, Has.Some.Contains($"Destructive change (accepted): column {Qualified(Kept)}.b dropped together with {expected}"));
+                Assert.That(ColumnExists(Kept, "b"), Is.False);
+            });
+        }
+        finally { Exec(Drop(child)); }
+    }
+
+    [Test]
+    public void UnderFail_AnIndexThePackageDeclaresOverOtherColumns_IsNotNamed()
+    {
+        string Json(string columns, params string[] names) => TableJson(Kept, names).Replace("\"Indexes\": [", $"\"Indexes\": [ {{ \"Name\": \"dc_ix\", \"IndexColumns\": \"{columns}\" }},");
+        WritePackage("");
+        WriteFile("Tables", TableFileName(Gone), TableJson(Gone, "a"));
+        WriteFile("Tables", TableFileName(Kept), Json("a,b", "a", "b"));
+        Deploy();
+        WriteFile("Tables", TableFileName(Kept), Json("a", "a"));
+
+        var refused = Deploy(expectSuccess: false, settings: Policy("fail"));
+
+        Assert.That(refused.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Detail}"), Is.EqualTo(new[] { $"{Qualified(Kept)}.b " }), refused.DescribeAudit());
+    }
+
     // PostgreSQL keeps every name apart by case. SQL Server's database decides, and the suite's is case-sensitive.
     [Test]
     public void UnderFail_AColumnAcceptedInAnotherCase_IsAcceptedWhereTheTargetIgnoresCase()

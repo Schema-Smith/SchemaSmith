@@ -18,6 +18,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     protected override string MainConnectionString => TestConnection("postgres");
     protected override string ConfigPrefix => "PostgreSQL";
     protected override string ProductName => "DestructiveChangeProduct";
+    protected override string MakeStatistics => "CREATE STATISTICS public.dc_st ON a, b FROM public.dc_kept";
 
     protected override string TableJson(string table, params string[] columns) => $$"""
         { "Schema": "public", "Name": "{{table}}",
