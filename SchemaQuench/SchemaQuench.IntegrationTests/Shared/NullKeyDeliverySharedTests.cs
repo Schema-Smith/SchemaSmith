@@ -40,7 +40,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         var isSqlServer = Platform.GetBasePlatform() == Platform.SqlServer;
         if (Count($"SELECT COUNT(*) FROM {(isSqlServer ? $"[{MainDb}]." : "")}INFORMATION_SCHEMA.TABLE_CONSTRAINTS WHERE CONSTRAINT_NAME = 'fk_nkd_x'{(Platform.GetBasePlatform() == Platform.MySQL ? $" AND TABLE_SCHEMA = '{MainDb}'" : "")}") > 0)
             Exec($"ALTER TABLE {Table("t")} DROP {(Platform.GetBasePlatform() == Platform.MySQL ? "FOREIGN KEY" : "CONSTRAINT")} fk_nkd_x");
-        foreach (var name in new[] { "leaf", "kid", "t", "log" }) Exec(DropSql(name));
+        foreach (var name in new[] { "leaf", "kid", "t", "log", "old" }) Exec(DropSql(name));
         _uniqueW = true;
         _indexOnW = true;
         _asDataTongsWritesIt = false;
@@ -540,6 +540,67 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null), Has.Some.Match("[Oo]ne row of the data would change several rows of .*nkd_kid"));
 
         Assert.That(new[] { Kids("k = 5 AND v = 1 AND up = 1"), Kids("k = 5 AND v = 1 AND up = 2"), Kids("k = 6 AND v = 2"), Kids("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 1, 3 }));
+    }
+
+    // What MergeScriptHelper.BuildMergeScript of release 2026.12.0, the generator of its DataTongs, writes for this table, the key "*id" and one row.
+    private string ScriptOfRelease2026_12_0(string mergeType)
+    {
+        var version = Platform == Platform.MariaDb ? Scalar("SELECT VERSION()").ToString()!.Split('.') : ["99"];
+        var withoutJsonTable = Platform == Platform.MariaDb && int.Parse(version[0]) * 100 + int.Parse(version[1]) < 1006;
+        var engine = withoutJsonTable ? "MySqlWithoutJsonTable" : Platform.GetBasePlatform() == Platform.MySQL ? "MySql" : Platform.ToString();
+        return File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderReleaseMergeScripts", "2026.12.0", $"{engine}-{mergeType.Replace("/", "")}.sql")).Replace("`nkd_db`", $"`{MainDb}`");
+    }
+
+    private void DeployTheOldTable(bool unique)
+    {
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteFile("Tables", "old.json", $$"""
+            { {{Identity("old")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": true }, { "Name": "a", "DataType": "VARCHAR(20)", "Nullable": true }, { "Name": "v", "DataType": "INT", "Nullable": true } ],
+              "Indexes": [ {{(unique ? "{ \"Name\": \"ux_nkd_old\", \"Unique\": true, \"IndexColumns\": \"id\" }" : "")}} ] }
+            """);
+        Deploy();
+    }
+
+    private long Olds(string where) => Count($"SELECT COUNT(*) FROM {Table("old")} WHERE {where}");
+
+    // Its statement for a row whose key is NULL writes into every row that has a NULL there, and a unique index allows several (not on SQL Server).
+    [Test]
+    public void AScriptOfAnEarlierRelease_IsRefused_WhereARowWithoutAKeyMatchesSeveralRows([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool oneIsAsInTheData, [Values] bool unique)
+    {
+        if (unique && Platform == Platform.SqlServer) Assert.Ignore("A unique index of SQL Server holds one NULL.");
+        DeployTheOldTable(unique);
+        Exec($"INSERT INTO {Table("old")} (id, a, v) VALUES (NULL, {(oneIsAsInTheData ? "'file', 100" : "'mine A', 1")}), (NULL, 'mine B', 2)");
+        WriteFile("After Scripts", "Populate old [ALWAYS].sql", ScriptOfRelease2026_12_0(mergeType));
+
+        const string several = "has 1 row where id is NULL, and the table has 2, which differ from each other. The script would write that row's values into each of them.";
+        var preview = Deploy(whatIf: true);
+        Assert.That(preview.Log.Where(l => l != null), Has.Some.Match($"^WARN .*The deploy would fail\\. .*{several}"));
+        Assert.That(preview.WouldFail(), Does.Contain(several));
+        Assert.That(Deploy(expectSuccess: false).Log.Where(l => l != null), Has.Some.Contains(several));
+        Assert.That(new[] { Olds(oneIsAsInTheData ? "a = 'file' AND v = 100" : "a = 'mine A' AND v = 1"), Olds("a = 'mine B' AND v = 2"), Olds("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 2 }));
+
+        // PostgreSQL has MERGE from 15 on, and 17 refuses this script's delete for any row.
+        if (Platform == Platform.PostgreSQL && (mergeType.EndsWith("Delete", StringComparison.Ordinal) || Count("SELECT current_setting('server_version_num')::int / 10000") < 15)) return;
+        Exec($"DELETE FROM {Table("old")} WHERE a = 'mine B'");
+        Deploy();
+        Assert.That(new[] { Olds("id IS NULL AND a = 'file' AND v = 100"), Olds("1 = 1") }, Is.EqualTo(new long[] { 1, 1 }));
+    }
+
+    // With the key "*id,v" that release compares v with = beside it.
+    [Test]
+    public void AScriptOfAnEarlierRelease_IsRefused_WhereOneOfTwoKeyColumnsIsNull()
+    {
+        if (Platform.GetBasePlatform() != Platform.MySQL) Assert.Ignore("The other engines' scripts compare both columns in one form.");
+        DeployTheOldTable(unique: false);
+        Exec($"INSERT INTO {Table("old")} (id, a, v) VALUES (NULL, 'mine A', 100), (NULL, 'mine B', 100), (NULL, 'mine C', 1)");
+        WriteFile("After Scripts", "Populate old [ALWAYS].sql", ScriptOfRelease2026_12_0("Insert/Update").Edited("AND Target.`id` <=> jt.`id`", "AND Target.`id` <=> jt.`id` AND Target.`v` = jt.`v`"));
+
+        Assert.That(Deploy(expectSuccess: false).Log.Where(l => l != null), Has.Some.Match("has 1 row where .*, and the table has 2, which differ from each other"));
+        Assert.That(new[] { Olds("a LIKE 'mine%'"), Olds("1 = 1") }, Is.EqualTo(new long[] { 3, 3 }));
+
+        Exec($"DELETE FROM {Table("old")} WHERE a = 'mine B'");
+        Deploy();
+        Assert.That(new[] { Olds("a = 'file' AND v = 100"), Olds("a = 'mine C' AND v = 1"), Olds("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 2 }));
     }
 
     // Which of them is meant makes no difference, so they are updated together, as before.

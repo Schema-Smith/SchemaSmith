@@ -157,7 +157,7 @@ internal static class GeneratedScriptContent
         {
             var ownStatements = string.Concat(parts.Select(p => p.Statements));
             var (updates, deletes) = (UpdatesRows.IsMatch(ownStatements), DeletesRows.IsMatch(ownStatements));
-            var columns = MatchedInScript(platform, ownStatements);
+            var columns = MatchedInScript(platform, ownStatements).Union(NullSafeInReleasedScript(platform, ownStatements), StringComparer.OrdinalIgnoreCase).ToList();
             if (!(updates || deletes) || columns.Count == 0) continue;
             var needs = parts.First().Needs;
             var contents = parts.Select(p => p.Content).ToList();
@@ -259,6 +259,13 @@ SELECT s.INDEX_NAME, COALESCE(s.COLUMN_NAME, '') FROM INFORMATION_SCHEMA.STATIST
 
     private static List<string> MatchedInScript(Platform platform, string statements) =>
         [.. ComparedInScript(platform, statements).Union(platform.GetBasePlatform() == Platform.MySQL ? CheckedForTwoRows(statements) : [], StringComparer.OrdinalIgnoreCase)];
+
+    // DataTongs 2026.12.0 wrote a statement of its own for the rows whose starred match column is NULL. It writes into every row with a NULL there.
+    private static readonly Regex RowsWithoutAKey = Pattern(@"\b(ON|WHERE) \((?<keys>jt\.`([^`]|``)+` IS NULL( OR jt\.`([^`]|``)+` IS NULL)*)\) AND ");
+
+    private static IEnumerable<string> NullSafeInReleasedScript(Platform platform, string statements) =>
+        platform.GetBasePlatform() == Platform.MySQL && RowsWithoutAKey.Match(statements) is { Success: true } released
+            ? DeliveredColumn.Matches(released.Groups["keys"].Value).Select(m => Unescaped(Platform.MySQL, m.Groups["name"].Value)) : [];
 
     private static IEnumerable<string> ComparedInScript(Platform platform, string statements) =>
         Target[platform.GetBasePlatform()].Match.Matches(statements).Select(m => Unescaped(platform, m.Groups["name"].Value)).Distinct(StringComparer.OrdinalIgnoreCase);
