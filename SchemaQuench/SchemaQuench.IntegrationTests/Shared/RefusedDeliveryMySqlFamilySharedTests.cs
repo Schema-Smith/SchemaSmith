@@ -1,7 +1,10 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Globalization;
+using System.Linq;
 using NUnit.Framework;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -29,6 +32,38 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
 
     private void AssertTheMoment(int id, decimal afterTen) =>
         Assert.That(Scalar($"SELECT UNIX_TIMESTAMP(at) - {TenOClock} FROM {Table("row")} WHERE id = {id}"), Is.EqualTo(afterTen), $"row {id}");
+
+    // Each of them can find a row by the key, and the delivery names them to the server.
+    [Test]
+    public void ATableWithSeveralIndexesOnItsKey_IsDelivered([Values] bool byScript, [Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values(1, 3, 5)] int others)
+    {
+        string[] names = ["ix_w", "ix, `` w", "ix_w_x", "ix_id_x", "ix_w_id"], on = ["w", "w,x", "w,x,id", "id,x", "w,id"];
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        void Deliver(string rows)
+        {
+            WriteFile("Tables", "row.json", $$"""
+                { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "w", "DataType": "INT", "Nullable": false }, { "Name": "x", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id,w" }, {{string.Join(", ", names.Take(others).Select((n, i) => $"{{ \"Name\": \"`{n}`\", \"IndexColumns\": \"{on[i]}\" }}"))}} ]
+                  {{(byScript ? "" : $$""", "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}" }""")}} }
+                """);
+            WriteFile("", "row.tabledata", rows);
+            if (byScript)
+            {
+                Deploy();
+                using var cmd = Connection.CreateCommand();
+                WriteFile("After Scripts", "Populate row [ALWAYS].sql", MergeScriptHelper.BuildMergeScript(Platform, cmd, MainDb, Table("row").Split('.')[^1], rows, "id,w",
+                    mergeUpdate: mergeType.Contains("Update", StringComparison.Ordinal), mergeDelete: mergeType.EndsWith("Delete", StringComparison.Ordinal), disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+                    mySqlServerVersionNum: Convert.ToInt32(Scalar("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)"), CultureInfo.InvariantCulture)));
+            }
+            Deploy(deliverData: !byScript);
+        }
+
+        Deliver("[{\"id\":1,\"w\":1,\"x\":1},{\"id\":2,\"w\":1,\"x\":1}]");
+        Deliver("[{\"id\":1,\"w\":1,\"x\":5},{\"id\":1,\"w\":2,\"x\":6}]");
+
+        Assert.That(new[] { "id = 1 AND w = 1 AND x = 5", "id = 1 AND w = 2 AND x = 6", "1 = 1" }.Select(w => Convert.ToInt64(Scalar($"SELECT COUNT(*) FROM {Table("row")} WHERE {w}"), CultureInfo.InvariantCulture)),
+            Is.EqualTo(new long[] { mergeType == "Insert" ? 0 : 1, 1, mergeType == "Insert/Update/Delete" ? 2 : 3 }));
+    }
 
     [Test]
     public void ATimestampWithAZone_IsStoredAsTheMomentItNames([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values(null, "+02:00", "-05:30")] string timeZone)

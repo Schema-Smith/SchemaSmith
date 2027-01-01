@@ -2585,7 +2585,7 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                              WHERE {MySqlNameMatch.Folded("o.TABLE_SCHEMA", "@db")} AND {MySqlNameMatch.Folded("o.TABLE_NAME", "@table")} AND o.SUB_PART IS NOT NULL)
 """;
         cmd.CommandText = $"""
-SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') ORDER BY s.NON_UNIQUE, s.INDEX_NAME SEPARATOR '\u0001'), '\u0001', 4), '')
+SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') ORDER BY s.NON_UNIQUE, s.INDEX_NAME SEPARATOR '{BetweenNames}'), '{BetweenNames}', 4), '')
   FROM INFORMATION_SCHEMA.STATISTICS s
  WHERE s.SEQ_IN_INDEX = 1
    AND s.INDEX_TYPE NOT IN ('FULLTEXT', 'SPATIAL')
@@ -2594,8 +2594,11 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
    AND s.COLUMN_NAME {isKey}{inFull}{isUsed}{isCertain};
 """;
         var names = cmd.ExecuteScalar() as string;
-        return forAnotherServer && names != "" ? null : names?.Replace("\u0001", ", ", StringComparison.Ordinal);
+        return forAnotherServer && names != "" ? null : names?.Replace(BetweenNames, ", ", StringComparison.Ordinal);
     }
+
+    // No index name holds it. In the query it has to be the character, which a raw string does not make of its escape.
+    private const string BetweenNames = "\u0001";
 
     /// <summary>The key columns a delivery of <paramref name="tableData"/> will match its rows by. What is wrong with the data or the key is for the delivery to report.</summary>
     internal static string KeysMatchedByMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, string tableData, bool isXml, string declaredColumns)
