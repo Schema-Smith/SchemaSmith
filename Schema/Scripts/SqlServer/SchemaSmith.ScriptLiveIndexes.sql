@@ -7,7 +7,7 @@ GO
 -- Writes into [CreateSql] of each row of the caller's #LiveIndexScripts the statements that make the live index [IndexId] of
 -- table [ObjectId] as it is now, on [TargetTable] (in brackets, schema first; NULL for the table itself): a primary key, a
 -- unique constraint, an index or a columnstore index, with its options, place, disabled state and extended properties.
--- [Online] = 1 builds it with ONLINE = ON. Nothing is run. XML, spatial and JSON indexes are left NULL.
+-- [Online] = 1 builds it with ONLINE = ON; [BesideTable] = 1 names no place, so it goes where the table is. Nothing is run. XML, spatial and JSON indexes are left NULL.
 -- The columns that came after SQL Server 2008 R2 are read in dynamic SQL.
 CREATE PROCEDURE SchemaSmith.ScriptLiveIndexes
 AS
@@ -62,7 +62,7 @@ BEGIN
                       WHERE p.[object_id] = i.[object_id] AND p.index_id = i.index_id AND p.data_compression_desc NOT IN ('NONE', 'COLUMNSTORE')
                       ORDER BY p.partition_number FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '') +
              CASE WHEN s.[Online] = 1 THEN ', ONLINE = ON' ELSE '' END, ''), 1, 2, '') + ')', '') +
-           CASE WHEN ds.[type] IN ('FG', 'PS')
+           CASE WHEN ds.[type] IN ('FG', 'PS') AND s.[BesideTable] = 0
                 THEN ' ON ' + QUOTENAME(ds.[name]) COLLATE DATABASE_DEFAULT +
                      ISNULL('(' + (SELECT QUOTENAME(COL_NAME(ic.[object_id], ic.column_id)) FROM sys.index_columns ic
                                     WHERE ic.[object_id] = i.[object_id] AND ic.index_id = i.index_id AND ic.partition_ordinal = 1) COLLATE DATABASE_DEFAULT + ')', '')

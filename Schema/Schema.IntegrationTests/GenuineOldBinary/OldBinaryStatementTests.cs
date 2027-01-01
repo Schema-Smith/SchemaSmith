@@ -12,7 +12,8 @@ namespace Schema.IntegrationTests.GenuineOldBinary;
 
 // Statements a deploy runs outside the create path the sibling fixtures cover, each of which once used syntax or a
 // function a supported old server does not have: the deploy's work lock and the kindle lock's holder, read from C#; the
-// destructive-change gate's type change; the index-only ingest; and the restore of a foreign key a rebuild set aside.
+// destructive-change gate's type change; the index-only ingest; the restore of a foreign key a rebuild set
+// aside; and a rebuild, which gives the new table the keys and checks of the old one.
 // Runs on every instance of the sweep. [Explicit]: run once per old instance:
 //   SmithySettings_SqlServer__Server=127.0.0.1 SmithySettings_SqlServer__Port=14330 \
 //   SmithySettings_SqlServer__User=sa SmithySettings_SqlServer__Password='SchemaSmith!Old2026' \
@@ -168,6 +169,37 @@ public class OldBinaryStatementTests
                 """)));
             Assert.That(refused!.Message, Does.Contain("was not trusted when a run that stopped").And.Contain("WITH NOCHECK ADD CONSTRAINT")
                 .And.Contain("The engine said: ").And.Contain("FK_OldBinStatements"));
+        });
+    }
+
+    [Test]
+    public void ARebuiltTable_HasItsKeysAndChecks_WithoutALaterStepMakingThem()
+    {
+        WithKindledDatabase(cmd =>
+        {
+            const string rules = """
+                , "CheckConstraints": [{ "Name": "[CK_OldBinStatements]", "Expression": "[V] > 0" }],
+                  "ForeignKeys": [{ "Name": "[FK_OldBinStatements]", "Columns": "[P]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[OldBinStatements]", "RelatedColumns": "[Id]" }]
+                """;
+            static string Columns(string type) => $$"""{ "Name": "[V]", "DataType": "INT", "Nullable": true }, { "Name": "[P]", "DataType": "INT", "Nullable": true }, { "Name": "[N]", "DataType": "{{type}}", "Nullable": true }""";
+            const string live = "SELECT STUFF((SELECT ',' + [name] FROM (SELECT [name] FROM sys.indexes WHERE [object_id] = OBJECT_ID('dbo.OldBinStatements') AND index_id > 0 "
+                                + "UNION ALL SELECT [name] FROM sys.check_constraints WHERE parent_object_id = OBJECT_ID('dbo.OldBinStatements') AND is_not_trusted = 0 "
+                                + "UNION ALL SELECT [name] FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('dbo.OldBinStatements') AND is_not_trusted = 0) x ORDER BY [name] FOR XML PATH('')), 1, 1, '')";
+            Run(cmd, "SchemaSmith.TableQuench", Table(Columns("INT"), rules));
+            Execute(cmd, "INSERT INTO dbo.OldBinStatements (Id, V, P) VALUES (1, 1, 1)");
+            var before = Text(cmd, live);
+
+            Execute(cmd, "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID");
+            Run(cmd, "SchemaSmith.TableQuench", Table(Columns("BIGINT"), rules), ("@RebuildPolicyMode", "ALWAYS"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(before, Is.EqualTo("CK_OldBinStatements,FK_OldBinStatements,PK_OldBinStatements"));
+                Assert.That(Text(cmd, live), Is.EqualTo(before));
+                Assert.That(Text(cmd, "SELECT COUNT(*) FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ActionType = 'rebuilt'"), Is.EqualTo("1"), "the table was rebuilt");
+                Assert.That(Text(cmd, "SELECT ISNULL(STUFF((SELECT ',' + ObjectName FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ObjectType NOT IN ('table', 'column') FOR XML PATH('')), 1, 1, ''), '')"),
+                    Is.Empty, "made by a later step");
+            });
         });
     }
 

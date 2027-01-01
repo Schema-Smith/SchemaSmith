@@ -8,14 +8,9 @@
 -- the caller decides that and calls this; the procedure is also directly callable, which is what makes it
 -- testable before any decision path exists.
 --
--- Deliberately NOT this procedure's job: indexes, primary keys, unique/exclude/check constraints, foreign
--- keys, and row-level security. The table's storage is the one exception: the shadow is created with it (step 6).
--- The old table is dropped whole, which takes all of them with it, and the ordinary quench passes that
--- follow re-add them from the same JSON that produced temp_columns -- ModifiedTableQuench's table-attribute
--- pass converges persistence/access-method/RLS/fillfactor, MissingIndexesAndConstraintsQuench re-adds the
--- indexes and constraints, ForeignKeyQuench re-adds the keys. Re-adding any of it here would duplicate that
--- logic against a second source of truth, so the surface stays small on purpose and the one thing this
--- procedure owns is the DATA.
+-- The new table gets the keys, checks and own foreign keys of the old one as they are (ScriptKeysForRebuild), so no row
+-- that breaks one gets in before the later steps. What the package declares differently, every other index and row-level
+-- security are theirs to make. The shadow is created with the table's storage (step 6).
 --
 -- Reads the declared definition from temp_columns / temp_tables, so it MUST be called after
 -- ParseTableJsonIntoTempTables has run in the caller's session -- the same contract every quench procedure
@@ -80,6 +75,8 @@ DECLARE
   v_SwapSql TEXT;
   v_DropOldSql TEXT;
   v_SearchPath TEXT;
+  v_KeysSql TEXT;
+  v_NotNullNamesSql TEXT;
   v_Unrestorable RECORD;
 BEGIN
   -- Identifiers are interpolated into dynamic DDL on the one code path in SchemaSmith that destroys data,
@@ -187,6 +184,14 @@ BEGIN
   --
   -- The definition is read with search_path = pg_catalog, so the referenced table is always schema-qualified in it
   -- and the restore does not depend on the search_path of whichever run puts it back.
+  -- A key of the table to itself that the new table gets is not one of them.
+  v_KeysSql := "SchemaSmith"."ScriptKeysForRebuild"(v_Oid, v_SchemaRaw, v_TableRaw);
+  DROP TABLE IF EXISTS temp_rebuild_not_null_names;
+  CREATE TEMPORARY TABLE temp_rebuild_not_null_names AS
+    SELECT a.attname, con.conname
+      FROM pg_catalog.pg_constraint con
+      JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+     WHERE con.conrelid = v_Oid AND con.contype = 'n';
   v_SearchPath := current_setting('search_path');
   PERFORM set_config('search_path', 'pg_catalog', TRUE);
   DROP TABLE IF EXISTS temp_rebuild_inbound_keys;
@@ -226,7 +231,8 @@ BEGIN
       JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
       WHERE con.contype = 'f'
         AND con.confrelid = v_Oid
-        AND con.conparentid = 0;  -- not the copies of a partitioned table's key on its partitions
+        AND con.conparentid = 0  -- not the copies of a partitioned table's key on its partitions
+        AND NOT EXISTS (SELECT 1 FROM pg_temp.temp_rebuild_carried r WHERE r.constraint_oid = con.oid);
   PERFORM set_config('search_path', v_SearchPath, TRUE);
 
   UPDATE temp_rebuild_inbound_keys k SET "Declared" = TRUE
@@ -547,8 +553,8 @@ BEGIN
   -- constrained against the table that was moved aside instead of the one that replaced it. The DROP failing
   -- afterwards is merely what makes that visible.
   --
-  -- They are not re-added here: the shadow has no key for them to reference until the index pass runs. They are set
-  -- aside instead (step 2), and ForeignKeyQuench puts each one back.
+  -- They are not re-added here: the other table may still have to change. They are set aside instead (step 2), and
+  -- ForeignKeyQuench puts each one back.
   SELECT STRING_AGG('RAISE NOTICE ' || quote_literal('  Dropping inbound foreign key ' || pn.nspname || '.' || pc.relname || '.' || con.conname) || ';' || CHR(10) ||
                     'ALTER TABLE ' || quote_ident(pn.nspname) || '.' || quote_ident(pc.relname) ||
                       ' DROP CONSTRAINT ' || quote_ident(con.conname) || ';' || CHR(10) ||
@@ -560,7 +566,8 @@ BEGIN
     JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
     WHERE con.contype = 'f'
       AND con.confrelid = v_Oid
-      AND con.conparentid = 0;  -- not the copies of a partitioned table's key on its partitions
+      AND con.conparentid = 0  -- not the copies of a partitioned table's key on its partitions
+      AND NOT EXISTS (SELECT 1 FROM temp_rebuild_carried r WHERE r.constraint_oid = con.oid);
 
   -- STORAGE. The shadow is created where and how the table is stored -- declared where the package declares it, as
   -- it is otherwise -- because what it is created with is what the table has afterwards. Created bare, an unlogged
@@ -649,6 +656,7 @@ BEGIN
     CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqRestoreSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_SwapSql, TRUE);
     CALL "SchemaSmith"."ExecuteOrDebug"(v_DropOldSql, TRUE);
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_KeysSql, TRUE);
     CALL "SchemaSmith"."ReapplyPermissions"(v_PreserveSql, 'table', v_ObjectName, TRUE);
 
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
@@ -664,7 +672,8 @@ BEGIN
         JOIN pg_catalog.pg_namespace pn ON pn.oid = pc.relnamespace
         WHERE con.contype = 'f'
           AND con.confrelid = v_Oid
-          AND con.conparentid = 0;  -- not the copies of a partitioned table's key on its partitions
+          AND con.conparentid = 0  -- not the copies of a partitioned table's key on its partitions
+          AND NOT EXISTS (SELECT 1 FROM temp_rebuild_carried r WHERE r.constraint_oid = con.oid);
     INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
       SELECT pg_backend_pid(), 'foreignKey', k."ChildSchema" || '.' || k."ChildTable" || '.' || k."KeyName", 'wouldCreate'
         FROM temp_rebuild_inbound_keys k
@@ -751,6 +760,21 @@ BEGIN
   CALL "SchemaSmith"."ExecuteOrDebug"(v_SeqRestoreSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_SwapSql, FALSE);
   CALL "SchemaSmith"."ExecuteOrDebug"(v_DropOldSql, FALSE);
+  -- After the drop: an index's name is the schema's, so the old table has to give it up first.
+  IF v_KeysSql IS NOT NULL THEN
+    RAISE NOTICE '  Put back the keys, checks and foreign keys of %', v_ObjectName;
+    CALL "SchemaSmith"."ExecuteOrDebug"(v_KeysSql, FALSE);
+  END IF;
+  -- From PostgreSQL 18 a NOT NULL is a constraint with a name, which was made from the working copy's.
+  SELECT STRING_AGG('ALTER TABLE ' || v_Qualified || ' RENAME CONSTRAINT ' || quote_ident(con.conname) || ' TO ' || quote_ident(n.name) || ';', CHR(10))
+    INTO v_NotNullNamesSql
+    FROM pg_catalog.pg_constraint con
+    JOIN pg_catalog.pg_attribute a ON a.attrelid = con.conrelid AND a.attnum = con.conkey[1]
+    LEFT JOIN temp_rebuild_not_null_names o ON o.attname = a.attname
+    CROSS JOIN LATERAL (SELECT COALESCE(o.conname::TEXT, REPLACE(con.conname, v_ShadowRaw, v_TableRaw)) AS name) n
+   WHERE con.conrelid = to_regclass(v_Qualified) AND con.contype = 'n' AND con.conname <> n.name
+     AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint x WHERE x.conrelid = con.conrelid AND x.conname = n.name);
+  CALL "SchemaSmith"."ExecuteOrDebug"(v_NotNullNamesSql, FALSE);
   CALL "SchemaSmith"."ReapplyPermissions"(v_PreserveSql, 'table', v_ObjectName, FALSE);
 
   INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")

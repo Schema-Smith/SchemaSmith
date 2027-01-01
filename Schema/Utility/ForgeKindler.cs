@@ -1008,6 +1008,7 @@ public static class ForgeKindler
                 new("SchemaSmith.fn_ColumnOnlyWidens.sql"),
                 new("SchemaSmith.ListWhatColumnChangesTakeOff.sql"),
                 new("SchemaSmith.ScriptLiveIndexes.sql"),
+                new("SchemaSmith.ScriptKeysForRebuild.sql"),
                 new("SchemaSmith.PutBackAfterColumnChanges.sql"),
                 new("SchemaSmith.MirrorSuspendedHistory.sql"),
                 new("SchemaSmith.ScriptPoliciesOverColumns.sql"),
@@ -1121,6 +1122,7 @@ public static class ForgeKindler
                 new("SchemaSmith.ReapplyPermissions.sql"),
                 // Called by RebuildTable and ModifiedTableQuench.
                 new("SchemaSmith.ColumnTypeCast.sql"),
+                new("SchemaSmith.ScriptKeysForRebuild.sql"),
                 // Must follow RebuildBlockedReason (it calls it to refuse) and ExecuteOrDebug (its
                 // execute/preview path), and precede the quench procedures that will elect a rebuild.
                 new("SchemaSmith.RebuildTable.sql"),
@@ -1344,6 +1346,7 @@ public static class ForgeKindler
                 new("SchemaSmith_ReapplyPermissions.sql"),
                 // Must follow SchemaSmith_RebuildBlockedReason (it calls it to refuse) and the identifier
                 // helpers above, and precede the quench procedures that will elect a rebuild.
+                new("SchemaSmith_ScriptKeysForRebuild.sql"),
                 new("SchemaSmith_RebuildTable.sql"),
                 // The general-tablespace placement read (F2b). A PROCEDURE with an OUT param, not a
                 // function -- its MySQL body reaches INNODB_TABLES/INNODB_TABLESPACES only through dynamic

@@ -1922,15 +1922,20 @@ BEGIN TRY
       JOIN #RebuildElection r WITH (NOLOCK) ON r.[Schema] = tp.[Schema]
                                            AND SchemaSmith.fn_StripBracketWrapping(r.[TableName]) = tp.TableName
 
-    -- Same staleness on the index side: these rows describe indexes the rebuild took with the table.
-    -- MissingIndexesAndConstraintsQuench re-collects index properties from the live catalog and re-stamps,
-    -- so all these rows can still do here is describe objects that no longer exist.
+    -- Same staleness on the index side: these rows describe indexes the rebuild took with the table. A key it put on the
+    -- new table stays listed: one the product no longer declares is dropped below, as on a table that is not rebuilt.
     DELETE ip
       FROM #IndexProperties ip
       JOIN #RebuildElection r WITH (NOLOCK) ON r.[Schema] = ip.[Schema] AND r.[TableName] = ip.TableName
+     WHERE NOT EXISTS (SELECT 1 FROM sys.indexes i
+                        WHERE i.[object_id] = OBJECT_ID(ip.[Schema] + '.' + ip.TableName) AND i.[name] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(ip.[IndexName])
+                          AND (i.is_unique = 1 OR i.[type] = 1))
     DELETE ir
       FROM #IndexesRemovedFromProduct ir
       JOIN #RebuildElection r WITH (NOLOCK) ON r.[Schema] = ir.[Schema] AND r.[TableName] = ir.TableName
+     WHERE NOT EXISTS (SELECT 1 FROM sys.indexes i
+                        WHERE i.[object_id] = OBJECT_ID(ir.[Schema] + '.' + ir.TableName) AND i.[name] COLLATE DATABASE_DEFAULT = SchemaSmith.fn_StripBracketWrapping(ir.[IndexName])
+                          AND (i.is_unique = 1 OR i.[type] = 1))
   END
 
   -- Every refusal in this step comes before the first drop (#511), and dropping a table is the drop that loses most:
@@ -3036,7 +3041,8 @@ BEGIN TRY
   IF EXISTS (SELECT 1 FROM #ColumnPassIndexes)
   BEGIN
     IF OBJECT_ID('tempdb..#LiveIndexScripts') IS NOT NULL DROP TABLE #LiveIndexScripts
-    CREATE TABLE #LiveIndexScripts ([ObjectId] INT NOT NULL, [IndexId] INT NOT NULL, [TargetTable] NVARCHAR(600) COLLATE DATABASE_DEFAULT NULL, [Online] BIT NOT NULL, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL)
+    CREATE TABLE #LiveIndexScripts ([ObjectId] INT NOT NULL, [IndexId] INT NOT NULL, [TargetTable] NVARCHAR(600) COLLATE DATABASE_DEFAULT NULL, [Online] BIT NOT NULL,
+                                    [BesideTable] BIT NOT NULL DEFAULT 0, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL)
     INSERT #LiveIndexScripts ([ObjectId], [IndexId], [Online]) SELECT [ObjectId], [IndexId], [Online] FROM #ColumnPassIndexes
     EXEC SchemaSmith.ScriptLiveIndexes
     UPDATE p SET [CreateSql] = s.[CreateSql] FROM #ColumnPassIndexes p JOIN #LiveIndexScripts s ON s.[ObjectId] = p.[ObjectId] AND s.[IndexId] = p.[IndexId]

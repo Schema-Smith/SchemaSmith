@@ -391,6 +391,7 @@ END $t$;");
     }
 
     [Test]
+    [NonParallelizable]
     public void AKeyAnotherDeployRestoresFirst_DoesNotFailThisOne()
     {
         // Two deploys in one database both find the key missing and both add it: the second ADD fails on the name. Here
@@ -407,10 +408,7 @@ END $t$;");
         other.ChangeDatabase(_mainDb);
         using (var begin = other.CreateCommand())
         {
-            // The primary key goes back inside this transaction too: once it is committed, any deploy running in parallel in
-            // the shared database restores the key, and this connection's own ADD would be the one to fail.
-            begin.CommandText = $@"BEGIN; ALTER TABLE ""{r.Schema}"".""Parent"" ADD CONSTRAINT pk_parent PRIMARY KEY (""Id"");
-                                  ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_other FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"");";
+            begin.CommandText = $@"BEGIN; ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_other FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"");";
             begin.ExecuteNonQuery();
         }
         var deploy = System.Threading.Tasks.Task.Run(() => RunTableQuenchProc(r.Conn.CreateCommand(), $$"""
@@ -434,6 +432,7 @@ END $t$;");
     // The same race on the declared add: a deploy that declares the key found it missing and added it in its one batch,
     // and another deploy's restore put it back between the look and the ADD, so the batch failed on the name.
     [Test]
+    [NonParallelizable]
     public void ADeclaredKeyAnotherDeployRestoresFirst_DoesNotFailTheDeployThatDeclaresIt()
     {
         using var r = Seeded();
@@ -448,8 +447,7 @@ END $t$;");
         other.ChangeDatabase(_mainDb);
         using (var begin = other.CreateCommand())
         {
-            begin.CommandText = $@"BEGIN; ALTER TABLE ""{r.Schema}"".""Parent"" ADD CONSTRAINT pk_parent PRIMARY KEY (""Id"");
-                                  ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_other FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"");";
+            begin.CommandText = $@"BEGIN; ALTER TABLE ""{r.Other}"".""C"" ADD CONSTRAINT fk_other FOREIGN KEY (""ParentId"") REFERENCES ""{r.Schema}"".""Parent"" (""Id"");";
             begin.ExecuteNonQuery();
         }
         var deployPid = r.Scalar("SELECT pg_backend_pid()");
@@ -482,6 +480,7 @@ END $t$;");
     }
 
     [Test]
+    [NonParallelizable]
     public void AKeySetAsideByARunThatStoppedBeforeTheForeignKeyPass_IsRestoredByTheNextRun()
     {
         using var r = Seeded();
@@ -490,8 +489,9 @@ END $t$;");
         r.Exec("DO $t$\nDECLARE\n  table_json TEXT = '" + r.Json("VARCHAR(60)").Replace("'", "''") + "';\n  sql_script TEXT = '';\n  p_UpdateFillFactor BOOLEAN = FALSE;\nBEGIN\n" + parse + "\nEND $t$;");
         r.Exec($@"CALL ""SchemaSmith"".""RebuildTable""('{r.Schema}', 'Parent', FALSE);");
         Assert.That(r.Scalar("SELECT COUNT(*) FROM pg_constraint WHERE conname = 'fk_other'"), Is.EqualTo("0"), "setup: the run stopped with the key set aside");
+        r.Exec($@"ALTER TABLE ""{r.Schema}"".""Parent"" DROP CONSTRAINT pk_parent;");
 
-        // Another product deploys before this one runs again: the rebuilt table has no primary key yet, so the key
+        // Another product deploys before this one runs again: the table has lost its primary key since, so the key
         // cannot come back -- and that must not fail a deploy that has nothing to do with it.
         Assert.DoesNotThrow(() => RunTableQuenchProc(r.Conn.CreateCommand(), $$"""
 [ { "Schema": "{{r.Other}}", "Name": "Unrelated", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]
@@ -1199,6 +1199,7 @@ END $t$;");
 
     // This run's own keys come back as the catalog defined them, not as the table says by the time the pass reads it.
     [Test]
+    [NonParallelizable]
     public void AKeyThisRunSetAside_IsRestoredFromItsOwnCopy_WhateverItsRowSaysByThen()
     {
         using var r = Seeded();

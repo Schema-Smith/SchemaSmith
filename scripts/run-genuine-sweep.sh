@@ -21,14 +21,14 @@ cd "$(dirname "$0")/.." || exit 1
 #       * OldBinarySpatialIndexTests runs its deploy-and-converge test on EVERY instance; its refusal test
 #         runs only below 2012 (14330), where the AUTO_GRID tessellations do not exist.
 #       * OldBinaryLedgerDegradeTests runs on EVERY instance: all four are below 2022.
-#       * OldBinaryStatementTests runs its five tests on EVERY instance: the statements a deploy runs after the first
-#         apply (an existing table changed, the destructive-change gate, the index-only ingest, a set-aside foreign key)
+#       * OldBinaryStatementTests runs its six tests on EVERY instance: the statements a deploy runs after the first
+#         apply (an existing table changed or rebuilt, the destructive-change gate, the index-only ingest, a set-aside foreign key)
 #         and the two lock statements sent from C#.
 #       * OldBinaryKeyPreCheckTests runs its four tests on EVERY instance: the check before a column change refuses a
 #         change that stored values or a foreign key's other side would break, before anything changes, and a column
 #         changed under its keys and indexes has all of them afterwards.
 #       * OldBinaryDeliveryTests runs on EVERY instance: the XML delivery script and its code-page refusal.
-#     Expected shape: 27 passed / 6 skipped on 14330-14332, 26 passed / 7 skipped on 14333.
+#     Expected shape: 28 passed / 6 skipped on 14330-14332, 27 passed / 7 skipped on 14333.
 #     SchemaTongs.IntegrationTests/GenuineOldBinary is wired the same way: one extraction of every object type.
 #  2. SchemaQuench's GenuineSql2008EmitGuardCert HARDCODES 127.0.0.1,14330 for its own work, but it
 #     lives in the SqlServer namespace whose [SetUpFixture] provisions Always Encrypted keys. Point
@@ -79,7 +79,7 @@ for port in 14330 14331 14332 14333; do
   summary="$(grep -E "^(Passed!|Failed!)" "/tmp/ss-sweep-$port.log" | head -1 | sed "s/ - Duration.*//")"
   # A fixture's one-time teardown error fails the run under a "Passed!" summary; the record must show it.
   [ "$rc" -ne 0 ] && summary="FAILED (exit $rc): ${summary:-NO RESULT}"
-  expected="27 passed / 6 skipped"; [ "$port" = "14333" ] && expected="26 passed / 7 skipped"
+  expected="28 passed / 6 skipped"; [ "$port" = "14333" ] && expected="27 passed / 7 skipped"
   # Only the counts above are a pass: a failed test, a run that selected nothing and a test that stopped running all miss them.
   case "$rc:$summary" in
     "0:Passed!"*" Failed: "*" 0, Passed: "*" ${expected%% *}, Skipped: "*" $(echo "$expected" | awk '{print $4}'), Total: "*) ;;

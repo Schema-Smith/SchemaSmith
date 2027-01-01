@@ -521,7 +521,7 @@ public class MySqlScriptGuardTests
 
         Assert.Multiple(() =>
         {
-            Assert.That(renderings, Has.Count.EqualTo(3), "the extraction and the two comparisons: " + string.Join(", ", renderings));
+            Assert.That(renderings, Has.Count.EqualTo(4), "the extraction, the two comparisons and the rebuild: " + string.Join(", ", renderings));
             Assert.That(offenders, Is.Empty, "An index expression is rendered without SchemaSmith_ExpressionDefaultText:\n  " + string.Join("\n  ", offenders));
         });
     }

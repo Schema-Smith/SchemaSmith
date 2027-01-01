@@ -5,22 +5,19 @@
 DELIMITER //
 
 -- Replaces one table with a table built to the DECLARED definition, carrying its rows across:
--- refuse-if-blocked, capture the AUTO_INCREMENT counter, create a shadow, copy, reseed, swap, set the
+-- refuse-if-blocked, capture the AUTO_INCREMENT counter, create a shadow, copy, put the old table's unique indexes,
+-- checks and own foreign keys on it (SchemaSmith_ScriptKeysForRebuild), reseed, swap, set the
 -- inbound foreign keys aside, drop the old one. Nothing in here decides WHEN a rebuild should happen -- the
 -- caller decides that and calls this; the procedure is also directly callable, which is what makes it
 -- testable before any decision path exists.
 --
--- Deliberately NOT this procedure's job: secondary indexes, unique/check constraints, foreign keys, the
+-- Deliberately NOT this procedure's job: indexes that are not unique, a rule the old table does not have, the
 -- declared AUTO_INCREMENT seed and COMPRESSION. The table's other options are the exception: the shadow is
--- created with them (section 6), because what it is created with is what it has. The old table is dropped whole, which takes all of them with it, and the ordinary quench passes
--- that follow re-add them from the same JSON that produced _SchemaSmith_Columns. Re-adding them here
--- would duplicate that logic against a second source of truth, so the surface stays small on purpose and
--- the one thing this procedure owns is the DATA.
+-- created with them (section 6), because what it is created with is what it has. The old table is dropped whole, which takes
+-- the indexes with it, and the ordinary quench passes that follow re-add them from the same JSON that produced _SchemaSmith_Columns.
 --
--- The ONE exception, and it is engine-forced rather than chosen: the shadow's CREATE carries the declared
--- PRIMARY KEY, because MySQL and MariaDB refuse a CREATE TABLE whose AUTO_INCREMENT column is not part of
--- a key. The SQL Server and PostgreSQL twins have no such constraint and emit no key at all. See section
--- 6 for the full reasoning and why it is not a second source of truth.
+-- The shadow's CREATE carries the declared PRIMARY KEY, because MySQL and MariaDB refuse a CREATE TABLE whose
+-- AUTO_INCREMENT column is not part of a key. See section 6.
 --
 -- Reads the declared definition from _SchemaSmith_Columns / _SchemaSmith_Tables, so it MUST be called
 -- after SchemaSmith_ParseTableJson has run on the same CONNECTION -- the same contract every quench
@@ -55,7 +52,7 @@ DELIMITER //
 -- WHAT A MID-FAILURE LEAVES BEHIND, STEP BY STEP -- said out loud precisely because the other two
 -- engines do give a rollback and this one cannot:
 --
---   Step 1 (create shadow / copy / reseed) -- FULLY REVERSIBLE. A failure strands the shadow table and
+--   Step 1 (create shadow / copy / keys / reseed) -- FULLY REVERSIBLE. A failure strands the shadow table and
 --     nothing else. The original is untouched under its own name with all of its rows, its inbound
 --     foreign keys, its indexes and its constraints. The next rebuild of the table drops the stranded
 --     shadow and says so (section 3): it never went live, so it holds nothing the original does not. A
@@ -68,6 +65,9 @@ DELIMITER //
 --   Step 3 (drop the inbound foreign keys, then DROP TABLE t_old) -- a failure here leaves the LIVE table
 --     already correct and complete under its own name with all of the data, plus a parked t_old holding
 --     the pre-rebuild rows. No data is lost either way; the operator drops t_old once satisfied.
+--
+--   Step 4 (give the carried foreign keys and checks their real names) -- a failure here, or in step 3, leaves them on the
+--     live table under working names (ss_...). Each still does its work, and the next deploy creates the declared ones.
 --
 --   Referential integrity is missing only between step 3 and the foreign-key quench pass that restores
 --     the inbound keys set aside in SchemaSmith_RebuildSetAsideForeignKeys. On the other two engines that gap spans the whole
@@ -131,6 +131,12 @@ BEGIN
     DECLARE v_RowsAfter BIGINT DEFAULT -1;
     DECLARE v_RowsFinal BIGINT DEFAULT -1;
     DECLARE v_FkId INT;
+    DECLARE v_SavedChecks TINYINT;
+    DECLARE v_CheckClauses LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_AddIndexesSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_AddForeignKeysSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_NameForeignKeysSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+    DECLARE v_NameChecksSql LONGTEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_LiveOptions VARCHAR(2000) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_DeclaredOptions TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_KeptOptions TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
@@ -722,9 +728,7 @@ BEGIN
     -- MySQL and MariaDB reject a CREATE TABLE whose AUTO_INCREMENT column is not part of a key (error
     -- 1075, "there can be only one auto column and it must be defined as a key"), so a shadow built with
     -- the columns alone cannot be created at all for the single most common shape of table there is. That
-    -- is an engine constraint on the CREATE, not this procedure deciding to take over index management --
-    -- everything else (secondary indexes, unique and check constraints, foreign keys) is still left to the
-    -- passes that own it. The clause is read from _SchemaSmith_Indexes and paired with
+    -- is an engine constraint on the CREATE, not this procedure deciding to take over index management. The clause is read from _SchemaSmith_Indexes and paired with
     -- AutoIncrementKeyClause exactly as MissingTableAndColumnQuench builds a fresh CREATE, so there is one
     -- source of truth for what a table's primary key is, and MissingIndexesAndConstraintsQuench then finds
     -- the key already present and does nothing.
@@ -739,8 +743,12 @@ BEGIN
      WHERE i.TableKey = v_TableKey
        AND i.IsPrimaryKey = 1;
 
+    CALL SchemaSmith_ResolveDeferredSkips(p_Schema, CONCAT('the rebuild of ', p_Table));
+    CALL SchemaSmith_ScriptKeysForRebuild(v_SchemaRaw, v_TableRaw, v_ShadowRaw, v_Engine, v_Collation, v_AutoIncrementKeyClause,
+                                          v_CheckClauses, v_AddIndexesSql, v_AddForeignKeysSql, v_NameForeignKeysSql, v_NameChecksSql);
+
     SET v_CreateShadowSql = CONCAT('CREATE TABLE ', v_ShadowQualified, ' (', v_ShadowColumnList,
-        v_AutoIncrementKeyClause, COALESCE(v_PrimaryKeyClause, ''), ')',
+        v_AutoIncrementKeyClause, COALESCE(v_PrimaryKeyClause, ''), COALESCE(v_CheckClauses, ''), ')',
         ' ENGINE=', COALESCE(v_Engine, 'InnoDB'),
         -- Same charset derivation ModifiedTableQuench's table-collation pass uses (the charset is the
         -- collation name up to the first underscore), so the two agree on what a collation means.
@@ -842,7 +850,6 @@ BEGIN
     -- in one expression is an illegal-mix error rather than a wrong answer. Every statement below either
     -- reads I_S alone or reads the temp tables alone, so no expression ever spans the two.
     -- MySQL below 8.0.14 gives a foreign key's referenced column in lowercase; its table's own column list keeps the declared spelling.
-    CALL SchemaSmith_ResolveDeferredSkips(p_Schema, CONCAT('the rebuild of ', p_Table));
     INSERT INTO _SchemaSmith_RebuildInboundFks (ChildSchema, ChildTable, AlterTable, ConstraintName, ChildColumns, ReferencedColumns, ChildColumnNames, ReferencedColumnNames, DeleteRule, UpdateRule)
     SELECT kcu.TABLE_SCHEMA, kcu.TABLE_NAME, kcu.TABLE_NAME, kcu.CONSTRAINT_NAME,
            GROUP_CONCAT(CONCAT('`', SchemaSmith_EscapeBackticks(kcu.COLUMN_NAME), '`') ORDER BY kcu.ORDINAL_POSITION SEPARATOR ','),
@@ -875,6 +882,15 @@ BEGIN
         ON CAST(f.ChildSchema AS BINARY) = CAST(k.ChildSchema AS BINARY) AND CAST(f.ChildTable AS BINARY) = CAST(k.ChildTable AS BINARY)
        AND f.ConstraintName = k.ConstraintName
        SET k.FkRowId = f.RowId, k.ColumnKey = SchemaSmith_NameKeyCI(k.ColumnName);
+
+    -- The new table has this one of its own already, and the old table's goes with the old table.
+    DELETE f FROM _SchemaSmith_RebuildInboundFks f
+      JOIN _SchemaSmith_RebuildRules r ON r.Kind = 'f' AND r.IsSelf = 1 AND r.RuleName = f.ConstraintName
+     WHERE SchemaSmith_IdentifierKey(f.ChildSchema) = v_DbKey
+       AND SchemaSmith_IdentifierKey(f.ChildTable) = v_TableKey;
+    DELETE k FROM _SchemaSmith_RebuildInboundFkColumns k
+      LEFT JOIN _SchemaSmith_RebuildInboundFks f ON f.RowId = k.FkRowId
+     WHERE f.RowId IS NULL;
 
     UPDATE _SchemaSmith_RebuildInboundFks
        SET AlterTable = v_OldRaw
@@ -961,6 +977,12 @@ BEGIN
         IF v_ZeroIdOffSql IS NOT NULL THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ZeroIdOffSql);
         END IF;
+        IF v_AddIndexesSql IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_AddIndexesSql);
+        END IF;
+        IF v_AddForeignKeysSql IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_AddForeignKeysSql);
+        END IF;
         IF v_ReseedSql IS NOT NULL THEN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_ReseedSql);
         END IF;
@@ -969,6 +991,12 @@ BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), f.Stmt FROM _SchemaSmith_RebuildInboundFks f ORDER BY f.RowId;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_DropOldSql);
+        IF v_NameForeignKeysSql IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_NameForeignKeysSql);
+        END IF;
+        IF v_NameChecksSql IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_NameChecksSql);
+        END IF;
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), v_RestoreCommentSql);
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
@@ -1048,6 +1076,31 @@ BEGIN
                 SET @ss_msg = CONCAT('Table rebuild aborted for ', v_TableRaw, ': row count mismatch. See the deploy log.');
                 SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = @ss_msg;
             END IF;
+        END IF;
+
+        IF v_AddIndexesSql IS NOT NULL THEN
+            SET @exec_sql = v_AddIndexesSql;
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+        END IF;
+        -- Without validation: the rows are the old table's, whose own key guards them until the swap, and a row that broke the
+        -- key before the rebuild is no reason to fail it.
+        IF v_AddForeignKeysSql IS NOT NULL THEN
+            SET v_SavedChecks = @@SESSION.foreign_key_checks;
+            BEGIN
+                DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                BEGIN
+                    SET SESSION foreign_key_checks = v_SavedChecks;
+                    RESIGNAL;
+                END;
+                SET SESSION foreign_key_checks = 0;
+                SET @exec_sql = v_AddForeignKeysSql;
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+                SET SESSION foreign_key_checks = v_SavedChecks;
+            END;
         END IF;
 
         IF v_ReseedSql IS NOT NULL THEN
@@ -1158,6 +1211,34 @@ BEGIN
         DEALLOCATE PREPARE stmt;
         END;
         DO RELEASE_LOCK(@ss_rebuild_fk_lock);
+
+        -- One statement each, so there is no moment without the rule.
+        IF v_NameForeignKeysSql IS NOT NULL THEN
+            SET v_SavedChecks = @@SESSION.foreign_key_checks;
+            BEGIN
+                DECLARE EXIT HANDLER FOR SQLEXCEPTION
+                BEGIN
+                    SET SESSION foreign_key_checks = v_SavedChecks;
+                    RESIGNAL;
+                END;
+                SET SESSION foreign_key_checks = 0;
+                SET @exec_sql = v_NameForeignKeysSql;
+                PREPARE stmt FROM @exec_sql;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+                SET SESSION foreign_key_checks = v_SavedChecks;
+            END;
+        END IF;
+        IF v_NameChecksSql IS NOT NULL THEN
+            SET @exec_sql = v_NameChecksSql;
+            PREPARE stmt FROM @exec_sql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+        END IF;
+        IF COALESCE(v_AddIndexesSql, v_CheckClauses, v_AddForeignKeysSql) IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT('  Put back the keys, checks and foreign keys of ', v_Qualified));
+        END IF;
 
         SET @exec_sql = v_RestoreCommentSql;
         PREPARE stmt FROM @exec_sql;
