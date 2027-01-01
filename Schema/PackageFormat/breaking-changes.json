@@ -118,6 +118,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A script DataTongs wrote is refused where one row of its data matches several different rows of the table",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: `SelectColumns` applies to `Xml` extraction too",
       "packageFormat": false
     },

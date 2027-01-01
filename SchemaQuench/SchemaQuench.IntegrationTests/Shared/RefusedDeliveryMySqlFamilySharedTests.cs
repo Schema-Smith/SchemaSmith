@@ -75,6 +75,26 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
         AssertTheMoment(2, -3600);
     }
 
+    // What a release that left the zone out stored: the moment the time would be in the session's zone.
+    [Test]
+    public void ATimestampStoredWithoutItsZone_IsCorrectedByTheNextDelivery([Values("Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        WritePackage("");
+        WriteTimes("TIMESTAMP", mergeType, """[ { "id": 1, "at": "2026-12-31 10:00:00" }, { "id": 2, "at": "2026-12-31 10:00:00" }, { "id": 3, "at": "2026-12-31 10:00:00" } ]""", "+02:00");
+        Deploy(deliverData: true);
+        AssertTheMoment(1, -7200);
+        Exec($"CREATE TABLE {Table("kid")} (id INT)");
+        Exec($"CREATE TRIGGER `{MainDb}`.rfd_noted AFTER UPDATE ON {Table("row")} FOR EACH ROW INSERT INTO {Table("kid")} VALUES (NEW.id)");
+        WriteTimes("TIMESTAMP", mergeType, """[ { "id": 1, "at": "2026-12-31T10:00:00Z" }, { "id": 2, "at": "2026-12-31T10:00:00+01:00" }, { "id": 3, "at": "2026-12-31 10:00:00" } ]""", "+02:00");
+
+        Deploy(deliverData: true);
+
+        AssertTheMoment(1, 0);
+        AssertTheMoment(2, -3600);
+        AssertTheMoment(3, -7200);
+        Assert.That(Scalar($"SELECT GROUP_CONCAT(id ORDER BY id) FROM {Table("kid")}"), Is.EqualTo("1,2"), "the rows that were updated");
+    }
+
     // Rows that reference their own table are added first and their references filled in after.
     [Test]
     public void ATimestampWithAZone_IsStoredAsTheMomentItNames_InATableThatReferencesItself()

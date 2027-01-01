@@ -149,13 +149,32 @@ internal static class GeneratedScriptContent
                 if (!unique.Any(k => k.All(c => delivered.Contains(c, StringComparer.OrdinalIgnoreCase))) && !warnings.Contains(addsAgain)) warnings.Add(addsAgain);
             }
         }
-        // A script in parts deletes once, by the keys of all of them.
-        foreach (var parts in filled.GroupBy(f => (f.Source, f.Schema, f.Table, f.IsXml)).Where(g => g.Any(f => DeletesRows.IsMatch(f.Statements))))
+        // A script can hold a table's rows in parts. Which rows it writes and deletes is decided by the keys of all of them.
+        foreach (var parts in filled.GroupBy(f => (f.Source, f.Schema, f.Table, f.IsXml)))
         {
-            var statementsOfTable = string.Concat(parts.Select(p => p.Statements));
-            var keys = string.Join(",", MatchedInScript(platform, statementsOfTable).Select(c => RowNeeds.Quoted(platform, c)));
-            if (parts.First().Needs.MoreRowsWarning(platform, command, parts.Key.Schema, parts.Key.Table, keys, !statementsOfTable.Contains(" ONLY ", StringComparison.Ordinal),
-                    parts.Select(p => p.Content), parts.Key.IsXml, script: true) is { } kept)
+            var ownStatements = string.Concat(parts.Select(p => p.Statements));
+            var (updates, deletes) = (UpdatesRows.IsMatch(ownStatements), DeletesRows.IsMatch(ownStatements));
+            var columns = MatchedInScript(platform, ownStatements);
+            if (!(updates || deletes) || columns.Count == 0) continue;
+            var needs = parts.First().Needs;
+            var contents = parts.Select(p => p.Content).ToList();
+            var withDescendents = !ownStatements.Contains(" ONLY ", StringComparison.Ordinal);
+            var held = needs.KeysOfSeveralRows(platform, command, parts.Key.Schema, parts.Key.Table, columns, withDescendents);
+            if (updates && DeliveredContent.NamesSeveralRows(contents, parts.Key.IsXml, columns, held))
+            {
+                var dataKeys = contents.SelectMany(c => (parts.Key.IsXml ? MergeScriptHelper.GetXmlDataKeys(c) : MergeScriptHelper.GetJsonDataKeys(c)) ?? []).ToHashSet(StringComparer.Ordinal);
+                var updated = MergeScriptHelper.GetUpdatedColumns(platform, command, SchemaOf(platform, command, parts.Key.Schema), parts.Key.Table, columns, dataKeys);
+                var different = needs.KeysOfSeveralRows(platform, command, parts.Key.Schema, parts.Key.Table, columns, withDescendents, updated);
+                // Where MySQL finds the row by a unique index, only a NULL there leads to several rows.
+                if (FindsByUniqueIndex.IsMatch(ownStatements)) different = [.. different.Where(h => h.Key.Any(k => k is null or DBNull))];
+                if (DeliveredContent.OneRowForSeveral(contents, parts.Key.IsXml, columns, different) is { } several)
+                {
+                    if (!preview) throw new DataException($"{parts.Key.Source} {several.Problem} No row was changed.");
+                    warnings.Add(MergeScriptHelper.TheDeployWouldFail($"{parts.Key.Source} {several.Problem}"));
+                    held = DeliveredContent.WithoutKeys(held, several.Keys);
+                }
+            }
+            if (deletes && DeliveredContent.MoreRowsThanTheFile(contents, parts.Key.IsXml, columns, held, script: true) is { } kept)
                 warnings.Add($"{parts.Key.Source} {kept}");
         }
         return warnings;
@@ -208,6 +227,10 @@ SELECT s.INDEX_NAME, COALESCE(s.COLUMN_NAME, '') FROM INFORMATION_SCHEMA.STATIST
     }
 
     private static readonly Regex DeletesRows = Pattern(@"\bDELETE (Target )?FROM |\bWHEN NOT MATCHED BY SOURCE\b[^\r\n]* THEN");
+
+    // In every release's spelling: a MERGE that updates, or an UPDATE of the table.
+    private static readonly Regex UpdatesRows = Pattern(@"\bWHEN MATCHED\b|\bUPDATE Target SET\b|\bUPDATE (ONLY )?(""([^""]|"""")+""\.)?""([^""]|"""")+"" AS ""Target""|\bSET Target\.`");
+    private static readonly Regex FindsByUniqueIndex = Pattern(@"\bON DUPLICATE KEY UPDATE\b");
 
     // The statement that writes the rows, and the comparison that finds a row by a column, in every release's spelling.
     private static readonly Dictionary<Platform, (Regex Table, Regex Match)> Target = new()
@@ -263,12 +286,16 @@ SELECT s.INDEX_NAME, COALESCE(s.COLUMN_NAME, '') FROM INFORMATION_SCHEMA.STATIST
     {
         var compared = MatchedInScript(platform, statements);
         if (compared.Count > 0 || platform.GetBasePlatform() != Platform.MySQL) return compared;
-        if (string.IsNullOrEmpty(schema))
-        {
-            command.CommandText = "SELECT DATABASE()";
-            schema = command.ExecuteScalar()?.ToString() ?? "";
-        }
-        return RowNeeds.Columns(MergeScriptHelper.GetKeyColumns(platform, command, schema, table), platform);
+        return RowNeeds.Columns(MergeScriptHelper.GetKeyColumns(platform, command, SchemaOf(platform, command, schema), table), platform);
+    }
+
+    // A script for MySQL names its table without the database; one written by hand can leave the schema out on any engine.
+    private static string SchemaOf(Platform platform, IDbCommand command, string schema)
+    {
+        if (!string.IsNullOrEmpty(schema)) return schema;
+        command.Parameters.Clear();
+        command.CommandText = platform.GetBasePlatform() switch { Platform.SqlServer => "SELECT SCHEMA_NAME()", Platform.PostgreSQL => "SELECT current_schema()", _ => "SELECT DATABASE()" };
+        return command.ExecuteScalar()?.ToString() ?? "";
     }
 
     private static string Unescaped(Platform platform, string name)

@@ -192,6 +192,37 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Deliver(true, mergeType, "id", Rows.Edited("\"id\":null", "\"id\":9").Edited("\"w\":7", "\"w\":9"), whatIf: whatIf, edit: ComparedWithEquals);
     }
 
+    // The script of a release before this one is the same but for its check of two rows with one key: that one does not see this.
+    [Test]
+    public void ARowOfAScript_ThatMatchesDifferentRowsOfTheTable_IsRefused([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool oneIsAsInTheData)
+    {
+        DeployTheTable();
+        Exec($"INSERT INTO {Table("t")} (id, w, x) VALUES (5, 5, 1), (5, 6, 2)");
+        var rows = $"[{{\"id\":5,\"w\":5,\"x\":{(oneIsAsInTheData ? 1 : 3)}}},{{\"id\":1,\"w\":1,\"x\":4}}]";
+        const string said = "has 1 row where id = 5, and the table has 2, which differ from each other. The script would write that row's values into each of them.";
+
+        var preview = Deliver(true, mergeType, "id", rows, whatIf: true).Log.Where(l => l != null && l.Contains("where id = 5", StringComparison.Ordinal)).ToList();
+        var refused = Deliver(true, mergeType, "id", rows, expectSuccess: false);
+
+        Assert.That(preview, Has.Count.EqualTo(1).And.Some.StartsWith("WARN ").And.Some.Match($"The deploy would fail\\. The data in Populate t \\[ALWAYS\\]\\.sql {said.Replace(".", "\\.")}"));
+        Assert.That(refused.Log.Where(l => l != null), Has.Some.Contains(said).And.Contains("KeyColumns"), string.Join("\n", refused.Log));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (id = 5 AND w = 5 AND x = 1) OR (id = 5 AND w = 6 AND x = 2) OR (id = 1 AND x = 1)"), Is.EqualTo(3), "nothing was changed");
+    }
+
+    // Nothing tells them apart, so nothing is lost.
+    [Test]
+    public void ARowOfAScript_ThatMatchesRowsThatAreAlike_IsDelivered([Values("Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        _uniqueW = false;
+        DeployTheTable();
+        Exec($"INSERT INTO {Table("t")} (id, w, x) VALUES (5, 5, 1), (5, 5, 1)");
+
+        var run = Deliver(true, mergeType, "id", "[{\"id\":5,\"w\":5,\"x\":3}]");
+
+        Assert.That(run.Log.Where(l => l != null), Has.None.Contains("differ from each other"));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id = 5 AND x = 3"), Is.EqualTo(2));
+    }
+
     /// <summary>For the engines whose delivery can turn triggers off. The deploy shows that the state read here tells when one was.</summary>
     protected void APreviewLeavesTheTableAlone(bool byScript, string x, Func<string> state)
     {

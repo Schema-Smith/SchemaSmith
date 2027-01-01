@@ -208,7 +208,25 @@ internal static class DeliveredContent
 
     /// <summary>True when the file has one row, and no more, of one of the keys that several rows of the table have.</summary>
     internal static bool NamesSeveralRows(string content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held) =>
-        held.Count > 0 && ByHeldKey(RowsOf(content, isXml), columns, held) is var delivered && held.Any(h => delivered[StoredKey(h.Key)].Count() == 1);
+        NamesSeveralRows([content], isXml, columns, held);
+
+    /// <inheritdoc cref="NamesSeveralRows(string,bool,IReadOnlyList{string},IReadOnlyList{ValueTuple{object[],long}})"/>
+    internal static bool NamesSeveralRows(IEnumerable<string> content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held) =>
+        held.Count > 0 && ByHeldKey([.. content.SelectMany(c => RowsOf(c, isXml))], columns, held) is var delivered && held.Any(h => delivered[StoredKey(h.Key)].Count() == 1);
+
+    /// <summary>What is wrong with a script's data of which one row would be written into several rows of the table, with the keys of such rows; null when there is none.</summary>
+    /// <param name="held">The keys that several rows of the table have, which differ from each other in a column the script updates.</param>
+    internal static (string Problem, List<object[]> Keys)? OneRowForSeveral(IEnumerable<string> content, bool isXml, IReadOnlyList<string> columns, IReadOnlyList<(object[] Key, long Rows)> held)
+    {
+        if (held.Count == 0) return null;
+        var delivered = ByHeldKey([.. content.SelectMany(c => RowsOf(c, isXml))], columns, held);
+        var several = held.Where(h => delivered[StoredKey(h.Key)].Count() == 1).ToList();
+        if (several.Count == 0) return null;
+        return ($"has 1 row where {ShownKey(columns, several[0].Key)}, and the table has {several[0].Rows}, which differ from each other{OthersToo(several.Count)}. The script would write that row's values into each of them. " +
+                "Add the column that tells such rows apart to KeyColumns of the table in the DataTongs settings, and generate the script again.", [.. several.Select(h => h.Key)]);
+    }
+
+    private static string OthersToo(int several) => several == 1 ? "" : $", and {several - 1} other {(several == 2 ? "key has" : "keys have")} several such rows too";
 
     /// <summary>
     /// The content with each row that is the only one of such a key written twice, and what to warn of; null when there is none. Which of the
@@ -223,8 +241,7 @@ internal static class DeliveredContent
         var several = held.Where(h => delivered[StoredKey(h.Key)].Count() == 1).ToList();
         if (several.Count == 0) return null;
         var twice = several.Select(h => delivered[StoredKey(h.Key)].Single()).ToHashSet();
-        var others = several.Count == 1 ? "" : $", and {several.Count - 1} other {(several.Count == 2 ? "key has" : "keys have")} several such rows too";
-        var warning = $"has 1 row where {ShownKey(columns, several[0].Key)}, and the table has {several[0].Rows}, which differ from each other{others}. Nothing says which of them the file's row is, so none is changed: " +
+        var warning = $"has 1 row where {ShownKey(columns, several[0].Key)}, and the table has {several[0].Rows}, which differ from each other{OthersToo(several.Count)}. Nothing says which of them the file's row is, so none is changed: " +
                       "the delivery goes on where one of them is as the file has it, and is refused where none is. Add the column that tells such rows apart to MatchColumns.";
         return (isXml
                 ? $"<rows>{string.Concat(XmlRows(content).SelectMany((r, i) => Enumerable.Repeat(r.ToString(SaveOptions.DisableFormatting), twice.Contains(i) ? 2 : 1)))}</rows>"

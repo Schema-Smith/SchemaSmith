@@ -82,13 +82,6 @@ SELECT c.COLUMN_NAME, CASE WHEN c.IS_NULLABLE = 'NO' THEN 1 ELSE 0 END, CASE WHE
             : "has no column in any of its rows, so the delivery replaces the table's rows with rows of NULLs. If the table's rows are not all NULL, restore the file from version control, or extract the table again.";
     }
 
-    /// <summary>What to warn of before a delivery that deletes: the table has more rows of a key than the file. Null when it has not.</summary>
-    internal string MoreRowsWarning(Platform platform, IDbCommand command, string schemaOrDb, string tableName, string matchColumns, bool withDescendents, IEnumerable<string> content, bool isXml, bool script = false)
-    {
-        var columns = Columns(matchColumns, platform);
-        return DeliveredContent.MoreRowsThanTheFile(content, isXml, columns, KeysOfSeveralRows(platform, command, schemaOrDb, tableName, columns, withDescendents), script);
-    }
-
     /// <summary>The keys that more than one row of the table has, and how many have it; none where the server cannot say.</summary>
     /// <param name="differIn">Only the keys whose rows differ from each other in one of these columns.</param>
     internal List<(object[] Key, long Rows)> KeysOfSeveralRows(Platform platform, IDbCommand command, string schemaOrDb, string tableName, List<string> columns, bool withDescendents, IReadOnlyCollection<MergeColumnInfo> differIn = null)
