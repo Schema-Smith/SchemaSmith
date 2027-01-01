@@ -1,5 +1,6 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using NUnit.Framework;
 
 namespace SchemaQuench.IntegrationTests.Shared;
@@ -18,15 +19,119 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
         WriteFile("", "row.tabledata", rows);
     }
 
-    // Without its zone the value would be another moment.
+    private void WriteTimes(string type, string mergeType, string rows, string timeZone = null, string matchColumns = null) =>
+        WriteRow($"{{ \"Name\": \"at\", \"DataType\": \"{type}\", \"Nullable\": true }}, {{ \"Name\": \"w\", \"DataType\": \"INT\", \"Nullable\": true }}",
+            $", \"DataDelivery\": {{ \"ContentFile\": \"row.tabledata\", \"MergeType\": \"{mergeType}\"" +
+            (timeZone == null ? "" : $", \"TimeZone\": \"{timeZone}\"") + (matchColumns == null ? "" : $", \"MatchColumns\": \"{matchColumns}\"") + " }", mergeType, rows);
+
+    // 10:00 UTC on the last day of 2026, and what the other rows are from it, in seconds.
+    private const long TenOClock = 1798711200;
+
+    private void AssertTheMoment(int id, decimal afterTen) =>
+        Assert.That(Scalar($"SELECT UNIX_TIMESTAMP(at) - {TenOClock} FROM {Table("row")} WHERE id = {id}"), Is.EqualTo(afterTen), $"row {id}");
+
     [Test]
-    public void AZoneTheServerWouldLeaveOut_IsRefused([Values("TIMESTAMP", "DATETIME")] string type, [Values("Z", "+01:00")] string zone)
+    public void ATimestampWithAZone_IsStoredAsTheMomentItNames([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values(null, "+02:00", "-05:30")] string timeZone)
     {
-        if (zone != "Z" && Platform != Schema.Domain.Platform.MariaDb &&
+        WritePackage("");
+        WriteTimes("TIMESTAMP(3)", mergeType, """
+            [ { "id": 1, "at": "2026-12-31T10:00:00Z" }, { "id": 2, "at": "2026-12-31T10:00:00+01:00" }, { "id": 3, "at": "2026-12-31 10:00:00.1234 -05:30" },
+              { "id": 4, "at": "2026-12-31 10:00:00" }, { "id": 5, "at": null }, { "id": 6, "at": "2027-01-01T00:00\u002B14:00", "w": 6 } ]
+            """, timeZone);
+
+        Deploy(deliverData: true);
+
+        void AssertTheMoments()
+        {
+            AssertTheMoment(1, 0);
+            AssertTheMoment(2, -3600);
+            AssertTheMoment(3, 19800.123m);
+            AssertTheMoment(4, timeZone switch { null => Convert.ToDecimal(Scalar($"SELECT UNIX_TIMESTAMP('2026-12-31 10:00:00') - {TenOClock}"), System.Globalization.CultureInfo.InvariantCulture), "+02:00" => -7200, _ => 19800 });
+            AssertTheMoment(6, 0);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE (id = 5 AND at IS NULL) OR (id = 6 AND w = 6)"), Is.EqualTo(2));
+        }
+        AssertTheMoments();
+        // The same moments, some of them in another zone.
+        WriteTimes("TIMESTAMP(3)", mergeType, """
+            [ { "id": 1, "at": "2026-12-31T12:30:00+02:30" }, { "id": 2, "at": "2026-12-31T09:00:00z" }, { "id": 3, "at": "2026-12-31T15:30:00.1234Z" },
+              { "id": 4, "at": "2026-12-31 10:00:00" }, { "id": 5, "at": null }, { "id": 6, "at": "2026-12-31T10:00:00+00:00", "w": 6 } ]
+            """, timeZone);
+        AssertRedeliveryTouchesNothing(() => Deploy(deliverData: true), Table("row"), 1);
+        AssertTheMoments();
+    }
+
+    [Test]
+    public void ATimestampWithAZone_FindsItsRow_WhenItIsTheMatchColumn([Values("Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        WritePackage("");
+        WriteTimes("TIMESTAMP", mergeType, """[ { "id": 1, "at": "2026-12-31T10:00:00Z", "w": 1 }, { "id": 2, "at": "2026-12-31T10:00:00+01:00", "w": 1 } ]""", "+02:00", "at");
+        Deploy(deliverData: true);
+        WriteTimes("TIMESTAMP", mergeType, """[ { "id": 1, "at": "2026-12-31T11:00:00+01:00", "w": 2 }, { "id": 2, "at": "2026-12-31T09:00:00Z", "w": 3 } ]""", "+02:00", "at");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Scalar($"SELECT GROUP_CONCAT(id, '|', w ORDER BY id) FROM {Table("row")}"), Is.EqualTo("1|2,2|3"));
+        AssertTheMoment(1, 0);
+        AssertTheMoment(2, -3600);
+    }
+
+    // Rows that reference their own table are added first and their references filled in after.
+    [Test]
+    public void ATimestampWithAZone_IsStoredAsTheMomentItNames_InATableThatReferencesItself()
+    {
+        WritePackage("");
+        void Write(string first) => WriteFile("", "row.tabledata", $$"""[ { "id": 1, "up": 2, "at": "{{first}}" }, { "id": 2, "up": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "up", "DataType": "INT", "Nullable": true }, { "Name": "at", "DataType": "TIMESTAMP", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ { "Name": "fk_rfd_row_up", "Columns": "up", "RelatedTable": "rfd_row", "RelatedColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "Insert/Update", "TimeZone": "+02:00" } }
+            """);
+        Write("2026-12-31T10:00:00Z");
+
+        Deploy(deliverData: true);
+
+        Assert.That(Scalar($"SELECT GROUP_CONCAT(up ORDER BY id) FROM {Table("row")}"), Is.EqualTo("2,1"));
+        AssertTheMoment(1, 0);
+        AssertTheMoment(2, -3600);
+        Write("2026-12-31T11:00:00+01:00");
+        AssertRedeliveryTouchesNothing(() => Deploy(deliverData: true), Table("row"), 1);
+    }
+
+    // What no TIMESTAMP holds, and a zone that is none.
+    [Test]
+    public void ATimestampWithAZone_IsRefused_WhenItNamesNoMomentTheColumnHolds([Values("2026-02-30T10:00:00Z", "2026-12-31T10:00:00+15:00", "1970-01-01T00:00:00Z", "1969-12-31T23:00:00-00:30")] string time, [Values("Insert", "Insert/Update")] string mergeType)
+    {
+        WritePackage("");
+        WriteTimes("TIMESTAMP", mergeType, $"[ {{ \"id\": 1, \"at\": \"{time}\" }} ]");
+
+        var run = Deploy(expectSuccess: false, deliverData: true);
+
+        Assert.That(run.Log, Has.Some.Contains("The refused row: id = 1, row 1 of 1, column at."));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero);
+    }
+
+    // A column without a zone takes the time as it is written, and a Z is no more than the end of it.
+    [Test]
+    public void ADatetimeThatEndsInZ_IsStoredAsWritten([Values(null, "+02:00")] string timeZone)
+    {
+        WritePackage("");
+        WriteTimes("DATETIME", "Insert/Update", """[ { "id": 1, "at": "2026-12-31T10:00:00Z" }, { "id": 2, "at": "2026-12-31 10:00:00" } ]""", timeZone);
+
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = '2026-12-31 10:00:00'"), Is.EqualTo(2));
+        AssertRedeliveryTouchesNothing(() => Deploy(deliverData: true), Table("row"), 1);
+    }
+
+    [Test]
+    public void AnOffsetTheServerWouldLeaveOut_IsRefused_ForADatetime()
+    {
+        if (Platform != Schema.Domain.Platform.MariaDb &&
             Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019)
             Assert.Ignore("MySQL reads the offset from 8.0.19 on.");
         WritePackage("");
-        WriteRow($"{{ \"Name\": \"at\", \"DataType\": \"{type}\", \"Nullable\": true }}", "Insert/Update", $"[ {{ \"id\": 1, \"at\": \"2026-12-31T10:00:00{zone}\" }} ]");
+        WriteTimes("DATETIME", "Insert/Update", """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
 
         var run = Deploy(expectSuccess: false, deliverData: true);
 

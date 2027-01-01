@@ -392,7 +392,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "MySQL and MariaDB: a delivery refuses a time zone in a `TIMESTAMP` or `DATETIME` value that the server would leave out",
+      "entry": "MySQL and MariaDB: a `TIMESTAMP` value that states a time zone is stored as the moment it names",
       "packageFormat": false
     },
     {

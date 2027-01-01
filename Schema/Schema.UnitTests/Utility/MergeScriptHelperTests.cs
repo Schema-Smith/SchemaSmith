@@ -3443,6 +3443,55 @@ public class MergeScriptHelperTests
     }
 
     // An ahead-of-time script's marked typed clause, delivered where JSON_TABLE cannot be used, is rebuilt as the CTE shred.
+    [TestCase("2026-12-31T10:00:00Z", "2026-12-31 10:00:00")]
+    [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31 09:00:00")]
+    [TestCase("2026-12-31 22:00:00.12 -05:30", "2027-01-01 03:30:00.12")]
+    [TestCase("2026-12-31T10:00z", "2026-12-31 10:00:00")]
+    [TestCase("2026-12-31T10:00:00\\u002B01:00", "2026-12-31 09:00:00")]
+    [TestCase("2038-01-19T03:14:07Z", "2038-01-19 03:14:07")]
+    [TestCase("2038-01-19T03:14:08Z", null)]
+    [TestCase("1970-01-01T00:00:00Z", null)]
+    [TestCase("9999-12-31T23:59:59-14:00", null)]
+    [TestCase("2026-02-30T10:00:00Z", null)]
+    [TestCase("2026-12-31T10:00:00+14:01", null)]
+    [TestCase("2026-12-31T10:00:00+01:60", null)]
+    [TestCase("2026-12-31 10:00:00", null)]
+    [TestCase("2026-12-31", null)]
+    public void TimesInUtcMySql_WritesATimestampWithAZoneInUtc_AndMarksIt(string value, string utc)
+    {
+        List<MergeScriptHelper.MySqlColumnInfo> columns = [new() { Name = "s", DataType = "varchar", Ordinal = 1 }, new() { Name = "at", DataType = "timestamp", Ordinal = 7 }];
+        var rows = $$"""[{"s": "{{value}}", "at": "{{value}}"}, {"s": null, "at": null}]""";
+
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql(rows, columns);
+
+        Assert.That(data, Is.EqualTo(utc == null ? rows : $$"""[{"s": "{{value}}", "at": "{{utc}}", "_ss_utc_7": 1}, {"s": null, "at": null}]"""));
+        Assert.That(read.Select(c => c.HasUtcMark), Is.EqualTo(new[] { false, utc != null }));
+    }
+
+    [TestCase("2026-12-31T10:00:00Z", "2026-12-31T10:00:00")]
+    [TestCase("2026-12-31 10:00:00.5 z ", "2026-12-31 10:00:00.5")]
+    [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31T10:00:00+01:00")]
+    public void TimesInUtcMySql_TakesAZOffADatetime_AndLeavesAnOffset(string value, string written)
+    {
+        var (data, read) = MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"{{value}}"}]""", [new() { Name = "at", DataType = "datetime" }]);
+
+        Assert.That(data, Is.EqualTo($$"""[{"at":"{{written}}"}]"""));
+        Assert.That(read.Single().HasUtcMark, Is.False);
+    }
+
+    // A script kept from a failed delivery is rebuilt for the server it runs on, where that reads rows another way.
+    [Test]
+    public void RewriteTypedRowSourcesMySql_KeepsTheMarkOfATimeInUtc([Values] bool jsonTableUnusable)
+    {
+        MergeScriptHelper.MySqlColumnInfo at = new() { Name = "at", DataType = "timestamp", Ordinal = 2 };
+        List<MergeScriptHelper.MySqlColumnInfo> marked = [new() { Name = "id", DataType = "int", Ordinal = 1 }, at with { HasUtcMark = true }];
+        static string Marked(string source) => MergeScriptHelper.TypedRowSourceOpenMySql + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("t")) + "*/" + source + MergeScriptHelper.TypedRowSourceCloseMySql;
+
+        foreach (var source in new[] { MergeScriptHelper.BuildJsonRowSourceMySql(marked, 800), MergeScriptHelper.BuildJsonRowSourceMySql(marked, 800, jsonTableMisreadsScalars: true) })
+            Assert.That(MergeScriptHelper.RewriteTypedRowSourcesMySql(Marked(source), _ => [marked[0], at], jsonTableUnusable),
+                Is.EqualTo(jsonTableUnusable ? MergeScriptHelper.BuildJsonRowSourceMySql(marked, 1005) : MergeScriptHelper.BuildJsonRowSourceMySql(marked, 800, jsonTableMisreadsScalars: true)));
+    }
+
     [Test]
     public void RewriteTypedRowSourcesMySql_WhereJsonTableCannotBeUsed_RebuildsAMarkedClause_AsTheCteShred()
     {

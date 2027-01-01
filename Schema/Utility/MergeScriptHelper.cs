@@ -2455,6 +2455,7 @@ END {tag} LANGUAGE plpgsql;
         RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, IsGeometryTypeMySql(c.DataType))).ToList());
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
+        (tableData, columns) = TimesInUtcMySql(tableData, columns);
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
         if (!IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
             jsonSource = MarkTypedRowSourceMySql(tableName, jsonSource);
@@ -3464,8 +3465,8 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // recursive-CTE shred read a structured value into a text column as NULL, and reading it as JSON and casting it back
     // would re-normalise it (MySQL writes {"a": 1} and reads 2.50 as 2.5). Only values directly in a row are rewritten.
     // everyValue does the same to strings, numbers and booleans; a null is left as it is. bareStrings does it to a string that is
-    // not itself JSON text.
-    internal static string StringifyRowStructures(string json, ISet<string> keys, bool everyValue = false, bool bareStrings = false)
+    // not itself JSON text. rewritten gives the JSON to write for a string instead, or null to leave it.
+    internal static string StringifyRowStructures(string json, ISet<string> keys, bool everyValue = false, bool bareStrings = false, Func<string, string, string> rewritten = null)
     {
         if (json == null || keys.Count == 0) return json;
         var sb = new StringBuilder(json.Length + 64);
@@ -3484,6 +3485,14 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
                     lastString = json.Substring(keyStart, i - keyStart);
                     keyStart = -1;
                 }
+                continue;
+            }
+            if (rewritten != null && ch == '"' && depth == 2 && valueKey != null && keys.Contains(valueKey))
+            {
+                var past = EndOfScalar(json, i);
+                sb.Append(rewritten(valueKey, UnescapedKey(json.Substring(i + 1, past - i - 2))) ?? json.Substring(i, past - i));
+                i = past - 1;
+                valueKey = null;
                 continue;
             }
             if (depth == 2 && valueKey != null && keys.Contains(valueKey) && ((everyValue && (ch is '"' or '-' or 't' or 'f' or (>= '0' and <= '9'))) || (bareStrings && ch == '"')))
@@ -3594,6 +3603,44 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     internal static string StringifyStructuredTextValuesMySql(string tableData, List<MySqlColumnInfo> columns) =>
         StringifyRowStructures(tableData, columns.Where(c => !c.IsJson && MySqlStringTypes.Contains(c.DataType)).Select(c => c.Name).ToHashSet());
+
+    private static readonly Regex TimeWithZoneMySql = new(@"^\s*(?<minute>[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2})(:(?<second>[0-9]{2})(?<fraction>\.[0-9]+)?)?\s*(?<zone>[Zz]|[-+][0-9]{2}:[0-9]{2})\s*$",
+        RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
+
+    // A TIMESTAMP is a moment and is written in the session's time zone, so a value that states a zone is written in UTC here, with
+    // a mark beside it that tells the row source to take it from UTC to the session's zone. What a TIMESTAMP cannot hold is left
+    // for the server to refuse. A DATETIME has no zone: a Z is taken off it. Returns the columns too, with those that have a mark.
+    internal static (string TableData, List<MySqlColumnInfo> Columns) TimesInUtcMySql(string tableData, List<MySqlColumnInfo> columns)
+    {
+        var times = columns.Where(c => c.DataType.ToLowerInvariant() is "timestamp" or "datetime").ToDictionary(c => c.Name, StringComparer.Ordinal);
+        var marked = new HashSet<string>(StringComparer.Ordinal);
+        var written = StringifyRowStructures(tableData, times.Keys.ToHashSet(StringComparer.Ordinal), rewritten: (name, value) =>
+        {
+            if (TimeWithZoneMySql.Match(value) is not { Success: true } time) return null;
+            var zone = time.Groups["zone"].Value;
+            if (times[name].DataType.Equals("datetime", StringComparison.OrdinalIgnoreCase)) return zone is "Z" or "z" ? $"\"{value.TrimEnd()[..^1].Trim()}\"" : null;
+            if (UtcOf(time, zone) is not { } utc) return null;
+            marked.Add(name);
+            return $"\"{utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}{time.Groups["fraction"].Value}\", \"{UtcMarkMySql(times[name])}\": 1";
+        });
+        return (written, marked.Count == 0 ? columns : columns.Select(c => marked.Contains(c.Name) ? c with { HasUtcMark = true } : c).ToList());
+    }
+
+    private static DateTime? UtcOf(Match time, string zone)
+    {
+        var second = time.Groups["second"] is { Success: true } s ? s.Value : "00";
+        if (!DateTime.TryParseExact($"{time.Groups["minute"].Value.Replace('T', ' ')}:{second}", "yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture, DateTimeStyles.None, out var local) ||
+            local.Year is < 1969 or > 2038) return null;
+        var offset = TimeSpan.Zero;
+        if (zone is not ("Z" or "z") && (!TimeSpan.TryParseExact(zone[1..], @"hh\:mm", CultureInfo.InvariantCulture, out offset) || offset > TimeSpan.FromHours(14))) return null;
+        var utc = zone[0] == '-' ? local + offset : local - offset;
+        return utc > DateTime.UnixEpoch && utc <= new DateTime(2038, 1, 19, 3, 14, 7) ? utc : null;
+    }
+
+    private static string UtcMarkMySql(MySqlColumnInfo c) => "_ss_utc_" + c.Ordinal.ToString(CultureInfo.InvariantCulture);
+
+    private static string FromUtcMySql(MySqlColumnInfo c, string value) =>
+        $"IF(_ss_jt.{MyQuote(UtcMarkMySql(c))} IS NULL, {value}, CONVERT_TZ({value}, '+00:00', @@SESSION.time_zone))";
 
     internal static string QuoteInexactNumbersMySql(string tableData, int versionNum, List<MySqlColumnInfo> columns)
     {
@@ -3921,7 +3968,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
             foreach (var column in columnsOf(table))
             {
                 var at = clause.IndexOf(MyQuote(column.Name) + " ", StringComparison.OrdinalIgnoreCase);
-                if (at >= 0) columns.Add(column with { Name = clause.Substring(at, MyQuote(column.Name).Length)[1..^1].Replace("``", "`") });
+                if (at >= 0) columns.Add(column with { HasUtcMark = clause.Contains(MyQuote(UtcMarkMySql(column)) + " ", StringComparison.Ordinal), Name = clause.Substring(at, MyQuote(column.Name).Length)[1..^1].Replace("``", "`") });
             }
             // A table that is not there: the server says so when the script runs, except where JSON_TABLE stores a wrong value.
             if (columns.Count == 0)
@@ -3947,6 +3994,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
         if (dataType != null && MySqlNumberTypes.Contains(dataType))
             scalar = $"IF(JSON_TYPE({value}) = 'BOOLEAN', IF(JSON_UNQUOTE({value}) = 'true', '1', '0'), {scalar})";
         scalar = InColumnTypeMySql(column, scalar);
+        if (column?.HasUtcMark == true) scalar = FromUtcMySql(column, scalar);
         return isMariaDb
             ? $"{scalar} AS {MyQuote(name)}"
             : $"IF(JSON_TYPE({value}) = 'NULL', NULL, {scalar}) AS {MyQuote(name)}";
@@ -3973,7 +4021,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
     }
 
     private static List<string> JsonValueNamesMySql(List<MySqlColumnInfo> columns) =>
-        columns.SelectMany(c => IsGeometryTypeMySql(c.DataType) ? new[] { c.Name, c.Name + ".STSrid" } : new[] { c.Name }).ToList();
+        columns.SelectMany(c => IsGeometryTypeMySql(c.DataType) ? new[] { c.Name, c.Name + ".STSrid" } : c.HasUtcMark ? [c.Name, UtcMarkMySql(c)] : [c.Name]).ToList();
 
     private static string JsonReadScalarsMySql(List<MySqlColumnInfo> columns, List<string> names, bool isMariaDb) =>
         string.Join(",\n      ", names.Select(n => JsonReadScalarMySql(columns.FirstOrDefault(c => c.Name == n), n, isMariaDb)));
@@ -4008,8 +4056,12 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
                    jsonColumns + $"\n      )\n    ) AS _ss_jt\n    {once}\n  ) AS jt";
         }
         if (hasJsonTable)
-            return "JSON_TABLE(\n    @json_data,\n    '$[*]' COLUMNS (\n      " +
-                   BuildJsonTableColumnsMySql(columns, withTextTwins: isMariaDb) + "\n    )\n  ) AS jt";
+        {
+            var typed = "JSON_TABLE(\n    @json_data,\n    '$[*]' COLUMNS (\n      " + BuildJsonTableColumnsMySql(columns, withTextTwins: isMariaDb) + "\n    )\n  ) AS ";
+            return columns.Exists(c => c.HasUtcMark)
+                ? $"(\n  SELECT {string.Join(", ", columns.SelectMany(c => TypedValuesMySql(c, withTextTwins: isMariaDb)))}\n  FROM {typed}_ss_jt\n  {once}\n  ) AS jt"
+                : typed + "jt";
+        }
 
         if (!isMariaDb)
             throw new NotSupportedException(
@@ -4029,6 +4081,15 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
                $"    ) AS _ss_jt\n    {once}\n  ) AS jt";
     }
 
+    // The columns BuildJsonTableColumnsMySql declares, with a marked time taken from UTC to the session's zone.
+    private static IEnumerable<string> TypedValuesMySql(MySqlColumnInfo c, bool withTextTwins)
+    {
+        string Value(string name) => c.HasUtcMark ? $"{FromUtcMySql(c, $"_ss_jt.{MyQuote(name)}")} AS {MyQuote(name)}" : $"_ss_jt.{MyQuote(name)}";
+        yield return Value(c.Name);
+        if (withTextTwins && HasTextTwinMySql(c)) yield return Value(TextTwinMySql(c));
+        if (IsGeometryTypeMySql(c.DataType)) yield return Value(c.Name + ".STSrid");
+    }
+
     private static string BuildJsonTableColumnsMySql(List<MySqlColumnInfo> columns, bool withTextTwins = false)
     {
         var definitions = new List<string>();
@@ -4042,6 +4103,7 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
             definitions.Add($"{MyQuote(col.Name)} {WithJsonTableCharset(mysqlType)} PATH '{jsonPath}'{refuse}");
             if (withTextTwins && HasTextTwinMySql(col))
                 definitions.Add($"{MyQuote(TextTwinMySql(col))} {WithJsonTableCharset("LONGTEXT")} PATH '{jsonPath}'{refuse}");
+            if (col.HasUtcMark) definitions.Add($"{MyQuote(UtcMarkMySql(col))} INT PATH '$.{MyJsonPathMember(UtcMarkMySql(col))}'");
             // Geometry carries a "<col>.STSrid" companion beside its WKT; declare it so the SELECT can
             // rebuild the value in its own reference system. Absent in pre-companion packages -> NULL.
             if (IsGeometryTypeMySql(col.DataType))
@@ -4166,6 +4228,8 @@ SELECT GROUP_CONCAT(DISTINCT CONCAT('`', REPLACE(s.INDEX_NAME, '`', '``'), '`') 
         public string CharacterSet { get; init; }
         public string Collation { get; init; }
         public int Ordinal { get; init; }
+        /// <summary>The data marks a value of this TIMESTAMP as written in UTC (TimesInUtcMySql).</summary>
+        public bool HasUtcMark { get; init; }
 
         // JSON on MySQL is a native DATA_TYPE ('json'); on MariaDB it is a LONGTEXT alias detected via
         // its auto-created json_valid(<col>) CHECK constraint. Either way the column gets JSON-aware
