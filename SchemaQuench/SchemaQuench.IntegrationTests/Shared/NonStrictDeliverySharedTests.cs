@@ -4,6 +4,7 @@ using System;
 using System.Linq;
 using NUnit.Framework;
 using Schema.IntegrationTests.Shared;
+using Schema.Utility;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -54,6 +55,24 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
         WriteFile("", "row.tabledata", """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
 
         Assert.That(Deploy(expectSuccess: false, deliverData: true).Log, Has.Some.Contains("The refused row: id = 1, row 1 of 1, column at."));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Row}"), Is.Zero);
+    }
+
+    // The script was written from a column that has the character.
+    [Test]
+    public void AScript_WithACharacterTheTargetsCharacterSetLacks_IsRefused([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        void Create(string characterSet) => Exec($"CREATE TABLE {Row} (id INT PRIMARY KEY, s VARCHAR(10) CHARACTER SET {characterSet} NULL)");
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        Create("utf8mb4");
+        using (var cmd = Connection.CreateCommand())
+            WriteFile("After Scripts", "Populate row [ALWAYS].sql", MergeScriptHelper.BuildMergeScript(Platform, cmd, MainDb, "nsd_row", "[{\"id\":1,\"s\":\"caf\u00e9\"},{\"id\":2,\"s\":\"\u041f\"}]", "id",
+                mergeUpdate: mergeType != "Insert", mergeDelete: mergeType.EndsWith("Delete", StringComparison.Ordinal), disableTriggers: false, tokenizeScripts: false, mergeFilter: null,
+                mySqlServerVersionNum: (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)"), contentFileToken: "row.tabledata"));
+        Exec($"DROP TABLE {Row}");
+        Create("latin1");
+
+        Assert.That(string.Join("\n", Deploy(expectSuccess: false).Log), Does.Contain("has a character in column s of the row where id = 2 that the column's character set does not have, and it would be stored as another one."));
         Assert.That(Count($"SELECT COUNT(*) FROM {Row}"), Is.Zero);
     }
 

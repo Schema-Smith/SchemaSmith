@@ -33,6 +33,21 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
     private void AssertTheMoment(int id, decimal afterTen) =>
         Assert.That(Scalar($"SELECT UNIX_TIMESTAMP(at) - {TenOClock} FROM {Table("row")} WHERE id = {id}"), Is.EqualTo(afterTen), $"row {id}");
 
+    // Under a strict sql_mode MariaDB may refuse the character before the delivery does, in its own words. The row is named either way.
+    [Test]
+    public void ACharacterTheColumnsCharacterSetLacks_IsRefusedByName_UnderAStrictModeToo([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        Assert.That(Scalar("SELECT @@GLOBAL.sql_mode").ToString(), Does.Contain("STRICT_TRANS_TABLES"), "what this test is about");
+        WritePackage("");
+        WriteRow("{ \"Name\": \"s\", \"DataType\": \"VARCHAR(10)\", \"CharacterSet\": \"latin1\", \"Nullable\": true }", mergeType, "[{\"id\":1,\"s\":\"caf\u00e9\"},{\"id\":2,\"s\":\"\u041f\"}]");
+
+        var log = string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log);
+
+        Assert.That(log, Does.Match("has a character that its column's character set does not have, and would be stored as another one|Cannot convert 'utf8mb4' character 0xD09F to 'latin1'"));
+        Assert.That(log, Does.Contain("The refused row: id = 2, row 2 of 2, column s. None of this delivery's rows were stored."));
+        Assert.That(Scalar($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero);
+    }
+
     // Each of them can find a row by the key, and the delivery names them to the server.
     [Test]
     public void ATableWithSeveralIndexesOnItsKey_IsDelivered([Values] bool byScript, [Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values(1, 3, 5)] int others)

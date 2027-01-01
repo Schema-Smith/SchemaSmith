@@ -552,11 +552,11 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         return File.ReadAllText(Path.Join(TestContext.CurrentContext.TestDirectory, "Fixtures", "OlderReleaseMergeScripts", "2026.12.0", $"{engine}-{mergeType.Replace("/", "")}.sql")).Replace("`nkd_db`", $"`{MainDb}`");
     }
 
-    private void DeployTheOldTable(bool unique)
+    private void DeployTheOldTable(bool unique, string characterSet = null)
     {
         WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
         WriteFile("Tables", "old.json", $$"""
-            { {{Identity("old")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": true }, { "Name": "a", "DataType": "VARCHAR(20)", "Nullable": true }, { "Name": "v", "DataType": "INT", "Nullable": true } ],
+            { {{Identity("old")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": true }, { "Name": "a", "DataType": "VARCHAR(20)", "Nullable": true{{(characterSet == null ? "" : $", \"CharacterSet\": \"{characterSet}\"")}} }, { "Name": "v", "DataType": "INT", "Nullable": true } ],
               "Indexes": [ {{(unique ? "{ \"Name\": \"ux_nkd_old\", \"Unique\": true, \"IndexColumns\": \"id\" }" : "")}} ] }
             """);
         Deploy();
@@ -585,6 +585,19 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Exec($"DELETE FROM {Table("old")} WHERE a = 'mine B'");
         Deploy();
         Assert.That(new[] { Olds("id IS NULL AND a = 'file' AND v = 100"), Olds("1 = 1") }, Is.EqualTo(new long[] { 1, 1 }));
+    }
+
+    [Test]
+    public void AScriptOfAnEarlierRelease_WithACharacterTheColumnLacks_IsRefused([Values("Insert/Update", "Insert/Update/Delete")] string mergeType)
+    {
+        if (Platform.GetBasePlatform() == Platform.PostgreSQL) Assert.Ignore("A PostgreSQL column holds what its database does, and the server refuses any other character.");
+        DeployTheOldTable(unique: false, Platform.GetBasePlatform() == Platform.MySQL ? "latin1" : null);
+        WriteFile("After Scripts", "Populate old [ALWAYS].sql", ScriptOfRelease2026_12_0(mergeType).Edited("file", "fil\u0435"));
+
+        const string said = "has a character in column a of the row where id is NULL that the column's ";
+        Assert.That(Deploy(whatIf: true).WouldFail(), Does.Contain(said));
+        Assert.That(string.Join("\n", Deploy(expectSuccess: false).Log), Does.Contain(said));
+        Assert.That(Olds("1 = 1"), Is.Zero);
     }
 
     // With the key "*id,v" that release compares v with = beside it.
@@ -886,6 +899,80 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
             // Two tables that reference each other are dropped only without one of the references.
             Exec($"ALTER TABLE {Table("t")} DROP {(Platform.GetBasePlatform() == Platform.MySQL ? "FOREIGN KEY" : "CONSTRAINT")} fk_nkd_t");
         }
+    }
+
+    // DataTongs wrote the script where the column holds every character. Here it does not, and the server stores another one in silence.
+    [Test]
+    public void AScript_WithACharacterTheTargetsColumnLacks_IsRefused([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding, [Values] bool inTheKey)
+    {
+        if (Platform.GetBasePlatform() == Platform.PostgreSQL) Assert.Ignore("A PostgreSQL column holds what its database does, and the server refuses any other character.");
+        var isMySql = Platform.GetBasePlatform() == Platform.MySQL;
+        void Write(bool wide) => WriteFile("Tables", "t.json", $$"""
+            { {{Identity("t")}}, "Columns": [ { "Name": "code", "DataType": "VARCHAR(20)", "Nullable": false }, { "Name": "s", "DataType": "{{(wide && !isMySql ? "NVARCHAR" : "VARCHAR")}}(20)", "Nullable": true{{(isMySql && !wide ? ", \"CharacterSet\": \"latin1\"" : "")}} } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "code" } ] }
+            """.Edited("\"DataType\": \"VARCHAR(20)\", \"Nullable\": false", isMySql ? $"\"DataType\": \"VARCHAR(20)\", \"Nullable\": false, \"CharacterSet\": \"{(wide ? "utf8mb4" : "latin1")}\"" : $"\"DataType\": \"{(wide ? "NVARCHAR" : "VARCHAR")}(20)\", \"Nullable\": false"));
+        string Rows(params (string Code, string Text)[] rows) => encoding == "Json"
+            ? $"[{string.Join(",", rows.Select(r => $"{{\"code\":\"{r.Code}\",\"s\":\"{r.Text}\"}}"))}]"
+            : $"<rows>{string.Concat(rows.Select(r => $"<row><c n=\"code\">{r.Code}</c><c n=\"s\">{r.Text}</c></row>"))}</rows>";
+        DeployResult Run(string script, bool expectSuccess = true, bool whatIf = false)
+        {
+            WriteFile("After Scripts", "Populate t [ALWAYS].sql", script);
+            return Deploy(expectSuccess: expectSuccess, whatIf: whatIf);
+        }
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        Write(wide: true);
+        Deploy();
+        string Script(params (string Code, string Text)[] rows)
+        {
+            using var cmd = Connection.CreateCommand();
+            return MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", Rows(rows), "code", mergeUpdate: mergeType == "Insert/Update", mergeDelete: false, disableTriggers: false, tokenizeScripts: false,
+                mergeFilter: null, mySqlServerVersionNum: isMySql ? ServerVersionNum : 0, contentEncoding: encoding, contentFileToken: "t.tabledata");
+        }
+        var fits = Script(("a", "caf\u00e9"), ("b", "x"));
+        var lacks = inTheKey ? Script(("a", "caf\u00e9"), ("\u041f", "x")) : Script(("a", "caf\u00e9"), ("b", "\u041f\u0440\u0438"));
+        DropTables();
+        Write(wide: false);
+
+        Assert.That(Run(fits, whatIf: true).WouldFail(), Is.Empty);
+        Run(fits);
+        Exec($"DELETE FROM {Table("t")} WHERE code = 'b'");
+        var column = inTheKey ? "code" : "s";
+        var said = $"has a character in column {column} of the row where code = {(inTheKey ? "\u041f" : "b")} that the column's {(isMySql ? "character set" : "code page")} does not have, and it would be stored as another one.";
+        Assert.That(Run(lacks, whatIf: true).Log, Has.Some.Match($"WARN .*The deploy would fail\\. .*{said.Replace(".", "\\.")}"));
+        Assert.That(string.Join("\n", Run(lacks, expectSuccess: false).Log), Does.Contain(said));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(1), "no row was added");
+
+        // A row that is there is left alone by a script that only adds.
+        if (mergeType != "Insert" || inTheKey) return;
+        Exec($"INSERT INTO {Table("t")} (code, s) VALUES ('b', 'mine')");
+        Assert.That(Run(lacks, whatIf: true).WouldFail(), Is.Empty);
+        Run(lacks);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE code = 'b' AND s = 'mine'"), Is.EqualTo(1));
+    }
+
+    // Each row's key is asked for, and SQL Server takes 2,100 parameters in a query.
+    [Test]
+    public void AScript_WithSuchACharacterInManyRowsOfAWideKey_LeavesTheRowsThatAreThere()
+    {
+        if (Platform.GetBasePlatform() == Platform.PostgreSQL) Assert.Ignore("A PostgreSQL column holds what its database does, and the server refuses any other character.");
+        var isMySql = Platform.GetBasePlatform() == Platform.MySQL;
+        var keys = Enumerable.Range(1, 12).Select(n => $"k{n}").ToList();
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteFile("Tables", "t.json", $$"""
+            { {{Identity("t")}}, "Columns": [ {{string.Join(", ", keys.Select(k => $"{{ \"Name\": \"{k}\", \"DataType\": \"INT\", \"Nullable\": false }}"))}},
+                { "Name": "s", "DataType": "VARCHAR(20)", "Nullable": true{{(isMySql ? ", \"CharacterSet\": \"latin1\"" : "")}} } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "{{string.Join(",", keys)}}" } ] }
+            """);
+        Deploy();
+        for (var n = 0; n < 250; n++) Exec($"INSERT INTO {Table("t")} ({string.Join(", ", keys)}, s) VALUES ({string.Join(", ", keys.Select(_ => n))}, 'mine')");
+        using (var cmd = Connection.CreateCommand())
+            WriteFile("After Scripts", "Populate t [ALWAYS].sql", MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t",
+                $"[{string.Join(",", Enumerable.Range(0, 250).Select(n => $"{{{string.Join(",", keys.Select(k => $"\"{k}\":{n}"))},\"s\":\"\u041f\"}}"))}]", string.Join(",", keys),
+                mergeUpdate: false, mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: isMySql ? ServerVersionNum : 0, contentFileToken: "t.tabledata"));
+
+        Deploy();
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE s = 'mine'"), Is.EqualTo(250));
     }
 
     // A script deletes them in the same order.

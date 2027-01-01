@@ -397,6 +397,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server, MySQL and MariaDB: a merge script DataTongs wrote is refused where a column of the target lacks a character of its data",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: a `TIMESTAMP` value that states a time zone is stored as the moment it names",
       "packageFormat": false
     },

@@ -162,7 +162,7 @@ internal static class DeliveredContent
         [.. XDocument.Load(new StringReader(content.TrimStart('\uFEFF').Trim()), LoadOptions.PreserveWhitespace).Root!.Elements()];
 
     // Each row's values by column, without those that are NULL.
-    private static List<Dictionary<string, string>> RowsOf(string content, bool isXml)
+    internal static List<Dictionary<string, string>> RowsOf(string content, bool isXml)
     {
         return isXml
             ? [.. XmlRows(content).Select(r => ByName(r.Elements().Select(c => ((string)c.Attribute("n"), c.Value))))]

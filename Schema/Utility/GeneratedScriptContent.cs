@@ -140,6 +140,13 @@ internal static class GeneratedScriptContent
             if (knowsTheKey &&
                 DeliveredContent.NullKeyProblem(content, isXml, MatchedByEquals(platform, ownStatements).Except(needs.NotNull, StringComparer.OrdinalIgnoreCase)) is { } unmatched)
                 throw new DataException($"{source} {unmatched} No row was changed. Generate the script again with this release's DataTongs.");
+            if (needs.Exists && LostCharacters.Problem(platform, command, schema, table, content, isXml, mark?.Columns,
+                    [.. MatchedColumns(platform, command, schema, table, ownStatements).Union(NullSafeInReleasedScript(platform, ownStatements), StringComparer.OrdinalIgnoreCase)], UpdatesRows.IsMatch(ownStatements) || FindsByUniqueIndex.IsMatch(ownStatements)) is { } lost)
+            {
+                // The run can still change the column.
+                if (!preview) throw new DataException($"{source} {lost} No row was changed.");
+                warnings.Add(MergeScriptHelper.TheDeployWouldFail($"{source} {lost} (Compared with the column as it is now.)"));
+            }
             if (needs.Exists && table != null) filled.Add((source, schema, table, needs, content, isXml, ownStatements));
             if (DeletesRows.IsMatch(ownStatements) && needs.EmptyRowsWarning(platform, command, schema, table, content, isXml) is { } emptied && !warnings.Contains($"{source} {emptied}"))
                 warnings.Add($"{source} {emptied}");
