@@ -28,6 +28,8 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
     /// <summary>The function script with a changed body.</summary>
     protected abstract string ChangedFunctionScript { get; }
     protected abstract string[] DropStatements { get; }
+    /// <summary>One batch that creates f_unchanged and then f_second, returning 1, and what makes f_second return 9. On SQL Server and PostgreSQL a batch creates one module.</summary>
+    protected virtual (string Script, string AlterTheSecond)? TwoInOneBatch => null;
 
     // Each test starts from no objects: a dropped module renders as nothing, so its stamp cannot match.
     [SetUp]
@@ -110,6 +112,56 @@ public abstract class UnchangedModuleSkipSharedTests : ObjectScriptDeployFixture
 
         var fifth = Deploy().Outcomes;
         Assert.That(fifth.Values, Is.All.EqualTo(ScriptOutcome.Unchanged), "the re-applied function must be stamped again: " + Describe(fifth));
+    }
+
+    [Test]
+    public void TheSecondModuleOfABatch_ChangedByHand_BringsTheScriptBack()
+    {
+        if (TwoInOneBatch is not var (script, alterTheSecond)) { Assert.Ignore("A batch creates one module here."); return; }
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Functions"] = script });
+        Deploy();
+        var unchanged = Deploy().Outcomes;
+        foreach (var statement in alterTheSecond.Split('\n')) Exec(statement);
+
+        var preview = Deploy(whatIf: true).Outcomes;
+        var run = Deploy().Outcomes;
+        var value = Count("SELECT f_second()");
+        var again = Deploy().Outcomes;
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(unchanged["Functions"], Is.EqualTo(ScriptOutcome.Unchanged), "a script that creates two is still skipped");
+            Assert.That((preview["Functions"], run["Functions"]), Is.EqualTo((ScriptOutcome.Applied, ScriptOutcome.Applied)));
+            Assert.That(value, Is.EqualTo(1), "the package's definition is back");
+            Assert.That(again["Functions"], Is.EqualTo(ScriptOutcome.Unchanged));
+        });
+    }
+
+    // After an upgrade nothing has changed on the server, so a drift check before the first deploy must not say that it has.
+    [Test]
+    public void AStampOfTheFirstModuleOnly_IsNoStampOfTheBatch()
+    {
+        if (TwoInOneBatch is not var (script, _)) { Assert.Ignore("A batch creates one module here."); return; }
+        const string ofTheScript = "WHERE ScriptPath LIKE '%Functions%'";
+        Exec($"DELETE FROM SchemaSmith_ScriptStamp {ofTheScript}");
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Functions"] = script.Replace("CREATE FUNCTION `f_second`() RETURNS INT DETERMINISTIC RETURN 1", "SET @second = 1") });
+        Deploy();
+        var ofTheFirst = Scalar($"SELECT DefinitionHash FROM SchemaSmith_ScriptStamp {ofTheScript}");
+        WritePackage(new Dictionary<string, string>(Scripts) { ["Functions"] = script });
+        Deploy();
+        Assert.That(Count("SELECT f_second()"), Is.EqualTo(1), "setup: the batch creates both");
+        Exec($"UPDATE SchemaSmith_ScriptStamp SET DefinitionHash = '{ofTheFirst}' {ofTheScript}");
+
+        var drift = RunDrift(settings: new Dictionary<string, string> { ["KindleTheForge"] = "false" });
+        var run = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(drift.ExitCode, Is.Zero, drift.Describe());
+            Assert.That(drift.Report.Unverifiable.Select(u => u.Reason), Does.Contain("notStamped"), drift.Describe());
+            Assert.That(RanReasons(run), Is.EquivalentTo(new Dictionary<string, string> { ["Functions"] = "notStamped" }));
+            Assert.That(Deploy().Outcomes["Functions"], Is.EqualTo(ScriptOutcome.Unchanged));
+        });
     }
 
     // A view takes its table's columns when it is created, so its text and its rendering stayed as stamped while the

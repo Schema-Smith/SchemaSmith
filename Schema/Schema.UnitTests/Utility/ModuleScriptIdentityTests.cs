@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Linq;
 using Schema.Domain;
 using Schema.Utility;
 
@@ -228,6 +229,23 @@ public class ModuleScriptIdentityTests
     // modules it had no identity, so its grants went with its DROP on every deploy (#845).
     private const string PackageSpec = "CREATE PACKAGE `pkg` AS FUNCTION f RETURN INT; PROCEDURE p; END";
     private const string PackageBody = "CREATE PACKAGE BODY `pkg` AS FUNCTION f RETURN INT AS BEGIN RETURN 1; END; PROCEDURE p AS BEGIN SELECT 1; END; END";
+
+    [TestCase(Platform.MySQL, "CREATE TRIGGER a BEFORE INSERT ON t FOR EACH ROW SET NEW.x = 1; CREATE TRIGGER b AFTER INSERT ON t FOR EACH ROW SET @b = 1", "Trigger b")]
+    [TestCase(Platform.MySQL, "CREATE FUNCTION a() RETURNS INT BEGIN DECLARE x INT; RETURN 1; END; CREATE FUNCTION b() RETURNS INT RETURN 1; CREATE VIEW c AS SELECT 1", "Function b,View c")]
+    [TestCase(Platform.MySQL, "CREATE PROCEDURE a() BEGIN CREATE VIEW v AS SELECT 1; SELECT 'CREATE FUNCTION f()'; END", "")]
+    [TestCase(Platform.MySQL, "CREATE PROCEDURE a() BEGIN CREATE VIEW v AS SELECT 1; END; CREATE EVENT e ON SCHEDULE EVERY 1 DAY DO SELECT 1", "Event e")]
+    [TestCase(Platform.MariaDb, "CREATE PACKAGE BODY q AS PROCEDURE p AS BEGIN SELECT 1; END; END", "")]
+    [TestCase(Platform.SqlServer, "CREATE PROCEDURE a AS SELECT 1; CREATE VIEW v AS SELECT 1", "")]
+    public void WhatABatchCreatesLater_IsKnown_ThoughTheFirstIsTheScriptsIdentity(Platform platform, string batch, string later)
+    {
+        var identity = Parse(platform, batch);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(identity.Name, Is.EqualTo(batch.Contains("PACKAGE") ? "q" : "a"));
+            Assert.That(string.Join(",", identity.Later.Select(l => $"{l.Kind} {l.Name}")), Is.EqualTo(later));
+        });
+    }
 
     [TestCase(ModuleKind.Package, true, PackageSpec, PackageBody)]
     [TestCase(ModuleKind.Package, false, PackageSpec)]

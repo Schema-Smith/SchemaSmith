@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Buffers;
 using System.Collections.Generic;
 using System.Text;
 
@@ -21,8 +22,7 @@ public static class SqlHelpers
         var inString2 = false;
         foreach (var line in lines)
         {
-            var cleanLine = CleanseLine(line, ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            if (cleanLine == "GO")
+            if (IsBatchTerminator(line, ref inString, ref inString2, ref inMultiLine, ref inIdentifier))
             {
                 var batchStr = batch.ToString();
                 if (string.IsNullOrWhiteSpace(batchStr)) continue; // Skip empty batches
@@ -41,93 +41,47 @@ public static class SqlHelpers
     }
 
 
-    // Handle strings in comments and comments in strings while hunting for batch terminators
-    private static string CleanseLine(string line, ref bool inString, ref bool inString2, ref bool inMultiLine, ref bool inIdentifier)
+    private static readonly SearchValues<char> Openers = SearchValues.Create("'\"[-/");
+
+    // Handle strings in comments and comments in strings while hunting for batch terminators. One pass, without copies: a
+    // data script can have all its rows on one line.
+    private static bool IsBatchTerminator(string line, ref bool inString, ref bool inString2, ref bool inMultiLine, ref bool inIdentifier)
     {
-        var cleanLine = line;
-
-        if (inString)
+        var from = 0; // what follows the last string, name or comment that closed
+        var end = line.Length;
+        for (var at = 0; at < end;)
         {
-            if (cleanLine.Contains("'"))
+            if (inString || inString2 || inMultiLine || inIdentifier)
             {
-                inString = false;
-                return CleanseLine(cleanLine.Substring(cleanLine.IndexOf("'", StringComparison.Ordinal) + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
+                var close = inIdentifier ? ClosingBracket(line, at) : line.IndexOf(inString ? "'" : inString2 ? "\"" : "*/", at, StringComparison.Ordinal);
+                if (close < 0) return false;
+                at = from = close + (inMultiLine ? 2 : 1);
+                inString = inString2 = inMultiLine = inIdentifier = false;
+                continue;
             }
 
-            cleanLine = "";
-        }
-        else if (inString2)
-        {
-            if (cleanLine.Contains("\""))
+            var next = line.AsSpan(at).IndexOfAny(Openers);
+            if (next < 0) break;
+            at += next;
+            var twice = at + 1 < end ? line[at + 1] : '\0';
+            if (line[at] == '-' && twice == '-') end = at;
+            else if (line[at] == '/' && twice == '*') (inMultiLine, at) = (true, at + 2);
+            else
             {
-                inString2 = false;
-                return CleanseLine(cleanLine.Substring(cleanLine.IndexOf("\"", StringComparison.Ordinal) + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
+                inString = line[at] == '\'';
+                inString2 = line[at] == '"';
+                inIdentifier = line[at] == '[';
+                at++;
             }
-
-            cleanLine = "";
-        }
-        else if (inMultiLine)
-        {
-            if (cleanLine.Contains("*/"))
-            {
-                inMultiLine = false;
-                return CleanseLine(cleanLine.Substring(cleanLine.IndexOf("*/", StringComparison.Ordinal) + 2), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-
-            cleanLine = "";
-        }
-        else if (inIdentifier)
-        {
-            var close = ClosingBracket(cleanLine);
-            if (close > -1)
-            {
-                inIdentifier = false;
-                return CleanseLine(cleanLine.Substring(close + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-            cleanLine = "";
-        }
-        else
-        {
-            var s = cleanLine.IndexOf("'", StringComparison.Ordinal);
-            var s2 = cleanLine.IndexOf("\"", StringComparison.Ordinal);
-            var sc = cleanLine.IndexOf("--", StringComparison.Ordinal);
-            var mc = cleanLine.IndexOf("/*", StringComparison.Ordinal);
-            var id = cleanLine.IndexOf("[", StringComparison.Ordinal);
-            if (s > -1 && (s2 > s || s2 == -1) && (mc > s || mc == -1) && (sc > s || sc == -1) && (id > s || id == -1))
-            {
-                inString = true;
-                return CleanseLine(cleanLine.Substring(s + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-
-            if (s2 > -1 && (mc > s2 || mc == -1) && (sc > s2 || sc == -1) && (id > s2 || id == -1))
-            {
-                inString2 = true;
-                return CleanseLine(cleanLine.Substring(s2 + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-
-            if (mc > -1 && (sc > mc || sc == -1) && (id > mc || id == -1))
-            {
-                inMultiLine = true;
-                return CleanseLine(cleanLine.Substring(mc + 2), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-
-            if (id > -1 && (sc > id || sc == -1))
-            {
-                inIdentifier = true;
-                return CleanseLine(cleanLine.Substring(id + 1), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
-            }
-
-            if (sc > -1)
-                return CleanseLine(cleanLine.Substring(0, sc), ref inString, ref inString2, ref inMultiLine, ref inIdentifier);
         }
 
-        return cleanLine.Trim('\t', ' ').ToUpperInvariant();
+        return !inString && !inString2 && !inMultiLine && !inIdentifier && line.AsSpan(from, end - from).Trim("\t ").Equals("GO", StringComparison.OrdinalIgnoreCase);
     }
 
     // The ] that ends a bracketed name; ]] inside one is a literal ]. -1 when the name goes on past the line.
-    private static int ClosingBracket(string line)
+    private static int ClosingBracket(string line, int from)
     {
-        var at = line.IndexOf(']');
+        var at = line.IndexOf(']', from);
         while (at > -1 && at + 1 < line.Length && line[at + 1] == ']')
             at = line.IndexOf(']', at + 2);
         return at;

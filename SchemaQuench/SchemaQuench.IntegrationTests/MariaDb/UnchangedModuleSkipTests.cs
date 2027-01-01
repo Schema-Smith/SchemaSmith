@@ -21,5 +21,6 @@ public class UnchangedModuleSkipTests : UnchangedModuleSkipSharedTests
     protected override Dictionary<string, string> Scripts => MySqlFamilyUnchangedSkip.Scripts;
     protected override string AlterViewByHand => MySqlFamilyUnchangedSkip.AlterViewByHand;
     protected override string ChangedFunctionScript => MySqlFamilyUnchangedSkip.ChangedFunctionScript;
+    protected override (string Script, string AlterTheSecond)? TwoInOneBatch => MySqlFamilyUnchangedSkip.TwoInOneBatch;
     protected override string[] DropStatements => MySqlFamilyUnchangedSkip.DropStatements;
 }

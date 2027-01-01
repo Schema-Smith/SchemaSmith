@@ -15,6 +15,15 @@ namespace Schema.Utility;
 /// </summary>
 public static class ModuleDefinitionReader
 {
+    /// <summary>The rendering of everything the script's batch creates, or null when any of it is not there.</summary>
+    internal static string ReadAll(IDbCommand command, Platform platform, ModuleScriptIdentity identity)
+    {
+        var rendering = Read(command, platform, identity);
+        foreach (var later in identity?.Later ?? [])
+            rendering = rendering == null || Read(command, platform, later) is not { } next ? null : rendering + "\n" + next;
+        return rendering;
+    }
+
     public static string Read(IDbCommand command, Platform platform, ModuleScriptIdentity identity)
     {
         if (identity == null) return null;
