@@ -43,7 +43,8 @@ public abstract class NonStrictDeliverySharedTests : ObjectScriptDeployFixture
     [Test]
     public void AnOffsetForADatetime_ThatTheServerLeavesOut_IsRefused()
     {
-        if (!Scalar("SELECT VERSION()").ToString()!.Contains("MariaDB")) Assert.Ignore("MariaDB leaves it out in every version, MySQL before 8.0.19 only.");
+        if (!Scalar("SELECT VERSION()").ToString()!.Contains("MariaDB") && Schema.Utility.VersionHelper.ParsePatchComparable(Scalar("SELECT VERSION()").ToString(), Platform) >= 80019)
+            Assert.Ignore("MySQL reads the offset from 8.0.19 on.");
         WritePackage("");
         WriteFile("Tables", "row.json", """
             { "Name": "nsd_row", "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "DATETIME", "Nullable": true } ],
