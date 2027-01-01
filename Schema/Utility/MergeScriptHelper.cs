@@ -782,7 +782,7 @@ SELECT c.column_name, c.udt_name, c.character_maximum_length, c.numeric_precisio
        CASE WHEN TRUE{BuildJsonKeyFilter(jsonKeys, "c.column_name", Platform.PostgreSQL)} THEN true ELSE false END AS in_data,
        (COALESCE(c.column_default, '') LIKE 'nextval(%' OR c.is_identity = 'YES') AS sequence_fed,
        CASE WHEN LOWER(c.column_default) LIKE 'nextval(%' OR c.is_identity = 'YES'
-            THEN COALESCE(PG_GET_SERIAL_SEQUENCE(QUOTE_IDENT(c.table_schema) || '.' || QUOTE_IDENT(c.table_name), c.column_name),
+            THEN COALESCE({SequenceInUsePostgreSql("cls.oid", "c.column_name")},
                           CASE WHEN LOWER(c.column_default) LIKE 'nextval(%'
                                THEN SUBSTRING(c.column_default
                                               FROM POSITION('''' IN c.column_default) + 1
@@ -2171,8 +2171,25 @@ END {tag} LANGUAGE plpgsql;
         var column = parts[0];
         var table = $"\"{destSchema.Replace("\"", "\"\"")}\".\"{tableName.Replace("\"", "\"\"")}\"";
         return PostgreSqlAdvanceSequence(
-            $"COALESCE(PG_GET_SERIAL_SEQUENCE('{table.Replace("'", "''")}', '{column.Replace("'", "''")}'), '{parts[1].Replace("'", "''")}')", column, table);
+            $"COALESCE({SequenceInUsePostgreSql($"'{table.Replace("'", "''")}'::regclass", $"'{column.Replace("'", "''")}'")}, '{parts[1].Replace("'", "''")}')", column, table);
     }
+
+    // The sequence a column takes its next value from: an identity's own, then the one its default names, then the one it owns.
+    // pg_get_serial_sequence gives any it owns, and a serial column that became an identity, or got another default, still owns
+    // the old one. Written out, because a script runs where SchemaSmith's own functions may not be.
+    private static string SequenceInUsePostgreSql(string table, string column) => $"""
+(SELECT QUOTE_IDENT(sn.nspname) || '.' || QUOTE_IDENT(s.relname)
+   FROM pg_catalog.pg_attribute sa
+   LEFT JOIN pg_catalog.pg_attrdef ad ON ad.adrelid = sa.attrelid AND ad.adnum = sa.attnum
+   JOIN pg_catalog.pg_depend d ON (d.refclassid = 'pg_catalog.pg_class'::regclass AND d.refobjid = sa.attrelid AND d.refobjsubid = sa.attnum
+                                   AND d.classid = 'pg_catalog.pg_class'::regclass AND d.objsubid = 0 AND d.deptype IN ('a', 'i'))
+                               OR (d.classid = 'pg_catalog.pg_attrdef'::regclass AND d.objid = ad.oid AND d.refclassid = 'pg_catalog.pg_class'::regclass)
+   JOIN pg_catalog.pg_class s ON s.relkind = 'S' AND s.oid = CASE WHEN d.classid = 'pg_catalog.pg_class'::regclass THEN d.objid ELSE d.refobjid END
+   JOIN pg_catalog.pg_namespace sn ON sn.oid = s.relnamespace
+  WHERE sa.attrelid = {table} AND sa.attname = {column}
+  ORDER BY CASE WHEN d.deptype = 'i' THEN 0 WHEN d.classid = 'pg_catalog.pg_attrdef'::regclass THEN 1 ELSE 2 END, s.oid
+  LIMIT 1)
+""";
 
     // Moves the sequence up to the delivered table's highest value, never down: another table may draw from the same
     // sequence (a plain nextval default on both) and have used higher values already. The bar is the value before the one
