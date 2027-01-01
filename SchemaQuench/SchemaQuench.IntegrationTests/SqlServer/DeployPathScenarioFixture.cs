@@ -248,6 +248,22 @@ public abstract class DeployPathScenarioFixture
         cmd.ExecuteNonQuery();
     }
 
+    // The warnings the last deploy logged about the probe table's capture or tracking.
+    protected string[] TrackingWarnings() => _progressLog.ReceivedCalls()
+        .Where(c => c.GetMethodInfo().Name == nameof(ILog.Warn))
+        .Select(c => c.GetArguments()[0]?.ToString() ?? "")
+        .Where(m => m.Contains("DeployProbe", StringComparison.Ordinal) && (m.Contains("change data capture", StringComparison.Ordinal) || m.Contains("change tracking", StringComparison.Ordinal)))
+        .Select(m => m[Math.Max(m.IndexOf("Switching", StringComparison.Ordinal), Math.Max(0, m.IndexOf("Resetting", StringComparison.Ordinal)))..])
+        .ToArray();
+
+    protected void Preview(Action deploy)
+    {
+        var config = FactoryContainer.Resolve<IConfigurationRoot>();
+        config["WhatIfONLY"] = "true";
+        try { deploy(); }
+        finally { config["WhatIfONLY"] = "false"; }
+    }
+
     protected static bool IsTrackedByCdc(IDbCommand cmd)
     {
         cmd.CommandText = "SELECT is_tracked_by_cdc FROM sys.tables WHERE [object_id] = OBJECT_ID('dbo.DeployProbe')";

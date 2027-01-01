@@ -31,6 +31,19 @@ BEGIN TRY
   -- asked -- rather than deploying green and leaving them untracked, which is what EnableCDC did.
   IF EXISTS (SELECT 1 FROM sys.change_tracking_databases WHERE database_id = DB_ID())
   BEGIN
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: ' + REPLACE(REPLACE(CASE WHEN t.EnableChangeTracking = 0
+                                 THEN 'Switching change tracking off on ' + t.[Schema] + '.' + t.[Name] + ', as the package declares: its tracking information goes, and a reader of the changes has to read the whole table again'
+                                 ELSE 'Resetting change tracking on ' + t.[Schema] + '.' + t.[Name] + ' to set TRACK_COLUMNS_UPDATED to ' + CASE WHEN t.TrackColumnsUpdated = 1 THEN 'ON' ELSE 'OFF' END +
+                                      ': SQL Server cannot change the option in place, so the tracking baseline goes, and every reader of the changes has to read the whole table again (CHANGE_TRACKING_MIN_VALID_VERSION gives the new baseline)'
+                                 END, '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10)
+                       FROM #Tables t WITH (NOLOCK)
+                       JOIN sys.change_tracking_tables ctt ON ctt.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name])
+                       WHERE t.EnableChangeTracking = 0
+                          OR (t.EnableChangeTracking = 1 AND ctt.is_track_columns_updated_on <> t.TrackColumnsUpdated)
+                       ORDER BY t.[Schema], t.[Name]
+                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    EXEC(@v_SQL)
+
     SET @v_SQL = ''
     SELECT @v_SQL = @v_SQL +
       CASE
@@ -49,12 +62,9 @@ BEGIN TRY
         -- re-running ENABLE on a tracked table fails 4996 ("Change tracking is already enabled"), and
         -- neither ALTER TABLE ... CHANGE_TRACKING = ON (...) nor ALTER TABLE ... SET (...) parses.
         -- Disable-then-enable is the only path, and it DISCARDS the tracking baseline: consumers must
-        -- re-synchronize from scratch. That consequence is announced by name rather than applied
-        -- quietly -- the same posture as the CDC rotation message below.
+        -- re-synchronize from scratch, which the warning above says.
         WHEN t.EnableChangeTracking = 1 AND ctt.[object_id] IS NOT NULL AND ctt.is_track_columns_updated_on <> t.TrackColumnsUpdated
-        THEN 'RAISERROR(''  CHANGE TRACKING RESET on ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ': TRACK_COLUMNS_UPDATED is now ' +
-             REPLACE(REPLACE(CASE WHEN t.TrackColumnsUpdated = 1 THEN 'ON' ELSE 'OFF' END, '''', ''''''), '%', '%%') +
-             '. SQL Server cannot alter that option in place, so change tracking was disabled and re-enabled and THE TRACKING BASELINE WAS DISCARDED -- every consumer of this table must re-synchronize in full (CHANGE_TRACKING_MIN_VALID_VERSION reports the new baseline).'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
+        THEN 'RAISERROR(''  Reset Change Tracking on ' + REPLACE(REPLACE(t.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(t.[Name], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
              'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' DISABLE CHANGE_TRACKING;' + CHAR(13) + CHAR(10) +
              'ALTER TABLE ' + t.[Schema] + '.' + t.[Name] + ' ENABLE CHANGE_TRACKING' +
              CASE WHEN t.TrackColumnsUpdated = 1 THEN ' WITH (TRACK_COLUMNS_UPDATED = ON)' ELSE '' END + ';' + CHAR(13) + CHAR(10) +

@@ -526,6 +526,38 @@ public class DeployPathTableFeatureTests : DeployPathScenarioFixture
         });
     }
 
+    // Tracking that the package switches off or resets takes what its readers have not read yet.
+    [TestCase(""" "EnableChangeTracking": false, """, "Switching change tracking off on [dbo].[DeployProbe], as the package declares: its tracking information goes, and a reader of the changes has to read the whole table again")]
+    [TestCase(""" "EnableChangeTracking": true, "TrackColumnsUpdated": true, """, "Resetting change tracking on [dbo].[DeployProbe] to set TRACK_COLUMNS_UPDATED to ON: SQL Server cannot change the option in place, so the tracking baseline goes, and every reader of the changes has to read the whole table again (CHANGE_TRACKING_MIN_VALID_VERSION gives the new baseline)")]
+    [TestCase("", null)]
+    public void TrackingThatGoes_IsWarnedOf_InThePreviewAndInTheDeploy(string second, string warning)
+    {
+        RunScenario("DeployCt", setupDatabase: "ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON (CHANGE_RETENTION = 1 DAYS)", (deploy, _, cmd) =>
+        {
+            var expected = warning == null ? Array.Empty<string>() : new[] { warning };
+            deploy(Tracked(""" "EnableChangeTracking": true, """));
+            cmd.CommandText = "INSERT dbo.DeployProbe (Id) VALUES (1)";
+            cmd.ExecuteNonQuery();
+            cmd.CommandText = "SELECT COUNT(*) FROM sys.change_tracking_tables t CROSS APPLY CHANGETABLE(CHANGES dbo.DeployProbe, 0) c WHERE t.[object_id] = OBJECT_ID('dbo.DeployProbe')";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1), "precondition: a change waits to be read");
+
+            _progressLog.ClearReceivedCalls();
+            Preview(() => deploy(Tracked(second)));
+            Assert.That(TrackingWarnings(), Is.EqualTo(expected), "the preview");
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1), "a preview changes nothing");
+
+            _progressLog.ClearReceivedCalls();
+            deploy(Tracked(second));
+            Assert.That(TrackingWarnings(), Is.EqualTo(expected), "the deploy");
+        });
+    }
+
+    private static string Tracked(string setting) => $$"""
+        { "Schema": "[dbo]", "Name": "[DeployProbe]", {{setting}}
+          "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ],
+          "Indexes": [ { "Name": "[PK_DeployProbe]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[Id]" } ] }
+        """;
+
     // A system-versioned table whose primary-key column changes: SQL Server will not drop the key while versioning is
     // on (13557), so the deploy failed with "Could not drop constraint". Versioning is now suspended around the rebuild
     // and resumed with the SAME history table -- a custom-named one, so a resume by the default name would show -- and

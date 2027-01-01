@@ -52,12 +52,21 @@ public class DeployPathCdcTests : DeployPathScenarioFixture
 
             // 3. Leaving EnableCDC out leaves the table's CDC as it is: no disable, no rotation. It used to be disabled,
             //    losing the change table and its history, which nothing could rebuild.
+            _progressLog.ClearReceivedCalls();
             deploy(CdcTable(enableCdc: null, extraColumn: true));
+            Assert.That(TrackingWarnings(), Is.Empty, "nothing goes, so nothing is warned of");
             Assert.That(IsTrackedByCdc(cmd), Is.True, "an unset EnableCDC must leave the table's CDC alone");
             Assert.That(InstanceCount(cmd), Is.EqualTo(2), "an unset EnableCDC must not rotate the capture instance");
 
             // 4. Only an explicit false turns it off.
+            const string goes = "Switching change data capture off on [dbo].[DeployProbe], as the package declares: its change tables go, with every captured row in them";
+            _progressLog.ClearReceivedCalls();
+            Preview(() => deploy(CdcTable(enableCdc: false, extraColumn: true)));
+            Assert.That(TrackingWarnings(), Is.EqualTo(new[] { goes }), "the preview warns of what would go");
+            Assert.That(IsTrackedByCdc(cmd), Is.True, "a preview changes nothing");
+            _progressLog.ClearReceivedCalls();
             deploy(CdcTable(enableCdc: false, extraColumn: true));
+            Assert.That(TrackingWarnings(), Is.EqualTo(new[] { goes }), "one warning for the table, though it has two capture instances");
             Assert.That(IsTrackedByCdc(cmd), Is.False, "EnableCDC false must disable CDC on the table");
             // One row for the table, though the rotation left two capture instances: the summary counts tables.
             Assert.That(CdcChanges(), Is.EqualTo(new[] { "dropped" }), "the summary must record CDC being disabled, once");

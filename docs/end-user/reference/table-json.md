@@ -1202,7 +1202,7 @@ On a deploy (not a `--WhatIf` preview), the same rotation happens whenever a tra
 
 > **Warning:** Because the old instance occupies one of the two slots, a **second** change that rotates (see the table above) has nowhere to go until you drop it. SchemaSmith refuses that deploy, naming the tables at the limit and printing the `sp_cdc_disable_table` command to clear them, with placeholders for the schema, table and instance. A new column, or a changed `CdcFilegroup`, `CdcSupportsNetChanges` or `CdcIndexName`, is refused before any table is created or changed. A replaced column is refused later: before any other existing column is altered or any index or key over a changing column is dropped, but after new tables and columns are created, renames are applied, object scripts without query tokens and `Before` scripts run, temporal versioning is turned off on tables no longer declared temporal, tables removed from the product are dropped, and an existing ledger table's generated-column names, `HIDDEN` flags and view name converge (SQL Server 2022 and later). A change that does not rotate goes ahead at the limit. Drop the drained instance and re-run. If a table's newest instance is missing columns while both slots are in use, the deploy warns instead, naming the table.
 
-Setting `EnableCDC` to `false` disables capture on the table outright, which drops its capture instances and their history. That is a deliberate opt-out rather than a side effect of a schema change, so it takes an explicit `false`: a table that leaves `EnableCDC` out keeps whatever CDC it has, and SchemaTongs writes `EnableCDC` only for a tracked table.
+Setting `EnableCDC` to `false` disables capture on the table outright, which drops its capture instances and their history; the preview and the deploy warn of it. That is a deliberate opt-out rather than a side effect of a schema change, so it takes an explicit `false`: a table that leaves `EnableCDC` out keeps whatever CDC it has, and SchemaTongs writes `EnableCDC` only for a tracked table.
 
 ### Where change tables go
 
@@ -1272,9 +1272,9 @@ The table also needs a **primary key** -- SQL Server refuses to enable change tr
 
 `"TrackColumnsUpdated": true` records *which columns* changed rather than only that the row did, which lets a reader skip rows whose relevant columns are untouched. It costs extra tracking storage, so it is off by default.
 
-> **Warning:** SQL Server has no in-place alter for this option -- changing it requires disabling and re-enabling change tracking, which **discards the tracking baseline**. Every consumer of that table must then re-synchronize in full, and `CHANGE_TRACKING_MIN_VALID_VERSION` reports the new baseline. SchemaSmith performs the change because you asked for it, and names the table and the consequence in the deploy log so the resynchronization is not a surprise.
+> **Warning:** SQL Server has no in-place alter for this option -- changing it requires disabling and re-enabling change tracking, which **discards the tracking baseline**. Every consumer of that table must then re-synchronize in full, and `CHANGE_TRACKING_MIN_VALID_VERSION` reports the new baseline. SchemaSmith performs the change because you asked for it, and a warning in the preview and in the deploy names the table and the consequence, so the resynchronization is not a surprise.
 
-Setting `EnableChangeTracking` to `false` disables tracking on the table, which likewise discards its tracking information. Leaving it out does not: a table that does not mention it keeps whatever tracking it has, so tracking enabled outside the package survives a deploy.
+Setting `EnableChangeTracking` to `false` disables tracking on the table, which likewise discards its tracking information; the preview and the deploy warn of it. Leaving it out does not: a table that does not mention it keeps whatever tracking it has, so tracking enabled outside the package survives a deploy.
 
 ### Not the full-text option
 
