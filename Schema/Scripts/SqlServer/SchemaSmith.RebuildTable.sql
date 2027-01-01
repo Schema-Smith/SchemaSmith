@@ -245,7 +245,14 @@ BEGIN
                       JOIN #ColumnChanges cc WITH (NOLOCK) ON cc.[Schema] = @v_SchemaBr AND cc.[TableName] = @v_TableBr
                                                           AND SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]) = kc.[ColumnName]
                                                           AND cc.[DefinitionChanged] = 1
-                      WHERE kc.[ChildSchema] = k.[ChildSchema] AND kc.[ChildTable] = k.[ChildTable] AND kc.[KeyName] = k.[KeyName])
+                      -- A column that only becomes an identity keeps its type, so the key fits it as before.
+                      JOIN #Columns dc WITH (NOLOCK) ON dc.[Schema] = cc.[Schema] AND dc.[TableName] = cc.[TableName] AND dc.[ColumnName] = cc.[ColumnName]
+                      JOIN sys.columns lc ON lc.[object_id] = @v_ObjectId AND lc.[name] COLLATE DATABASE_DEFAULT = kc.[ColumnName]
+                      CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(dc.[DataType]) op
+                      WHERE NOT (op.[IsIdentity] = 1 AND lc.is_identity = 0 AND lc.is_computed = 0
+                                 -- A case-sensitive database knows a system type by its lower-case name only.
+                                 AND COALESCE(TYPE_ID(op.[TypeOnly]), TYPE_ID(LOWER(op.[TypeOnly] COLLATE Latin1_General_BIN2)), 0) = lc.user_type_id)
+                        AND kc.[ChildSchema] = k.[ChildSchema] AND kc.[ChildTable] = k.[ChildTable] AND kc.[KeyName] = k.[KeyName])
 
     DECLARE @v_UnrestorableKey NVARCHAR(300), @v_UnrestorableChild NVARCHAR(600), @v_UnrestorableNeed NVARCHAR(400)
     SELECT TOP 1 @v_UnrestorableKey = QUOTENAME(k.[KeyName]), @v_UnrestorableChild = QUOTENAME(k.[ChildSchema]) + '.' + QUOTENAME(k.[ChildTable]), @v_UnrestorableNeed = k.[Need]
@@ -254,7 +261,7 @@ BEGIN
      ORDER BY k.[ChildSchema], k.[ChildTable], k.[KeyName]
     IF @v_UnrestorableKey IS NOT NULL
     BEGIN
-      RAISERROR('Table rebuild refused for %s: foreign key %s on %s references it and is not declared in this package. A rebuild sets such keys aside and restores them afterwards, which needs %s. Declare the key in the package that owns %s, or change this table with Before/After migration scripts.', 16, 1, @v_Qualified, @v_UnrestorableKey, @v_UnrestorableChild, @v_UnrestorableNeed, @v_UnrestorableChild)
+      RAISERROR('Table rebuild refused for %s: foreign key %s on %s references it and is not declared in this package. A rebuild sets such keys aside and restores them afterwards, which needs %s. Declare the key in the package that owns %s, or drop the key in a Before script and create it again in an After script.', 16, 1, @v_Qualified, @v_UnrestorableKey, @v_UnrestorableChild, @v_UnrestorableNeed, @v_UnrestorableChild)
       RETURN
     END
   END

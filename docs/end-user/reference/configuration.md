@@ -762,8 +762,8 @@ exit code `2`, because a typo must not quietly disarm the setting.
   (duplicate keys collapse). A pair SchemaQuench has no rule for counts too.
 - A column dropped and added again because its generated or computed status changes: a plain column's stored values
   are replaced by the expression's, and a generated column turned plain comes back empty where the engine cannot keep
-  its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed or
-  `IDENTITY`.
+  its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed.
+  One that becomes an `IDENTITY` keeps its values and does not count.
 
 **What goes with a column.** An index, key, check constraint or statistics object that uses the column goes with it, and so
 does a foreign key of another table that references it. Under `fail`, the refusal and the summary's `detail` name each one
@@ -928,7 +928,8 @@ They compose. The environment switch is the outermost guarantee; the cascade and
 
 Controls when SchemaQuench replaces a table wholesale — building it fresh, copying the rows across and
 swapping it in — instead of altering it in place. **Off by default.** A table that does not ask for a
-rebuild never gets one.
+rebuild never gets one, with one exception: on SQL Server a column with values that becomes an `IDENTITY` gets it in a
+rebuild, because no other way keeps the values.
 
 Two situations make a rebuild the better move:
 

@@ -769,7 +769,8 @@ BEGIN TRY
   -- earlier still, in MissingTableAndColumnQuench, which matters: RebuildTable refuses outright while a
   -- table or column rename is pending, because the copy matches columns by their CURRENT name.
   --
-  -- OPT-IN BY CONSTRUCTION. #RebuildElection is built by a WHERE that only an explicit ALWAYS/THRESHOLD,
+  -- OPT-IN BY CONSTRUCTION, but for a column that gains an identity (#IdentityGained), whose values only a rebuild keeps.
+  -- The rest of #RebuildElection is built by a WHERE that only an explicit ALWAYS/THRESHOLD,
   -- or an explicit OnOrderMismatch, can satisfy. A package with no RebuildPolicy anywhere resolves to the
   -- domain object's NEVER default with OnOrderMismatch false
   -- at every level, elects nothing, and this whole block is a no-op: no rebuild, no statement, nothing
@@ -1041,6 +1042,63 @@ BEGIN TRY
     RAISERROR('Always Encrypted: in-place encryption change on %s.%s.[%s] cannot be performed on a standard (non-enclave) server. Use Before/After migration scripts to rebuild the table with the target encryption settings and copy data client-side over a Column Encryption Setting=Enabled connection.', 16, 1, @v_AeSchema, @v_AeTable, @v_AeColumn)
   END
 
+  -- SQL Server gives no existing column an identity, and adding one again numbers the rows afresh, so a column that holds
+  -- values gets it in a rebuild, which copies them. One without a value, in an empty table or not, is numbered.
+  IF OBJECT_ID('tempdb..#IdentityGained') IS NOT NULL DROP TABLE #IdentityGained
+  SELECT cc.[Schema], cc.[TableName], cc.[ColumnName], [HasValues] = CAST(1 AS BIT), [HasNulls] = CAST(0 AS BIT)
+    INTO #IdentityGained
+    FROM #ColumnChanges cc WITH (NOLOCK)
+    JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+    CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
+    JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+   WHERE cc.[MustDropAndRecreate] = 1 AND cc.[DropOnly] = 0 AND op.[IsIdentity] = 1 AND RTRIM(ISNULL(c.[ComputedExpression], '')) = ''
+     AND sc.is_identity = 0 AND sc.is_computed = 0
+  IF EXISTS (SELECT 1 FROM #IdentityGained)
+  BEGIN
+    DECLARE @v_GainSchema NVARCHAR(500), @v_GainTable NVARCHAR(500), @v_GainColumn NVARCHAR(500), @v_GainSql NVARCHAR(MAX),
+            @v_GainRows BIGINT, @v_GainValues BIGINT, @v_GainStored BIGINT, @v_GainKept NVARCHAR(500)
+    DECLARE gain_cursor CURSOR LOCAL STATIC FOR SELECT [Schema], [TableName], [ColumnName] FROM #IdentityGained
+    OPEN gain_cursor
+    FETCH NEXT FROM gain_cursor INTO @v_GainSchema, @v_GainTable, @v_GainColumn
+    WHILE @@FETCH_STATUS = 0
+    BEGIN
+      SELECT @v_GainRows = NULL, @v_GainValues = NULL
+      SELECT @v_GainStored = SUM(p.[rows]) FROM sys.partitions p WHERE p.[object_id] = OBJECT_ID(@v_GainSchema + '.' + @v_GainTable) AND p.index_id < 2
+      -- An account that may not read the table, or from which a policy hides rows, cannot say that there are no values.
+      SET @v_GainSql = N'SELECT @r = COUNT_BIG(*), @v = COUNT_BIG(' + @v_GainColumn + N') FROM ' + @v_GainSchema + N'.' + @v_GainTable
+      BEGIN TRY
+        EXEC sp_executesql @v_GainSql, N'@r BIGINT OUTPUT, @v BIGINT OUTPUT', @r = @v_GainRows OUTPUT, @v = @v_GainValues OUTPUT
+      END TRY
+      BEGIN CATCH
+        SELECT @v_GainRows = NULL, @v_GainValues = NULL
+      END CATCH
+      UPDATE #IdentityGained
+         SET [HasValues] = CASE WHEN @v_GainValues = 0 AND @v_GainRows = ISNULL(@v_GainStored, @v_GainRows) THEN 0 ELSE 1 END,
+             [HasNulls] = CASE WHEN @v_GainRows > @v_GainValues THEN 1 ELSE 0 END
+       WHERE [Schema] = @v_GainSchema AND [TableName] = @v_GainTable AND [ColumnName] = @v_GainColumn
+      FETCH NEXT FROM gain_cursor INTO @v_GainSchema, @v_GainTable, @v_GainColumn
+    END
+    CLOSE gain_cursor
+    DEALLOCATE gain_cursor
+
+    SELECT TOP 1 @v_GainSchema = [Schema], @v_GainTable = [TableName], @v_GainColumn = [ColumnName] FROM #IdentityGained WHERE [HasValues] = 1 AND [HasNulls] = 1
+    IF @@ROWCOUNT > 0
+      RAISERROR('Column %s.%s.%s becomes an identity, and only some of its rows have a value. Nothing was changed. Give every row a value in a Before script, or set the column to NULL in all of them to have the rows numbered.', 16, 1, @v_GainSchema, @v_GainTable, @v_GainColumn)
+
+    SELECT TOP 1 @v_GainSchema = g.[Schema], @v_GainTable = g.[TableName], @v_GainColumn = g.[ColumnName], @v_GainKept = s.[ColumnName]
+      FROM #IdentityGained g
+      JOIN #SuppressedColumnDrops s WITH (NOLOCK) ON s.[Schema] = g.[Schema] AND s.[TableName] = g.[TableName]
+     WHERE g.[HasValues] = 1
+    IF @@ROWCOUNT > 0
+      RAISERROR('Column %s.%s.%s becomes an identity. To keep its values the table is built again, and that would lose column %s, which the deploy keeps and the package does not declare. Nothing was changed. Declare column %s, or let this deploy drop it.', 16, 1, @v_GainSchema, @v_GainTable, @v_GainColumn, @v_GainKept, @v_GainKept)
+
+    DELETE FROM #IdentityGained WHERE [HasValues] = 0
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  ' + REPLACE(REPLACE([Schema] + '.' + [TableName] + '.' + [ColumnName], '''', ''''''), '%', '%%') + ' becomes an identity: the table is built again, and the values stay'', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                       FROM #IdentityGained ORDER BY [Schema], [TableName]
+                        FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    EXEC(@v_SQL)
+  END
+
   -- Before the refusal below, which is not for a table that is rebuilt.
   IF OBJECT_ID('tempdb..#RebuildElection') IS NOT NULL DROP TABLE #RebuildElection
   SELECT p.[Schema], p.[TableName]
@@ -1093,6 +1151,11 @@ BEGIN TRY
        -- there is no column CHANGE to detect -- requiring one would make the trigger unreachable in exactly
        -- the case it was added for.
        OR (p.[OnOrderMismatch] = 1 AND p.[OrderMismatch] = 1)
+  -- Whatever the policy, and with PreventDrop too: its settings make the rebuild refuse what it would lose.
+  INSERT INTO #RebuildElection ([Schema], [TableName])
+    SELECT DISTINCT g.[Schema], g.[TableName]
+      FROM #IdentityGained g
+     WHERE NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = g.[Schema] AND r.[TableName] = g.[TableName])
 
   -- A replaced column is dropped and added again, and SQL Server adds a NOT NULL column without a default only to an empty
   -- table (4901), an identity or rowversion column apart. Refused here, in a preview too, while the column is still there.

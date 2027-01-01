@@ -90,7 +90,9 @@ BEGIN
                                             ('alias', alias.system_type_id, alias.max_length, alias.[precision], alias.scale)) v([Side], TypeId, MaxLength, NumPrecision, NumScale)) ty) lt
         WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
           AND ((cc.MustDropAndRecreate = 1
-                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (op.[IsIdentity] = 1 AND sc.is_identity = 0)))
+                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (op.[IsIdentity] = 1 AND sc.is_identity = 0
+                         -- A rebuild copies the values.
+                         AND NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName]))))
                OR (cc.MustDropAndRecreate = 0 AND cc.[TypeChanged] = 1
                    AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, COALESCE(lt.AliasOf, c.[DataType] COLLATE Latin1_General_BIN2)) = 'loses'))
 

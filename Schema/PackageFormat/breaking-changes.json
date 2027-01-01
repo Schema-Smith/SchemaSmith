@@ -108,6 +108,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a column with values that becomes an `IDENTITY` is refused where its table cannot be rebuilt",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: replacing a column under a security policy needs the right to alter the policy",
       "packageFormat": false
     },

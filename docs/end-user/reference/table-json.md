@@ -1183,7 +1183,7 @@ SQL Server's answer is to allow **two capture instances per table** so a new one
 | A column option toggled: `NOT FOR REPLICATION`, `ROWGUIDCOL`, a `DataMaskFunction` | No. None of them is captured. |
 | A regular column turned into a computed one | No. A captured computed column is always NULL. |
 | A column added (other than a computed one) | Yes. Only a new instance captures it. |
-| A column replaced rather than altered: an identity added or removed, a column-set change, an `AnsiPadding` change, a computed column turned into a regular one | Yes. The replacement has a new position, which the old instance does not record, so it would capture NULL. |
+| A column replaced rather than altered: an identity removed, or added to a column without values, a column-set change, an `AnsiPadding` change, a computed column turned into a regular one | Yes. The replacement has a new position, which the old instance does not record, so it would capture NULL. |
 | `CdcFilegroup`, `CdcSupportsNetChanges` or `CdcIndexName` changed | Yes. Each is fixed per instance. |
 
 When a deploy rotates a tracked table it:
