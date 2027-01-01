@@ -6,6 +6,7 @@ using NUnit.Framework;
 namespace SchemaQuench.IntegrationTests.Shared;
 
 [TestFixture]
+[Category("NoDatabase")]
 public class TimeBoundTests
 {
     private static int Measured(params double[][] times)
