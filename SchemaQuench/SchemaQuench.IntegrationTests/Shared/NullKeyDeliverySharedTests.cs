@@ -1,6 +1,7 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -780,26 +781,34 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     [Test]
     public void ALargeFile_IsDeliveredInSeconds([Values] bool byScript, [Values] bool indexOnTheKey)
     {
-        var index = indexOnTheKey ? IndexOnTheKey : "";
+        // A server without a JSON_TABLE it can use reads the file value by value, which took 2026.12.0 as long.
+        // Twice the worst of 36 deploys on an idle machine.
+        var (others, seconds) = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? (2000, 20) : (20000, 10);
+
+        TimeBound.AssertUnder(seconds, () => SecondsOfThreeDeploys(byScript, indexOnTheKey ? IndexOnTheKey : "", others));
+    }
+
+    private double[] SecondsOfThreeDeploys(bool byScript, string index, int others)
+    {
+        DropTables();
         _uniqueW = false;
         _asDataTongsWritesIt = true;
         DeployTheTable(index);
         // Statistics from before the first deploy make MySQL and MariaDB pass over an index, which they otherwise do only now and then.
         if (Platform.GetBasePlatform() == Platform.MySQL) Exec($"ALTER TABLE {Table("t")} STATS_PERSISTENT = 1, STATS_AUTO_RECALC = 0");
-        // A server without a JSON_TABLE it can use reads the file value by value, which took 2026.12.0 as long.
-        // Twice the worst of 36 deploys on an idle machine.
-        var (others, seconds) = Platform.GetBasePlatform() == Platform.MySQL && TheServersLine().InParts ? (2000, 20) : (20000, 10);
 
+        var seconds = new List<double>();
         foreach (var (deploy, x) in new[] { (1, 1), (2, 1), (3, 3) })
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Deliver(byScript, "Insert/Update/Delete", "id", Among(others, $"{{\"id\":1,\"w\":1,\"x\":{x}}}", "{\"id\":null,\"w\":7,\"x\":7}"), index: index);
 
+            seconds.Add(watch.Elapsed.TotalSeconds);
             TestContext.Out.WriteLine($"deploy {deploy}: {watch.Elapsed.TotalSeconds:F1} s");
-            Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds), $"deploy {deploy}");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(others + 2), $"deploy {deploy}: rows in all");
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (id = 1 AND x = {x}) OR (id IS NULL AND w = 7)"), Is.EqualTo(2), $"deploy {deploy}: the changed row and the one whose key is NULL");
         }
+        return seconds.ToArray();
     }
 
     // The delivery names the index that finds a row, and one that is not there is an error on MySQL and MariaDB.
