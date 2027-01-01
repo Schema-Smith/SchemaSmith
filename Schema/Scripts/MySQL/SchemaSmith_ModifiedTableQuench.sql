@@ -3074,6 +3074,7 @@ BEGIN
         CREATE TEMPORARY TABLE _SchemaSmith_FKsToDrop (
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            LostWith VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
             PRIMARY KEY (TableName, ConstraintName)
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -3095,10 +3096,11 @@ BEGIN
 
         -- Branch 2: FK referenced (target) columns being dropped
         -- One in another database has stopped the deploy in SchemaSmith_DestructiveChangeGate (#1106).
-        INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName)
+        INSERT IGNORE INTO _SchemaSmith_FKsToDrop (TableName, ConstraintName, LostWith)
         SELECT DISTINCT
             CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-            CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
+            CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+            IF(SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = ctd.TableKey, NULL, CONCAT(ctd.TableName, '.', ctd.ColumnName))
         FROM _SchemaSmith_ColumnsToDrop ctd
         INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
             ON kcu.TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */ AND kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey
@@ -3114,6 +3116,25 @@ BEGIN
         SELECT CONNECTION_ID(), CONCAT('  Drop FK for column: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName),
                       '` DROP FOREIGN KEY `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
         FROM _SchemaSmith_FKsToDrop;
+        -- Another table's key that goes for good: the package does not declare it, and does not drop it either, by itself or
+        -- with its table.
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  WARNING: Foreign key ', k.TableName, '.', k.ConstraintName, ' goes with column ', k.LostWith,
+                                       ', which the package removes. The package does not declare the key, so nothing puts it back')
+        FROM _SchemaSmith_FKsToDrop k
+        LEFT JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(k.TableName)
+        WHERE k.LostWith IS NOT NULL
+          AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                           WHERE f.TableKey = SchemaSmith_IdentifierKey(k.TableName) AND f.KeyNameKey = SchemaSmith_NameKeyCI(k.ConstraintName))
+          AND NOT (t.TableKey IS NOT NULL AND COALESCE(@ss_drop_foreign_keys_removed, 1) = 1 AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1)
+          AND NOT (t.TableKey IS NULL AND p_DropTablesRemovedFromProduct = 1
+                   AND EXISTS (SELECT 1 FROM SchemaSmith_ProductOwnership po
+                                WHERE CAST(CONVERT(po.ProductName USING utf8mb4) AS BINARY) = CAST(CONVERT(p_ProductName USING utf8mb4) AS BINARY)
+                                  AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+                                  AND po.ObjectType = 'TABLE' AND COALESCE(po.PreventDrop, 0) = 0
+                                  AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(k.TableName))
+                   AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_TablesDeclaredElsewhere e
+                                    WHERE SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(e.TableName)) = SchemaSmith_IdentifierKey(k.TableName)));
 
         -- Materialize: fold each table's FK drops into one multi-clause ALTER, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_FKDropForColStmts;
@@ -3203,6 +3224,9 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             END WHILE;
         END IF;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CKDropStmts;
+        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+        SELECT CONNECTION_ID(), 'constraint', CONCAT(TableName, '.', ConstraintName), IF(p_WhatIf = 1, 'wouldDrop', 'dropped')
+        FROM _SchemaSmith_CKsToDrop;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_CKsToDrop;
 
         -- Drop indexes that use columns being dropped

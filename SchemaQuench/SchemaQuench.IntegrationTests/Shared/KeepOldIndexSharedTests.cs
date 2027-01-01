@@ -157,6 +157,30 @@ public abstract class KeepOldIndexSharedTests : ObjectScriptDeployFixture
         });
     }
 
+    [Test]
+    public void AnIndexThatChangesItsKind_UnderTheSameName_IsReplaced([Values] bool indexOnly, [Values] bool toFullText)
+    {
+        void Declare(bool write, bool fullText)
+        {
+            var (ordinary, full) = fullText ? ("", FullText("title")) : (Plain("ft_koi", "title"), "");
+            if (write) Write(indexOnly, ordinary, full);
+            else ATableWithARow(indexOnly, ordinary, full);
+        }
+        Declare(false, !toFullText);
+        Declare(true, toFullText);
+
+        var preview = Deploy(whatIf: true);
+        var deployed = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Index("ft_koi"), Is.EqualTo(toFullText ? "FULLTEXT title" : "BTREE title"));
+            Assert.That(Actions(preview, "ft_koi"), Is.EqualTo("wouldCreate,wouldDrop"));
+            Assert.That(Actions(deployed, "ft_koi"), Is.EqualTo("created,dropped"));
+        });
+        Assert.That(Deploy().Audit.Where(a => a.ObjectName.StartsWith(Table)), Is.Empty);
+    }
+
     private static string Actions(DeployResult result, string index) =>
         string.Join(",", result.Audit.Where(a => a.ObjectName == $"{Table}.{index}").Select(a => a.Action).OrderBy(a => a));
 }

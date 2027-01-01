@@ -768,6 +768,7 @@ exit code `2`, because a typo must not quietly disarm the setting.
 **What goes with a column.** An index, key, check constraint or statistics object that uses the column goes with it, and so
 does a foreign key of another table that references it. Under `fail`, the refusal and the summary's `detail` name each one
 the package does not declare, because nothing puts it back: `column dbo.Orders.Code dropped together with index dbo.Orders.ux_code`.
+A foreign key of another table that the package does not declare also gets a warning of its own, in a preview too, under `allow` and `warn`.
 Accepting the column accepts their loss too. MariaDB before 10.2.22 cannot list its check constraints, so none is named there.
 
 On PostgreSQL, a view or other object that reads the column and is not

@@ -728,6 +728,11 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         END IF;
 
         IF p_WhatIf = 1 THEN
+            -- WhatIf drops nothing, so a check the column pass would drop is still in the catalog here; preview it once.
+            DELETE d FROM _SchemaSmith_ChecksToDropByAbsence d
+             WHERE EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
+                            WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'constraint' AND a.ActionType = 'wouldDrop'
+                              AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(CONCAT(d.TableName, '.', d.ConstraintName) USING utf8mb4) COLLATE utf8mb4_bin);
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop check constraints removed from product');
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             SELECT CONNECTION_ID(), CONCAT(s.Label, ' would drop its CHECK (', s.Clause, '), which the package does not declare')

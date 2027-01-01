@@ -3060,6 +3060,33 @@ BEGIN TRY
     END
   END
 
+  -- Another table's key over a column the package removes goes for good, here with its index or below with the column. One the
+  -- package does not declare is a protection this change is not about. One it drops itself is not in the catalog any more, or
+  -- in a preview is listed already.
+  SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: Foreign key ' + REPLACE(REPLACE(w.[KeyName], '''', ''''''), '%', '%%') + ' goes with column ' + REPLACE(REPLACE(MIN(w.[ColumnName]), '''', ''''''), '%', '%%') +
+                          ', which the package removes. The package does not declare the key, so nothing puts it back'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10)
+                     FROM (SELECT [KeyName] = QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name]),
+                                  [ColumnName] = cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]
+                             FROM sys.foreign_keys fk
+                             JOIN sys.foreign_key_columns fc ON fc.constraint_object_id = fk.[object_id]
+                             JOIN #ColumnChanges cc WITH (NOLOCK) ON cc.[DropOnly] = 1 AND OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) = fk.referenced_object_id
+                                                                 AND SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]) = COL_NAME(fc.referenced_object_id, fc.referenced_column_id) COLLATE DATABASE_DEFAULT
+                            WHERE fk.parent_object_id <> fk.referenced_object_id
+                              AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s WITH (NOLOCK)
+                                               WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[ColumnName] = cc.[ColumnName])
+                              AND NOT EXISTS (SELECT 1 FROM #ForeignKeys f WITH (NOLOCK)
+                                               WHERE OBJECT_ID(f.[Schema] + '.' + f.[TableName]) = fk.parent_object_id
+                                                 AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = fk.[name] COLLATE DATABASE_DEFAULT)
+                              AND NOT EXISTS (SELECT 1 FROM #TablesRemovedFromProduct tr WITH (NOLOCK)
+                                               WHERE OBJECT_ID(tr.[Schema] + '.' + QUOTENAME(tr.[TableName])) = fk.parent_object_id)
+                              AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
+                                                                WHERE a.SessionId = @@SPID AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
+                                                                  AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
+                                                                    = REPLACE(REPLACE(OBJECT_SCHEMA_NAME(fk.parent_object_id) + '.' + OBJECT_NAME(fk.parent_object_id) + '.' + fk.[name], '[', ''), ']', '') COLLATE DATABASE_DEFAULT))) w
+                    GROUP BY w.[KeyName]
+                      FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+  IF @v_SQL IS NOT NULL EXEC(@v_SQL)
+
   RAISERROR('Drop Referencing Foreign Keys When Dropping Unique Indexes', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#SchemaSmithKeysComingOff') IS NOT NULL DROP TABLE #SchemaSmithKeysComingOff
   CREATE TABLE #SchemaSmithKeysComingOff ([KeyId] INT NOT NULL PRIMARY KEY)
@@ -3080,6 +3107,9 @@ BEGIN TRY
                            JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
                            JOIN sys.foreign_keys fk ON fk.referenced_object_id = si.[object_id] AND fk.key_index_id = si.index_id
                            WHERE (IsConstraint = 1 OR IsUnique = 1)
+                             -- The deploy has dropped these tables by now, and their keys with them.
+                             AND NOT EXISTS (SELECT 1 FROM #TablesRemovedFromProduct tr WITH (NOLOCK)
+                           WHERE OBJECT_ID(tr.[Schema] + '.' + QUOTENAME(tr.[TableName])) = fk.parent_object_id)
                              AND (@WhatIf = 0 OR NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                     WHERE a.SessionId = @@SPID AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
@@ -3094,6 +3124,8 @@ BEGIN TRY
         JOIN sys.indexes si ON si.[object_id] = OBJECT_ID(di.[Schema] + '.' + di.[TableName]) AND si.[name] = di.[IndexName] COLLATE DATABASE_DEFAULT
         JOIN sys.foreign_keys fk ON fk.referenced_object_id = si.[object_id] AND fk.key_index_id = si.index_id
         WHERE (IsConstraint = 1 OR IsUnique = 1)
+          AND NOT EXISTS (SELECT 1 FROM #TablesRemovedFromProduct tr WITH (NOLOCK)
+                           WHERE OBJECT_ID(tr.[Schema] + '.' + QUOTENAME(tr.[TableName])) = fk.parent_object_id)
           AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ChangeAudit a
                     WHERE a.SessionId = @@SPID AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
@@ -3244,6 +3276,9 @@ BEGIN TRY
                     WHERE a.SessionId = @@SPID AND a.ObjectType = 'foreignKey' AND a.ActionType = 'wouldDrop'
                       AND REPLACE(REPLACE(a.ObjectName, '[', ''), ']', '') COLLATE DATABASE_DEFAULT
                         = REPLACE(REPLACE(df.[Schema] + '.' + df.[TableName] + '.' + df.[FKName], '[', ''), ']', '') COLLATE DATABASE_DEFAULT)
+        -- The deploy has dropped these tables by now, and their keys with them.
+        OR EXISTS (SELECT 1 FROM #TablesRemovedFromProduct tr WITH (NOLOCK)
+                    WHERE tr.[Schema] COLLATE DATABASE_DEFAULT = df.[Schema] AND QUOTENAME(tr.[TableName]) COLLATE DATABASE_DEFAULT = df.[TableName])
 
   -- They come back in ForeignKeyQuench, or when the deploy fails before it. A key the package does not declare comes back as it
   -- was; those the run does not keep (on a table it dropped, or one that drops such keys) were dropped in the steps above.
@@ -3858,6 +3893,9 @@ BEGIN TRY
                                                WHERE ec.[Schema] = cc.[Schema]
                                                  AND ec.[TableName] = cc.[TableName]
                                                  AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+                             -- WhatIf drops nothing, so a check the column pass would drop is still in the catalog here; preview it once.
+                             AND NOT (@WhatIf = 1 AND EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                                                               WHERE fc.[Schema] = ec.[Schema] AND fc.[TableName] = ec.[TableName] AND fc.[CheckName] = ec.[CheckName]))
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 EXEC SchemaSmith.PrintWithNoWait @v_SQL ELSE EXEC(@v_SQL)
 
@@ -3880,6 +3918,8 @@ BEGIN TRY
                             WHERE ec.[Schema] = cc.[Schema]
                               AND ec.[TableName] = cc.[TableName]
                               AND ec.[CheckName] = SchemaSmith.fn_StripBracketWrapping(cc.[ConstraintName]))
+          AND NOT EXISTS (SELECT 1 FROM #ChecksToDropForChanges fc WITH (NOLOCK)
+                            WHERE fc.[Schema] = ec.[Schema] AND fc.[TableName] = ec.[TableName] AND fc.[CheckName] = ec.[CheckName])
 
   RAISERROR('Alter Modified Columns', 10, 100) WITH NOWAIT
   IF OBJECT_ID('tempdb..#ColumnAlters') IS NOT NULL DROP TABLE #ColumnAlters
