@@ -84,6 +84,27 @@ public abstract class RestoredKeyPreviewSharedTests : ObjectScriptDeployFixture
     }
 
     [Test]
+    public void AKeyAnEarlierDeployPutBackOverTheRow_IsInThePreviewToo()
+    {
+        if (!MySqlFamily) Assert.Ignore("Only MySQL and MariaDB put a key back without checking the rows.");
+        LeaveTheKeyOff(keyDeclared: true);
+        Exec("SET SESSION foreign_key_checks = 0");
+        Exec($"ALTER TABLE {Child} ADD CONSTRAINT {Key} FOREIGN KEY (parent_id) REFERENCES {Parent} (id)");
+        Exec("SET SESSION foreign_key_checks = 1");
+        Exec($"UPDATE SchemaSmith_RebuildSetAsideForeignKeys SET PutBack = 2 WHERE KeyName = '{Key}'");
+
+        var preview = Deploy(whatIf: true);
+        var deploy = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(AboutTheRows(preview), Has.Length.EqualTo(1).And.Some.Contains("The deploy would fail"), Log(preview));
+            Assert.That(preview.WouldFail(), Does.Match($"^foreignKey {Child}.{Key}: Stored rows have no matching row in [^;]*{Parent}$"));
+            Assert.That(deploy.Failure, Is.Not.Null, Log(deploy));
+        });
+    }
+
+    [Test]
     public void TheWarning_GivesAQueryThatFindsTheRow()
     {
         LeaveTheKeyOff(keyDeclared: true);

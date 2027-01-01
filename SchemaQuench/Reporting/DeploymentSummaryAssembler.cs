@@ -192,7 +192,8 @@ public static class DeploymentSummaryAssembler
                 {
                     "refused" => "refused",
                     "wouldRefuse" => "wouldRefuse",
-                    DestructiveLog.NotApplied or DestructiveLog.WouldNotApply => r.Mode,
+                    DestructiveLog.NotApplied or DestructiveLog.WouldNotApply or DestructiveLog.Unknown => r.Mode,
+                    DestructiveLog.StillThere => DestructiveLog.NotApplied,
                     _ => mode is RunMode.WhatIf or RunMode.Drift ? "wouldApply" : "applied",
                 }))
             .ToList();

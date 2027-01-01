@@ -319,24 +319,30 @@ public abstract class KeepOldConstraintSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    // Before the index step a rebuilt table may have no key to reference: the run says the foreign key is off, and the next one adds it.
+    // Where a script of the package drops the key it references, it cannot go back: the run says it is off, and the next one adds it.
     [Test]
-    public void ADeployThatFailsBeforeTheRebuiltTableHasItsKeys_SaysTheKeyIsOff_AndTheNextOneAddsIt()
+    public void ADeployThatFailsRightAfterARebuild_PutsTheKeyBack_UnlessItsOwnScriptTookTheReferencedKey([Values] bool takesIt)
     {
         StartFrom(() => _keySets, WriteKeyTables, """{ "FolderPath": "Between", "QuenchSlot": "BetweenTablesAndKeys" }""", ["Between"]);
         Exec($"INSERT INTO {Qualified(Parent)} (id, k) VALUES (1, 1)");
         WriteParent("BIGINT", """ "RebuildPolicy": { "Mode": "ALWAYS" },""");
+        if (takesIt)
+        {
+            if (Platform is Schema.Domain.Platform.MySQL or Schema.Domain.Platform.MariaDb) Assert.Ignore("the key is back by then, and the engine keeps the key it references");
+            WriteFile("Between", OwnScript("drops"), $"ALTER TABLE {Qualified(Parent)} DROP CONSTRAINT {PrimaryKeyName(Parent)}");
+        }
         WriteFile("Between", OwnScript("fails"), "SELECT * FROM kot_no_such_table");
 
         var run = Deploy(expectSuccess: false);
         var isBack = ForeignKeyCount(Child, Key) == 1;
+        WriteFile("Between", OwnScript("drops"), "SELECT 1");
         WriteFile("Between", OwnScript("fails"), "SELECT 1");
         Deploy();
 
         Assert.Multiple(() =>
         {
             Assert.That(run.Failure, Is.Not.Null, "the script fails");
-            Assert.That(isBack, Is.EqualTo(Platform is Schema.Domain.Platform.MySQL or Schema.Domain.Platform.MariaDb), "only MySQL and MariaDB have the rebuilt table's key this early");
+            Assert.That(isBack, Is.EqualTo(!takesIt), "the key is back where the table still has the key it references");
             if (!isBack) Assert.That(run.Log, Has.Some.Match($"^WARN .*{Child}.*{Key}.* is off until a later deploy reaches its foreign-key step, which puts it back"), string.Join(" | ", run.Log));
             Assert.That(ForeignKeyCount(Child, Key), Is.EqualTo(1), "the next deploy adds it");
             Assert.That(RefusesChild(2, 99), Is.True, "in force");

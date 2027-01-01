@@ -432,10 +432,12 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
         }
     }
 
-    [Test]
-    public void ThePreview_OfAnIndexOnlyFullTextKeyChange_WarnsOfTheRefusal_AndChangesNothing()
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ThePreview_OfAnIndexOnlyFullTextKeyChange_WarnsOfTheRefusal_AndChangesNothing(bool legacyEncoding)
     {
         if (Count("SELECT CAST(FULLTEXTSERVICEPROPERTY('IsFullTextInstalled') AS INT)") != 1) Assert.Ignore("full-text search is not installed");
+        if (legacyEncoding) UseTheLegacyEncodingDatabase();
         Exec($"IF OBJECT_ID(N'{Qualified(FtTable)}', N'U') IS NOT NULL DROP TABLE {Qualified(FtTable)}");
         try
         {

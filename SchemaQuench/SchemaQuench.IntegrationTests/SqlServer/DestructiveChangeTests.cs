@@ -32,6 +32,31 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     protected override long SumOf(string table, string column) => Convert.ToInt64(Scalar($"SELECT SUM({column}) FROM dbo.{table}"));
     protected override long RowCount(string table) => Count($"SELECT COUNT(*) FROM dbo.{table}");
 
+    // The step refuses the column's drop itself, after the audit has named both changes.
+    [Test]
+    public void AColumnAViewIsBoundTo_IsReportedAsStillThere_AndSoIsTheTableTheStepNeverReached()
+    {
+        const string view = "dc_bound";
+        Exec($"EXEC(N'CREATE VIEW dbo.{view} WITH SCHEMABINDING AS SELECT id, b FROM dbo.{Kept}')");
+        try
+        {
+            StopDeclaringColumnBAndTableGone();
+            var result = Deploy(expectSuccess: false, dropRemovedTables: true, settings: Policy("warn"));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(result.Failure?.Error, Does.Contain("SCHEMABINDING"));
+                Assert.That(ColumnExists(Kept, "b"), Is.True);
+                Assert.That(RowCount(Gone), Is.EqualTo(1));
+                Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
+                    Is.EquivalentTo(new[] { $"{Qualified(Kept)}.b stillThere", $"{Qualified(Gone)} stillThere" }));
+                Assert.That(result.Log, Has.None.Contains("Destructive change"), "no line says that either is dropped");
+                Assert.That(result.Audit.Where(r => r.Action == "dropped" && r.ObjectType is "table" or "column"), Is.Empty);
+            });
+        }
+        finally { Exec($"DROP VIEW IF EXISTS dbo.{view}"); }
+    }
+
     // A table the rebuild policy elects (for its changed column) is rebuilt from its declared columns, so a column it stops
     // declaring goes with the rebuild: the policy must judge that change before the rebuild runs, not after it.
     [Test]

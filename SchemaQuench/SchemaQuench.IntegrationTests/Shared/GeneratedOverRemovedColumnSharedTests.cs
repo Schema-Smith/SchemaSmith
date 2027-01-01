@@ -80,6 +80,27 @@ public abstract class GeneratedOverRemovedColumnSharedTests : ObjectScriptDeploy
     }
 
     [Test]
+    public void RemovedOnItsOwn_TheGeneratedColumnIsDropped()
+    {
+        WritePackage("");
+        WriteTable(withTag: true, "tag * 2");
+        Deploy();
+        WriteTable(withTag: true);
+
+        var preview = Deploy(whatIf: true);
+        var deploy = Deploy();
+        var next = Deploy(whatIf: true);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Count(ColumnCountSql), Is.EqualTo(1), "only the column it read stays; " + Log(deploy));
+            Assert.That(preview.Audit.Count(r => r is { Action: "wouldDrop", ObjectType: "column" }), Is.EqualTo(1), preview.DescribeAudit());
+            Assert.That(deploy.Audit.Count(r => r is { Action: "dropped", ObjectType: "column" }), Is.EqualTo(1), deploy.DescribeAudit());
+            Assert.That(next.Audit, Is.Empty, next.DescribeAudit());
+        });
+    }
+
+    [Test]
     public void DeclaredWithoutTheRemovedColumn_ItIsMadeAgain()
     {
         WritePackage("");

@@ -8,11 +8,9 @@
 -- decides that and calls this; the procedure is also directly callable, which is what makes it testable
 -- before any decision path exists.
 --
--- Deliberately NOT this procedure's job: indexes, primary keys, unique/check constraints, foreign keys
--- and named defaults. The old table is dropped whole, which takes all of them with it, and the ordinary
--- quench passes that follow re-add them from the same JSON that produced #Columns. Re-adding them here
--- would duplicate that logic against a second source of truth -- so the surface stays small on purpose,
--- and the one thing this procedure owns is the DATA.
+-- The new table gets the keys, checks and own foreign keys of the old one as they are (ScriptKeysForRebuild), so no row
+-- that breaks one gets in before the later steps. What the package declares differently, and every other index and named
+-- default, is theirs to make.
 --
 -- Reads the declared definition from #Columns / #Tables, so it MUST be called after
 -- ParseTableJsonIntoTempTables has run in the caller's scope -- the same contract every quench
@@ -134,6 +132,11 @@ BEGIN
   -- product's, or one a DBA added -- comes back from what was captured here, which needs the rebuilt table to still
   -- have what it references: the columns, unchanged, under a declared primary key or unique constraint over exactly
   -- those columns. When it would not, the rebuild is refused here, naming the key, before anything is dropped.
+  -- A key of the table to itself that the new table gets is not one of them.
+  IF OBJECT_ID('tempdb..#RebuildCarriedForeignKeys') IS NOT NULL DROP TABLE #RebuildCarriedForeignKeys
+  CREATE TABLE #RebuildCarriedForeignKeys ([ObjectId] INT NOT NULL PRIMARY KEY)
+  DECLARE @v_KeysSql NVARCHAR(MAX)
+  EXEC SchemaSmith.ScriptKeysForRebuild @ObjectId = @v_ObjectId, @SchemaBr = @v_SchemaBr, @TableBr = @v_TableBr, @Script = @v_KeysSql OUTPUT
   IF OBJECT_ID('tempdb..#RebuildInboundKeys') IS NOT NULL DROP TABLE #RebuildInboundKeys
   SELECT [ChildSchema] = OBJECT_SCHEMA_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
          [ChildTable] = OBJECT_NAME(fk.parent_object_id) COLLATE DATABASE_DEFAULT,
@@ -158,7 +161,7 @@ BEGIN
          [Need] = CAST(NULL AS NVARCHAR(400))
     INTO #RebuildInboundKeys
     FROM sys.foreign_keys fk
-    WHERE fk.referenced_object_id = @v_ObjectId
+    WHERE fk.referenced_object_id = @v_ObjectId AND NOT EXISTS (SELECT 1 FROM #RebuildCarriedForeignKeys r WHERE r.[ObjectId] = fk.[object_id])
 
   IF EXISTS (SELECT 1 FROM #RebuildInboundKeys)
   BEGIN
@@ -572,8 +575,8 @@ BEGIN
   -- makes that visible -- if the drop were ever permitted (a CASCADE convenience, a future engine), the
   -- rebuild would silently sever the child's referential integrity instead of failing loudly.
   --
-  -- They are not re-added here: the shadow has no key for them to reference until the index pass runs. They are set
-  -- aside instead (step 2), and ForeignKeyQuench puts each one back.
+  -- They are not re-added here: the other table may still have to change. They are set aside instead (step 2), and
+  -- ForeignKeyQuench puts each one back.
   DECLARE @v_DropInboundFkSql NVARCHAR(MAX)
   SELECT @v_DropInboundFkSql = STUFF((SELECT @v_CrLf + CAST(
              'RAISERROR(''  Dropping inbound foreign key ' + REPLACE(REPLACE(QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)), '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(OBJECT_NAME(fk.parent_object_id)), '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(QUOTENAME(fk.[name]), '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + @v_CrLf +
@@ -581,7 +584,7 @@ BEGIN
              'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''foreignKey'', N''' + REPLACE((QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
              AS NVARCHAR(MAX))
            FROM sys.foreign_keys fk
-           WHERE fk.referenced_object_id = @v_ObjectId
+           WHERE fk.referenced_object_id = @v_ObjectId AND NOT EXISTS (SELECT 1 FROM #RebuildCarriedForeignKeys r WHERE r.[ObjectId] = fk.[object_id])
            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
 
   -- ANSI_PADDING is fixed when a column is created, and every ALTER COLUMN pads, so the shadow is created the way a
@@ -678,6 +681,7 @@ BEGIN
     EXEC SchemaSmith.PrintWithNoWait @v_ReseedSql
     EXEC SchemaSmith.PrintWithNoWait @v_SwapSql
     EXEC SchemaSmith.PrintWithNoWait @v_DropOldSql
+    EXEC SchemaSmith.PrintWithNoWait @v_KeysSql
     EXEC SchemaSmith.ReapplyPermissions @Script = @v_PreserveSql, @ObjectType = 'table', @ObjectName = @v_Qualified, @WhatIf = 1
 
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
@@ -689,7 +693,7 @@ BEGIN
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT @@SPID, 'foreignKey', '' + QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) + '.' + QUOTENAME(OBJECT_NAME(fk.parent_object_id)) + '.' + QUOTENAME(fk.[name]) + '', 'wouldDrop'
         FROM sys.foreign_keys fk
-        WHERE fk.referenced_object_id = @v_ObjectId
+        WHERE fk.referenced_object_id = @v_ObjectId AND NOT EXISTS (SELECT 1 FROM #RebuildCarriedForeignKeys r WHERE r.[ObjectId] = fk.[object_id])
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
       SELECT @@SPID, 'foreignKey', QUOTENAME(k.[ChildSchema]) + '.' + QUOTENAME(k.[ChildTable]) + '.' + QUOTENAME(k.[KeyName]), 'wouldCreate'
         FROM #RebuildInboundKeys k
@@ -799,6 +803,25 @@ BEGIN
 
     EXEC(@v_SwapSql)
     EXEC(@v_DropOldSql)
+    -- After the drop: a constraint's name is the schema's, so the old table has to give it up first.
+    IF @v_KeysSql IS NOT NULL
+    BEGIN
+      RAISERROR('  Put back the keys, checks and foreign keys of %s', 10, 100, @v_Qualified) WITH NOWAIT
+      EXEC(@v_KeysSql)
+      -- SQL Server gives a check added without a name a new one. What is recorded of its text follows it, or the next step
+      -- would read the check as changed.
+      UPDATE em SET [ObjectName] = n.[name]
+        FROM (SELECT m.[ObjectName], m.[CanonicalText], [Nth] = ROW_NUMBER() OVER (PARTITION BY m.[CanonicalText] ORDER BY m.[ObjectName])
+                FROM SchemaSmith.ExpressionMap m
+               WHERE m.[ObjectSchema] = @v_SchemaRaw AND m.[ObjectTable] = @v_TableRaw AND m.[ObjectKind] = 'CHECK' AND m.[Slot] = 'expression'
+                 AND NOT EXISTS (SELECT 1 FROM sys.check_constraints c WHERE c.parent_object_id = OBJECT_ID(@v_Qualified) AND c.[name] = m.[ObjectName] COLLATE DATABASE_DEFAULT)) em
+        JOIN (SELECT c.[name], [Definition] = c.[definition] COLLATE DATABASE_DEFAULT, [Nth] = ROW_NUMBER() OVER (PARTITION BY c.[definition] ORDER BY c.[name])
+                FROM sys.check_constraints c
+               WHERE c.parent_object_id = OBJECT_ID(@v_Qualified) AND c.is_system_named = 1
+                 AND NOT EXISTS (SELECT 1 FROM SchemaSmith.ExpressionMap m
+                                  WHERE m.[ObjectSchema] = @v_SchemaRaw AND m.[ObjectTable] = @v_TableRaw AND m.[ObjectKind] = 'CHECK' AND m.[ObjectName] = c.[name] COLLATE DATABASE_DEFAULT)) n
+          ON n.[Definition] = em.[CanonicalText] COLLATE DATABASE_DEFAULT AND n.[Nth] = em.[Nth]
+    END
     EXEC SchemaSmith.ReapplyPermissions @Script = @v_PreserveSql, @ObjectType = 'table', @ObjectName = @v_Qualified, @WhatIf = 0
 
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)

@@ -5,6 +5,7 @@ using System.Linq;
 using Microsoft.Extensions.Configuration;
 using NUnit.Framework;
 using Schema.Configuration;
+using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Isolators;
 using Schema.Utility;
@@ -156,6 +157,49 @@ public abstract class DestructiveChangeSharedTests : ObjectScriptDeployFixture
             Assert.That(result.Audit.Where(r => r.Action == "destructive").Select(r => $"{r.ObjectName} {r.Mode}"),
                 Is.EquivalentTo(new[] { $"{Qualified(Kept)}.b wouldNotApply", $"{Qualified(Gone)} wouldRefuse" }));
             Assert.That(result.Log, Has.None.Contains("Destructive change (accepted)"));
+        });
+    }
+
+    // The audit names every drop the step set out to make, and a statement that fails leaves the rest unmade. An open
+    // read of the removed table makes its drop time out.
+    [Test]
+    public void AStepThatFails_ReportsOnlyTheDropsItMade()
+    {
+        StopDeclaringColumnBAndTableGone();
+        DeployResult result;
+        using (var reader = DbConnectionFactory.ForPlatform(Platform).GetDbConnection(MainConnectionString))
+        {
+            reader.Open();
+            if (Platform.GetBasePlatform() != Schema.Domain.Platform.MySQL) reader.ChangeDatabase(MainDb);
+            using var transaction = reader.BeginTransaction(System.Data.IsolationLevel.RepeatableRead);
+            using var read = reader.CreateCommand();
+            read.Transaction = transaction;
+            read.CommandText = $"SELECT COUNT(*) FROM {Qualified(Gone)}";
+            read.ExecuteScalar();
+            var settings = new Dictionary<string, string>(Policy("warn")) { [SettingsKeys.LockTimeoutSeconds] = "2", [SettingsKeys.ContentionRetryAttempts] = "1" };
+            result = Deploy(expectSuccess: false, dropRemovedTables: true, settings: settings);
+        }
+
+        var outcomes = result.Audit.Where(r => r.Action == "destructive").ToDictionary(r => r.ObjectName, r => r.Mode);
+        var lines = result.Log.Where(l => l?.Contains("Destructive change") == true).ToList();
+        var columnIsThere = ColumnExists(Kept, "b");
+        Assert.That(RowCount(Gone), Is.EqualTo(1), "the drop of the table failed");
+        if (Platform.GetBasePlatform() == Schema.Domain.Platform.PostgreSQL)
+        {
+            Assert.That(outcomes, Is.Empty, "the step is one transaction");
+            Assert.That(columnIsThere, Is.True);
+            return;
+        }
+        Assert.Multiple(() =>
+        {
+            Assert.That(outcomes, Is.EquivalentTo(new Dictionary<string, string>
+            {
+                [Qualified(Gone)] = "stillThere",
+                [Qualified(Kept) + ".b"] = columnIsThere ? "stillThere" : "warned",
+            }));
+            Assert.That(lines, Has.None.Contains(Qualified(Gone)), "the log does not say that the table is dropped");
+            Assert.That(lines.Count(l => l.Contains($"{Qualified(Kept)}.b dropped")), Is.EqualTo(columnIsThere ? 0 : 1));
+            Assert.That(result.Audit.Where(r => r.Action == "dropped" && r.ObjectType == "table"), Is.Empty, "nor does the count of changes");
         });
     }
 

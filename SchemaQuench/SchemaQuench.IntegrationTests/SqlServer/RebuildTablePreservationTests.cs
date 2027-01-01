@@ -389,15 +389,17 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
     }
 
     [Test]
+    [NonParallelizable]
     public void AKeySetAsideByARunThatStoppedBeforeTheForeignKeyPass_IsRestoredByTheNextRun()
     {
         using var r = Seeded();
         r.Exec($"CREATE TABLE dbo.[{r.Token}_C] (Id INT NOT NULL, ParentId INT NULL CONSTRAINT [{r.Token}_FK] REFERENCES dbo.[{r.Parent}] (Id))");
 
-        // The run stops right after the rebuild: the table has no primary key yet, and the key is set aside.
+        // The run stops right after the rebuild with the key set aside, and the table loses its primary key before the next one.
         r.Parse(r.ParentJson("NVARCHAR(60)"));
         r.Exec($"EXEC SchemaSmith.RebuildTable @p_Schema = 'dbo', @p_Table = '{r.Parent}'");
         Assert.That(r.Scalar($"SELECT COUNT(*) FROM SchemaSmith.RebuildSetAsideForeignKeys WHERE [KeyName] = '{r.Token}_FK'"), Is.EqualTo("1"), "setup: the key is recorded");
+        r.Exec($"DECLARE @sql NVARCHAR(MAX) = (SELECT 'ALTER TABLE dbo.[{r.Parent}] DROP CONSTRAINT ' + QUOTENAME([name]) FROM sys.key_constraints WHERE parent_object_id = OBJECT_ID('dbo.[{r.Parent}]') AND [type] = 'PK'); EXEC(@sql)");
 
         // Another product deploys before this one runs again. The key cannot come back yet, and that must not fail a
         // deploy that has nothing to do with it.
@@ -966,6 +968,7 @@ IF OBJECT_ID('SchemaSmith.RebuildSetAsideForeignKeys') IS NOT NULL DELETE FROM S
 
     // This run's own keys come back as it read them from the catalog, not as the table says by the time the pass reads it.
     [Test]
+    [NonParallelizable]
     public void AKeyThisRunSetAside_IsRestoredFromItsOwnCopy_WhateverItsRowSaysByThen()
     {
         using var r = Seeded();

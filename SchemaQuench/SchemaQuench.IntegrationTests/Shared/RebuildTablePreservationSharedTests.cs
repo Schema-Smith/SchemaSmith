@@ -366,11 +366,12 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         });
     }
 
+    // Alone, because another fixture's deploy into the same database would restore the key before the index goes.
     [Test]
+    [NonParallelizable]
     public void AKeySetAsideByARunThatStoppedBeforeTheForeignKeyPass_IsRestoredByTheNextRun()
     {
-        // The shadow carries the declared primary key, so the key that waits references a declared unique index,
-        // which only the index pass puts back.
+        // The run stops right after the rebuild with the key set aside, and the table loses its unique index before the next one.
         using var r = Seeded(uniqueCode: true);
         r.Exec($@"CREATE TABLE `{r.Other}` (`Id` INT NOT NULL PRIMARY KEY, `Code` VARCHAR(20) NULL,
                     CONSTRAINT `fk_code_{r.Uid}` FOREIGN KEY (`Code`) REFERENCES `{r.Parent}` (`Code`));");
@@ -378,8 +379,9 @@ public abstract class RebuildTablePreservationSharedTests : BaseTableQuenchTests
         r.Exec($"CALL SchemaSmith_ParseTableJson('{r.Db}', '{esc}')");
         r.Exec($"CALL SchemaSmith_RebuildTable('{r.Db}', '{r.Parent}', 0)");
         Assert.That(r.Key(r.Other, $"fk_code_{r.Uid}"), Is.Null, "setup: the run stopped with the key set aside");
+        r.Exec($"ALTER TABLE `{r.Parent}` DROP INDEX `uq_code`");
 
-        // Another product deploys before this one runs again: the rebuilt table has no index for the key yet, so the
+        // Another product deploys before this one runs again: the table has no index for the key, so the
         // key cannot come back -- and that must not fail a deploy that has nothing to do with it.
         Assert.DoesNotThrow(() => Deploy(r, $$"""
 [ { "Name": "unrel_{{r.Uid}}", "Columns": [ { "Name": "Id", "DataType": "INT", "Nullable": false } ] } ]

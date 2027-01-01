@@ -393,7 +393,8 @@ public class ForgeKindlerTests
         // +2 on SQL Server and PostgreSQL = KeepUndeclaredProtections and KeepUndeclaredPrimaryKeys (what a package leaves out stays as it is).
         // +4 on SQL Server = fn_ColumnOnlyWidens, ListWhatColumnChangesTakeOff, ScriptLiveIndexes and PutBackAfterColumnChanges (a key a column
         //   change takes off goes back in one transaction with it).
-        Assert.That(sqlServer.Length, Is.EqualTo(109));
+        // +1 on SQL Server = ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
+        Assert.That(sqlServer.Length, Is.EqualTo(110));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns
@@ -458,7 +459,8 @@ public class ForgeKindlerTests
         //   while the package's rows are written, and back if the deploy fails).
         // + ColumnReaders (what a column's change takes down and puts back).
         // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
-        Assert.That(postgres.Length, Is.EqualTo(88));
+        // + ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
+        Assert.That(postgres.Length, Is.EqualTo(89));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor
@@ -628,7 +630,7 @@ public class ForgeKindlerTests
         // +2 = SchemaSmith_IndexExpressionCutText and SchemaSmith_KeepCutIndexes (an index an earlier extraction cut short stays).
         // +1 = SchemaSmith_DefaultKindsDiffer (a string default and the expression of the same text).
         // +1 = SchemaSmith_RowsBreakingForeignKey (whether stored rows break a key that was put back unchecked).
-        Assert.That(mysql.Length, Is.EqualTo(135));
+        Assert.That(mysql.Length, Is.EqualTo(136));
     }
 
     [Test]
