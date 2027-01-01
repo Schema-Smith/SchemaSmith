@@ -132,6 +132,25 @@ public class OldBinaryStatementTests
     }
 
     [Test]
+    public void AComputedColumnMadeOrdinary_IsReplaced_AndNamedAsDestructive()
+    {
+        WithKindledDatabase(cmd =>
+        {
+            Run(cmd, "SchemaSmith.TableQuench", Table("""{ "Name": "[V]", "DataType": "INT", "Nullable": true, "ComputedExpression": "[Id]*(2)" }"""));
+            Execute(cmd, "INSERT INTO dbo.OldBinStatements (Id) VALUES (1)");
+            Execute(cmd, "DELETE FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID");
+
+            Run(cmd, "SchemaSmith.TableQuench", Table("""{ "Name": "[V]", "DataType": "INT", "Nullable": true }"""));
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(Text(cmd, "SELECT CAST(is_computed AS VARCHAR(1)) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.OldBinStatements') AND [name] = 'V'"), Is.EqualTo("0"));
+                Assert.That(Text(cmd, "SELECT TOP 1 Detail FROM SchemaSmith.ChangeAudit WHERE SessionId = @@SPID AND ActionType = 'destructive'"), Is.EqualTo("computed -> INT"));
+            });
+        }, CaseSensitive);
+    }
+
+    [Test]
     public void AnIndexOnlyQuench_ReadsItsFoldedValuesInAnyCase()
     {
         WithKindledDatabase(cmd =>

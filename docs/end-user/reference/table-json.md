@@ -274,7 +274,7 @@ A change to a column's definition and a change to one of its options (`ROWGUIDCO
 
 A bound rule or default (`sp_bindrule` / `sp_bindefault`, deprecated since SQL Server 2005) is not part of the package. SchemaTongs writes the column without it and logs a warning naming the rule or default, so a package extracted from such a table still deploys; a column's own `Default` constraint is unaffected.
 
-`IsColumnSet: true` declares `COLUMN_SET FOR ALL_SPARSE_COLUMNS` -- an XML column that aggregates the table's sparse columns. Available at the SQL Server 2008 floor, alongside `Sparse`. Adding a column set and the sparse columns it aggregates together in one deploy always works, whether the table is new or already exists. **Known limitation:** converting an *already-deployed* plain column into a column set in the same deploy that also introduces a brand-new sparse column is not supported -- the new sparse column commits before the conversion runs, and SQL Server refuses a column set on a table that already has a sparse column. The conversion works on its own (no new sparse columns in the same deploy, and none pre-existing on the table); combined with a new sparse column, it fails with SQL Server's own error.
+`IsColumnSet: true` declares `COLUMN_SET FOR ALL_SPARSE_COLUMNS` -- an XML column that aggregates the table's sparse columns. Available at the SQL Server 2008 floor, alongside `Sparse`. Adding a column set and the sparse columns it aggregates together in one deploy always works, whether the table is new or already exists. SQL Server refuses a column set on a table that already has a sparse column, so the deploy and its preview stop with exit code `2` before they drop anything. That holds for a new column set, and for an *already-deployed* plain column made one, also when the same deploy adds the first sparse column. **Making a stored XML column a column set loses its values**, with or without a [rebuild](configuration.md#rebuildpolicy), so it counts as [destructive](configuration.md#destructivechangepolicy). To keep them, leave the column as it is, declare the column set under a new name together with its sparse columns, and after the deploy copy the values: `UPDATE dbo.t SET new_set = old_column;` writes each element into the sparse column of its name, and SQL Server refuses it (`Msg 1911`) if an element has none.
 
 `BackfillExistingRows: true` populates rows that are **already in the table** when the column is added, using its
 `Default`. SQL Server leaves those rows `NULL` when a *nullable* column with a default is added -- a `NOT NULL`
@@ -407,9 +407,16 @@ expression; if it refuses, the column and its values stay. On PostgreSQL the exp
 `BetweenTablesAndKeys` script creates. Below PostgreSQL 18 a column declared `"Virtual": true` stays an ordinary column, reported as a
 [downgrade](engine-compatibility.md#version-adaptive-code-generation).
 
-**Making a computed column ordinary (SQL Server).** The column is dropped and added again, empty. On a table with rows, a
+**Making a computed column ordinary (SQL Server).** The column is dropped and added again, empty or holding its `Default`, so
+this counts as [destructive](configuration.md#destructivechangepolicy) too. On a table with rows, a
 `NOT NULL` column needs a `Default`; without one the deploy and its preview refuse the change. Either declare the `Default`, or deploy
-the column with `"Nullable": true`, fill it, and then set `"Nullable": false`.
+the column with `"Nullable": true`, fill it, and then set `"Nullable": false`. To keep the values, set
+[`RebuildPolicy`](configuration.md#rebuildpolicy) `ALWAYS` in the table's file for that deploy.
+
+**A key does not change between ordinary and computed (SQL Server).** Where the column is in a primary key or unique constraint, or
+a foreign key references it, and the table has rows, the deploy and its preview refuse the change under every
+`DestructiveChangePolicy`, because rows that reference the key would name other rows. A computed key can become ordinary in a
+rebuild, as above, with its values. To make a key computed, change the table with a script of your own.
 
 **Nullability is optional.** Leave `Nullable` out of a computed or generated column and the
 engine decides -- in practice nullable, whatever the source columns are -- and SchemaSmith never narrows it.

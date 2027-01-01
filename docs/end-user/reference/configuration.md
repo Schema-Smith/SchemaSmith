@@ -760,9 +760,11 @@ exit code `2`, because a typo must not quietly disarm the setting.
   fractional-second precision, a timestamp or datetime into a date, a float or a decimal with a fraction into an
   integer, a double into a single-precision float, a 64-bit integer into a double, PostgreSQL `json` into `jsonb`
   (duplicate keys collapse). A pair SchemaQuench has no rule for counts too.
-- A column dropped and added again because its generated or computed status changes: a plain column's stored values
+- A column dropped and added again, whatever the reason, such as its generated or computed status: a plain column's stored values
   are replaced by the expression's, and a generated column turned plain comes back empty where the engine cannot keep
-  its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed.
+  its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed, and a
+  computed column declared plain, `PERSISTED` or not, and an XML column made a column set or the other way round. A key is
+  [refused](table-json.md#computedgenerated-columns) instead.
   One that becomes an `IDENTITY` keeps its values and does not count.
 
 **What goes with a column.** An index, key, check constraint or statistics object that uses the column goes with it, and so

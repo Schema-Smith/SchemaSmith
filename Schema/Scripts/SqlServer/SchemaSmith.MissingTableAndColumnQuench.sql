@@ -669,6 +669,21 @@ BEGIN TRY
                                OR UPPER(c.[DataType] COLLATE Latin1_General_BIN2) LIKE 'XML(%'))
     RAISERROR('Table %s declares TextImageFileGroup but has no large-object column to place. SQL Server rejects TEXTIMAGE_ON on such a table (error 1709). Large-object columns are text, ntext, image, xml, and the (MAX) types -- a FILESTREAM column does not count. Remove TextImageFileGroup, or declare a large-object column.', 16, 1, @v_NoLobTable)
   END
+
+  -- SQL Server adds no column set to a table that already has a sparse column (1734). Refused here, so that a preview says so.
+  DECLARE @v_SetBesideSparse NVARCHAR(MAX) = STUFF((
+    SELECT ', ' + c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName]
+      FROM #Columns c WITH (NOLOCK)
+      JOIN #Tables t WITH (NOLOCK) ON t.[Schema] = c.[Schema] AND t.[Name] = c.[TableName]
+     WHERE t.[NewTable] = 0 AND c.[NewColumn] = 1 AND c.[IsColumnSet] = 1
+       AND EXISTS (SELECT 1 FROM sys.columns s WHERE s.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName]) AND s.is_sparse = 1)
+     ORDER BY c.[Schema], c.[TableName], c.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SetBesideSparse IS NOT NULL
+  BEGIN
+    IF LEN(@v_SetBesideSparse) > 1000 SET @v_SetBesideSparse = LEFT(@v_SetBesideSparse, 1000) + '...'
+    RAISERROR('A column set cannot be added to a table that already has a sparse column: %s. SQL Server refuses it. Nothing was changed. A table gets its column set when it is created, or in the deploy that adds its first sparse columns.', 16, 1, @v_SetBesideSparse)
+  END
+
   -- THE COLUMNS OF THE TABLES BEING CREATED, KEYED ONCE.
   --
   -- The CREATE TABLE text below is assembled with correlated subqueries over #Columns, one per table.

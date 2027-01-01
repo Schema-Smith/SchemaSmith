@@ -60,6 +60,12 @@ BEGIN
     -- These three are declared in the package; what the copy cannot do is build them.
     IF @v_BlockedReason IN ('the table is memory-optimized', 'the table is a graph node table', 'the table is a graph edge table', 'the table stores FILESTREAM data')
       RAISERROR('Table rebuild refused for %s.%s: %s. A rebuild replaces the table with a shadow copy built as an ordinary disk table, which cannot carry that -- the copy would discard it and no re-deploy could put it back. Move this table with Before/After migration scripts.', 16, 1, @v_SchemaBr, @v_TableBr, @v_BlockedReason)
+    -- The package can switch these two on again; what is gone for good is what they recorded.
+    ELSE IF @v_BlockedReason IN ('Change Data Capture is enabled', 'Change Tracking is enabled')
+    BEGIN
+      DECLARE @v_Setting NVARCHAR(30) = CASE WHEN @v_BlockedReason = 'Change Tracking is enabled' THEN 'EnableChangeTracking' ELSE 'EnableCDC' END
+      RAISERROR('Table rebuild refused for %s.%s: %s. A rebuild replaces the table with a shadow copy, and the changes it has recorded live outside the schema package -- the copy discards them and no re-deploy can put them back. Switch it off in a Before script if they may go: where the package sets %s to true, the same deploy switches it on again. Or move this table with Before/After migration scripts.', 16, 1, @v_SchemaBr, @v_TableBr, @v_BlockedReason, @v_Setting)
+    END
     ELSE
       RAISERROR('Table rebuild refused for %s.%s: %s. A rebuild replaces the table with a shadow copy, and that state lives outside the schema package -- the copy discards it and no re-deploy can put it back. Move this table with Before/After migration scripts, or clear the blocking state first and re-run.', 16, 1, @v_SchemaBr, @v_TableBr, @v_BlockedReason)
     RETURN

@@ -1157,6 +1157,44 @@ BEGIN TRY
       FROM #IdentityGained g
      WHERE NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = g.[Schema] AND r.[TableName] = g.[TableName])
 
+  -- SQL Server adds no column set to a table that has a sparse column (1734), and a sparse column the package adds is there by
+  -- now, so the column would be dropped for nothing. A rebuild creates the two together.
+  DECLARE @v_SetBesideSparse NVARCHAR(MAX) = STUFF((
+    SELECT ', ' + cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]
+      FROM #ColumnChanges cc WITH (NOLOCK)
+      JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+     WHERE cc.[MustDropAndRecreate] = 1 AND cc.[DropOnly] = 0 AND c.[IsColumnSet] = 1
+       AND EXISTS (SELECT 1 FROM #Columns s WITH (NOLOCK) WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[Sparse] = 1)
+       AND NOT EXISTS (SELECT 1 FROM #RebuildElection r WITH (NOLOCK) WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName])
+     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_SetBesideSparse IS NOT NULL
+  BEGIN
+    IF LEN(@v_SetBesideSparse) > 1000 SET @v_SetBesideSparse = LEFT(@v_SetBesideSparse, 1000) + '...'
+    RAISERROR('An existing column cannot become a column set while its table has a sparse column: %s. SQL Server refuses to add the column set. Nothing was dropped. Leave the column as it is. On a table without sparse columns yet, declare the column set under a new name, together with its sparse columns.', 16, 1, @v_SetBesideSparse)
+  END
+
+  -- A column that changes between ordinary and computed comes back with other values. In a key, or under another table's foreign
+  -- key, those values are what other rows are known by, so no policy lets it happen. A rebuild copies a computed column's values.
+  DECLARE @v_KeyReplaced NVARCHAR(MAX) = STUFF((
+    SELECT '; ' + cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]
+           + CASE WHEN sc.is_computed = 1 THEN ' is computed and the package declares it ordinary' ELSE ' is ordinary and the package declares it computed' END
+      FROM #ColumnChanges cc WITH (NOLOCK)
+      JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+      JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+     WHERE cc.[MustDropAndRecreate] = 1 AND cc.[DropOnly] = 0
+       AND sc.is_computed <> CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' THEN 0 ELSE 1 END
+       AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.[object_id] = sc.[object_id] AND p.index_id < 2 AND p.[rows] > 0)
+       AND (sc.is_computed = 0 OR NOT EXISTS (SELECT 1 FROM #RebuildElection r WITH (NOLOCK) WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName]))
+       AND (EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id
+                     WHERE ic.[object_id] = sc.[object_id] AND ic.column_id = sc.column_id AND ic.key_ordinal > 0 AND (i.is_primary_key = 1 OR i.is_unique_constraint = 1))
+            OR EXISTS (SELECT 1 FROM sys.foreign_key_columns fk WHERE fk.referenced_object_id = sc.[object_id] AND fk.referenced_column_id = sc.column_id))
+     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_KeyReplaced IS NOT NULL
+  BEGIN
+    IF LEN(@v_KeyReplaced) > 1000 SET @v_KeyReplaced = LEFT(@v_KeyReplaced, 1000) + '...'
+    RAISERROR('%s. The column is a key, or a foreign key references it, and the change would give its rows other values, so that rows that reference them would name other rows. Nothing was changed. To make a computed key ordinary and keep its values, set RebuildPolicy ALWAYS in the table''s file for that deploy. To make a key computed, change the table with a script of your own.', 16, 1, @v_KeyReplaced)
+  END
+
   -- A replaced column is dropped and added again, and SQL Server adds a NOT NULL column without a default only to an empty
   -- table (4901), an identity or rowversion column apart. Refused here, in a preview too, while the column is still there.
   DECLARE @v_CannotAddBack NVARCHAR(MAX) = STUFF((
@@ -3588,9 +3626,9 @@ BEGIN TRY
                               WHERE cc.[MustDropAndRecreate] = 1 AND cc.[MustSwapColumn] = 0 AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '')
   BEGIN
     SET @v_ReplaceUnit = 1
-    IF @v_ColumnUnit = 0
-    EXEC sp_executesql N'IF EXISTS (SELECT 1 FROM sys.tables st JOIN #Tables t WITH (NOLOCK) ON OBJECT_ID(t.[Schema] + ''.'' + t.[Name]) = st.[object_id]
-                                     WHERE st.is_memory_optimized = 1) SET @p_Unit = 0', N'@p_Unit BIT OUTPUT', @p_Unit = @v_ReplaceUnit OUTPUT
+    -- OBJECTPROPERTY and not sys.tables.is_memory_optimized, which 2014 brought.
+    IF @v_ColumnUnit = 0 AND EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) WHERE OBJECTPROPERTY(OBJECT_ID(t.[Schema] + '.' + t.[Name]), 'TableIsMemoryOptimized') = 1)
+      SET @v_ReplaceUnit = 0
   END
   IF @v_ReplaceUnit = 1
   BEGIN

@@ -210,13 +210,14 @@ schemaquench --ConfigFile:quench.settings.beat3-reorder.json
 
 ```text
 Table rebuild refused for [dbo].[Customer]: Change Data Capture is enabled. A rebuild replaces the
-table with a shadow copy, and that state lives outside the schema package -- the copy discards it and
-no re-deploy can put it back. Move this table with Before/After migration scripts, or clear the
-blocking state first and re-run.
+table with a shadow copy, and the changes it has recorded live outside the schema package -- the copy
+discards them and no re-deploy can put them back. Switch it off in a Before script if they may go: where
+the package sets EnableCDC to true, the same deploy switches it on again. Or move this table with
+Before/After migration scripts.
 ```
 
 Exit **2**, and nothing was attempted. Read the second sentence again — it is the whole design in one
-line: *that state lives outside the schema package, and no re-deploy can put it back.* A declarative
+line: *the changes it has recorded live outside the schema package, and no re-deploy can put them back.* A declarative
 tool can always rebuild what it declares. It must never destroy what it does not.
 
 The same guard fires for system versioning, replication, Change Tracking, inheritance and partitioning

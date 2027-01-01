@@ -46,16 +46,20 @@ BEGIN
           AND NOT EXISTS (SELECT 1 FROM #SuppressedColumnDrops s
                            WHERE s.[Schema] = cc.[Schema] AND s.[TableName] = cc.[TableName] AND s.[ColumnName] = cc.[ColumnName])
 
-  -- A column whose type change rounds, cuts or substitutes values without an error (fn_ColumnChangeLoss), and a plain column
-  -- the deploy drops and adds again as computed or as an identity, whose stored values the new ones replace. A computed
-  -- column changing is derived data, and a change that fails on data that does not fit loses nothing.
+  -- A column whose type change rounds, cuts or substitutes values without an error (fn_ColumnChangeLoss), and every column
+  -- the deploy drops and adds again, whatever the reason, because it comes back without its values. Two lose nothing: a
+  -- computed column that stays computed, which is derived data, and one whose values a rebuild copies. A rebuild copies none
+  -- into a computed column or a column set. A change that fails on data that does not fit loses nothing either.
   IF @IncludeColumns = 1
     INSERT @v_Changes (Kind, TableName, ObjectName, Detail, EstimatedRows)
       SELECT CASE WHEN cc.MustDropAndRecreate = 1 THEN 'column replaced' ELSE 'type change' END,
              SchemaSmith.fn_StripBracketWrapping(cc.[Schema]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[TableName]),
              SchemaSmith.fn_StripBracketWrapping(cc.[Schema]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[TableName]) + '.' + SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName]),
              LEFT(CASE WHEN cc.MustDropAndRecreate = 1
-                       THEN lt.LiveType + ' -> ' + CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' THEN 'computed' ELSE 'IDENTITY' END
+                       THEN CASE WHEN sc.is_computed = 1 THEN 'computed' WHEN sc.is_column_set = 1 THEN 'column set' ELSE lt.LiveType END + ' -> ' +
+                            CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' THEN 'computed' WHEN c.[IsColumnSet] = 1 THEN 'column set'
+                                 WHEN op.[IsIdentity] = 1 AND sc.is_identity = 0 AND sc.is_computed = 0 THEN 'IDENTITY'
+                                 ELSE LTRIM(RTRIM(c.[DataType] COLLATE Latin1_General_BIN2)) END
                        ELSE lt.LiveType + ' -> ' + LTRIM(RTRIM(c.[DataType] COLLATE Latin1_General_BIN2)) END, 400),
              (SELECT SUM(p.[rows]) FROM sys.partitions p WHERE p.[object_id] = sc.[object_id] AND p.index_id < 2)
         FROM #ColumnChanges cc
@@ -88,11 +92,10 @@ BEGIN
                                -- vector (255) is listed as an alias of varbinary, so it is read by its own id.
                                FROM (VALUES ('live', CASE WHEN sc.user_type_id = 255 THEN sc.user_type_id ELSE sc.system_type_id END, sc.max_length, sc.[precision], sc.scale),
                                             ('alias', alias.system_type_id, alias.max_length, alias.[precision], alias.scale)) v([Side], TypeId, MaxLength, NumPrecision, NumScale)) ty) lt
-        WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND sc.is_computed = 0
+        WHERE cc.DropOnly = 0 AND t.NewTable = 0 AND (sc.is_computed = 0 OR RTRIM(ISNULL(c.[ComputedExpression], '')) = '')
           AND ((cc.MustDropAndRecreate = 1
-                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR (op.[IsIdentity] = 1 AND sc.is_identity = 0
-                         -- A rebuild copies the values.
-                         AND NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName]))))
+                AND (RTRIM(ISNULL(c.[ComputedExpression], '')) <> '' OR c.[IsColumnSet] = 1
+                     OR NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName])))
                OR (cc.MustDropAndRecreate = 0 AND cc.[TypeChanged] = 1
                    AND SchemaSmith.fn_ColumnChangeLoss(lt.LiveType, COALESCE(lt.AliasOf, c.[DataType] COLLATE Latin1_General_BIN2)) = 'loses'))
 

@@ -243,9 +243,8 @@ public class TableQuench_ColumnSetTests : BaseTableQuenchTests
         // SQL Server rejects a column set added to a table that already contains a sparse column
         // (Microsoft docs), so this is a genuine limitation of the two-phase design, not a bug in
         // the column-set feature itself. Reordering or merging the phases to serve this narrow case
-        // was explicitly rejected as too large/risky a change -- the limitation ships instead, with
-        // the engine's own clear rejection as the result (same shape as the pre-existing-sparse-
-        // column case below).
+        // was explicitly rejected as too large/risky a change -- the deploy refuses the change before
+        // it drops the column.
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
         var tableName = $"ColSetConvertReject_{uniqueId}";
 
@@ -274,7 +273,9 @@ public class TableQuench_ColumnSetTests : BaseTableQuenchTests
             var ex = Assert.Throws<SqlException>(() => RunTableQuenchProc(cmd, json));
             var lowerMessage = ex!.Message.ToLowerInvariant();
             Assert.That(lowerMessage.Contains("sparse") || lowerMessage.Contains("column set"), Is.True,
-                $"expected SQL Server's own column-set/sparse rejection, got: {ex.Message}");
+                $"expected a column-set/sparse refusal, got: {ex.Message}");
+            cmd.CommandText = $"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{tableName}') AND [name] = 'PlainXml'";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1), "the column is still there");
         }
         finally
         {
@@ -291,9 +292,8 @@ public class TableQuench_ColumnSetTests : BaseTableQuenchTests
         // The illegal counterpart: the table already has a standalone sparse column from a prior deploy,
         // so converting another column into the column set cannot land in the same ALTER TABLE ADD as
         // that pre-existing sparse column. SQL Server rejects this by design (Microsoft docs: "A column
-        // set cannot be added to a table if that table already contains sparse columns"). No pre-
-        // validation catches this ahead of time -- the engine's own rejection is the deliberate design
-        // choice (Task C1-6 Step 4: prefer the engine's own error over pre-validating the relationship).
+        // set cannot be added to a table if that table already contains sparse columns"), and by then the
+        // column is dropped, so the deploy refuses it first.
         var uniqueId = Guid.NewGuid().ToString("N")[..8];
         var tableName = $"ColSetIllegal_{uniqueId}";
 
@@ -322,7 +322,9 @@ public class TableQuench_ColumnSetTests : BaseTableQuenchTests
             var ex = Assert.Throws<SqlException>(() => RunTableQuenchProc(cmd, json));
             var lowerMessage = ex!.Message.ToLowerInvariant();
             Assert.That(lowerMessage.Contains("sparse") || lowerMessage.Contains("column set"), Is.True,
-                $"expected SQL Server's own column-set/sparse rejection, got: {ex.Message}");
+                $"expected a column-set/sparse refusal, got: {ex.Message}");
+            cmd.CommandText = $"SELECT COUNT(*) FROM sys.columns WHERE [object_id] = OBJECT_ID('dbo.{tableName}') AND [name] = 'PlainXml'";
+            Assert.That(cmd.ExecuteScalar(), Is.EqualTo(1), "the column is still there");
         }
         finally
         {

@@ -552,6 +552,24 @@ public class DeployPathTableFeatureTests : DeployPathScenarioFixture
         });
     }
 
+    [Test]
+    public void ATrackedTableThatCannotBeRebuilt_IsRefusedWithTheWayThrough()
+    {
+        RunScenario("DeployCt", setupDatabase: "ALTER DATABASE CURRENT SET CHANGE_TRACKING = ON (CHANGE_RETENTION = 1 DAYS)", (deploy, _, cmd) =>
+        {
+            const string tracking = """ "EnableChangeTracking": true, """;
+            deploy(Tracked(tracking));
+            cmd.CommandText = "INSERT dbo.DeployProbe (Id) VALUES (1)";
+            cmd.ExecuteNonQuery();
+
+            Assert.Catch(() => deploy(Tracked(tracking + """ "RebuildPolicy": { "Mode": "ALWAYS" }, """).Replace("\"INT\"", "\"BIGINT\"")));
+
+            var logged = string.Join("\n", _progressLog.ReceivedCalls().Concat(_errorLog.ReceivedCalls()).SelectMany(c => c.GetArguments()).OfType<string>());
+            Assert.That(logged, Does.Contain("Change Tracking is enabled").And.Contain("the changes it has recorded")
+                .And.Contain("Switch it off in a Before script").And.Contain("EnableChangeTracking"));
+        });
+    }
+
     private static string Tracked(string setting) => $$"""
         { "Schema": "[dbo]", "Name": "[DeployProbe]", {{setting}}
           "Columns": [ { "Name": "[Id]", "DataType": "INT", "Nullable": false } ],

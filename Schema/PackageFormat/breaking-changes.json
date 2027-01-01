@@ -113,6 +113,21 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a key column no longer changes between ordinary and computed",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: every column the deploy drops and adds again counts under `DestructiveChangePolicy`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "SQL Server: a preview refuses a column set on a table that has a sparse column",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: replacing a column under a security policy needs the right to alter the policy",
       "packageFormat": false
     },

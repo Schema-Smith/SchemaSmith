@@ -57,6 +57,8 @@ INSERT INTO dbo.RebuildCdcBlocked (Id, Val) VALUES (1, 'one'), (2, 'two');");
             Assert.That(ex!.Message, Does.Contain("Change Data Capture"),
                 $"The refusal must name the blocking state. 'This table cannot be rebuilt' leaves the "
                 + $"operator no way to know what to disable or migrate. Got: '{ex.Message}'.");
+            Assert.That(ex.Message, Does.Contain("the changes it has recorded").And.Contain("Switch it off in a Before script").And.Contain("EnableCDC"),
+                "The package switches capture on again, so the message must not say that no re-deploy can.");
             Assert.That(ex.Message, Does.Contain("RebuildCdcBlocked"),
                 $"The refusal must name the table, since a deploy touches many. Got: '{ex.Message}'.");
 
