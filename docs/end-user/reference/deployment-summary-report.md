@@ -336,7 +336,7 @@ did about it. `policy` is the run's policy; `changes[]` has one entry per change
 | --- | --- |
 | `kind` | `tableDrop`, `columnDrop`, `policyDrop` (a PostgreSQL row-level security policy), `typeChange` (a type change that rounds or cuts values), or `columnReplaced` (dropped and added again for a generated-status change). |
 | `objectName` | `schema.table`, `schema.table.column` or `schema.table.policy` (the database for the schema on MySQL and MariaDB). |
-| `detail` | For `typeChange` and `columnReplaced`, the change as `live -> declared` (`generated` or `computed` standing for an expression); `null` for a drop. |
+| `detail` | For `typeChange` and `columnReplaced`, the change as `live -> declared` (`generated` or `computed` standing for an expression). For a column's drop under `fail`, the indexes, keys, check constraints and statistics that go with it and that the package does not declare, such as `foreign key dbo.Lines.fk_code, index dbo.Orders.ux_code` (400 characters at most; a longer list ends in `...`). For a table handed to a drop hook, the hook. Otherwise `null`. |
 | `server` / `database` | The target. |
 | `estimatedRows` | The table's rows from the catalog; `null` when the catalog does not know, and for a policy. |
 | `rowSource` | `catalog`, or `unknown` when `estimatedRows` is `null`. |

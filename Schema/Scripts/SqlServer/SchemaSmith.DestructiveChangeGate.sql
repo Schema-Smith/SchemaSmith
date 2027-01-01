@@ -129,6 +129,61 @@ BEGIN
     END
   END
 
+  -- The keys, checks, indexes and statistics over the column go with it, another table's key too, and nothing puts back one
+  -- the package does not declare: whoever accepts the column under 'fail' accepts that too, so Detail names it.
+  IF @IncludeColumns = 1 AND @Policy = 'fail' AND EXISTS (SELECT 1 FROM @v_Changes WHERE Kind = 'column drop')
+  BEGIN
+    CREATE TABLE #GateGoingNames (ObjectName NVARCHAR(512) COLLATE DATABASE_DEFAULT)
+    CREATE TABLE #GateGoing (ObjectName NVARCHAR(512) COLLATE DATABASE_DEFAULT, [Schema] NVARCHAR(300) COLLATE DATABASE_DEFAULT, TableName NVARCHAR(300) COLLATE DATABASE_DEFAULT, [object_id] INT, column_id INT, [Pattern] NVARCHAR(600) COLLATE DATABASE_DEFAULT)
+    CREATE TABLE #GateTaken (ObjectName NVARCHAR(512) COLLATE DATABASE_DEFAULT, [Label] NVARCHAR(900) COLLATE DATABASE_DEFAULT)
+    INSERT #GateGoingNames (ObjectName) SELECT ObjectName FROM @v_Changes WHERE Kind = 'column drop'
+    -- Dynamic, so that only a run that needs these catalog reads compiles them.
+    EXEC sp_executesql N'
+    INSERT #GateGoing (ObjectName, [Schema], TableName, [object_id], column_id, [Pattern])
+      SELECT d.ObjectName, cc.[Schema], cc.[TableName], c.[object_id], c.column_id, ''%'' + REPLACE(REPLACE(REPLACE(QUOTENAME(c.[name]), ''['', ''[[]''), ''%'', ''[%]''), ''_'', ''[_]'') COLLATE DATABASE_DEFAULT + ''%''
+        FROM #GateGoingNames d
+        JOIN #ColumnChanges cc ON cc.DropOnly = 1
+                              AND d.ObjectName = SchemaSmith.fn_StripBracketWrapping(cc.[Schema]) + ''.'' + SchemaSmith.fn_StripBracketWrapping(cc.[TableName]) + ''.'' + SchemaSmith.fn_StripBracketWrapping(cc.[ColumnName])
+        JOIN sys.columns c ON c.[object_id] = OBJECT_ID(cc.[Schema] + ''.'' + cc.[TableName]) AND QUOTENAME(c.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+    INSERT #GateTaken (ObjectName, [Label])
+      SELECT g.ObjectName, ''foreign key '' + (OBJECT_SCHEMA_NAME(fk.parent_object_id) + ''.'' + OBJECT_NAME(fk.parent_object_id) + ''.'' + fk.[name]) COLLATE DATABASE_DEFAULT
+        FROM #GateGoing g
+        JOIN sys.foreign_key_columns fc ON (fc.parent_object_id = g.[object_id] AND fc.parent_column_id = g.column_id) OR (fc.referenced_object_id = g.[object_id] AND fc.referenced_column_id = g.column_id)
+        JOIN sys.foreign_keys fk ON fk.[object_id] = fc.constraint_object_id
+       WHERE NOT EXISTS (SELECT 1 FROM #ForeignKeys f WITH (NOLOCK)
+                          WHERE f.[Schema] = QUOTENAME(OBJECT_SCHEMA_NAME(fk.parent_object_id)) COLLATE DATABASE_DEFAULT AND f.[TableName] = QUOTENAME(OBJECT_NAME(fk.parent_object_id)) COLLATE DATABASE_DEFAULT
+                            AND SchemaSmith.fn_StripBracketWrapping(f.[KeyName]) = fk.[name] COLLATE DATABASE_DEFAULT)
+      UNION
+      SELECT g.ObjectName, CASE WHEN i.is_primary_key = 1 THEN ''primary key '' WHEN i.is_unique_constraint = 1 THEN ''unique constraint '' ELSE ''index '' END
+                           + (OBJECT_SCHEMA_NAME(i.[object_id]) + ''.'' + OBJECT_NAME(i.[object_id]) + ''.'' + i.[name]) COLLATE DATABASE_DEFAULT
+        FROM #GateGoing g
+        JOIN sys.indexes i ON i.[object_id] = g.[object_id] AND i.index_id > 0 AND i.is_hypothetical = 0
+       WHERE (i.filter_definition COLLATE DATABASE_DEFAULT LIKE g.[Pattern]
+              OR EXISTS (SELECT 1 FROM sys.index_columns ic WHERE ic.[object_id] = i.[object_id] AND ic.index_id = i.index_id AND ic.column_id = g.column_id))
+         AND NOT EXISTS (SELECT 1 FROM #Indexes x WITH (NOLOCK) WHERE x.[Schema] = g.[Schema] AND x.[TableName] = g.TableName AND SchemaSmith.fn_StripBracketWrapping(x.[IndexName]) = i.[name] COLLATE DATABASE_DEFAULT)
+         AND NOT EXISTS (SELECT 1 FROM #XmlIndexes x WITH (NOLOCK) WHERE x.[Schema] = g.[Schema] AND x.[TableName] = g.TableName AND SchemaSmith.fn_StripBracketWrapping(x.[IndexName]) = i.[name] COLLATE DATABASE_DEFAULT)
+         AND NOT EXISTS (SELECT 1 FROM #SpatialIndexes x WITH (NOLOCK) WHERE x.[Schema] = g.[Schema] AND x.[TableName] = g.TableName AND SchemaSmith.fn_StripBracketWrapping(x.[IndexName]) = i.[name] COLLATE DATABASE_DEFAULT)
+      UNION
+      SELECT g.ObjectName, ''check constraint '' + (OBJECT_SCHEMA_NAME(ck.parent_object_id) + ''.'' + OBJECT_NAME(ck.parent_object_id) + ''.'' + ck.[name]) COLLATE DATABASE_DEFAULT
+        FROM #GateGoing g
+        JOIN sys.check_constraints ck ON ck.parent_object_id = g.[object_id] AND ck.[definition] COLLATE DATABASE_DEFAULT LIKE g.[Pattern]
+       WHERE NOT EXISTS (SELECT 1 FROM #CheckConstraints x WITH (NOLOCK) WHERE x.[Schema] = g.[Schema] AND x.[TableName] = g.TableName AND SchemaSmith.fn_StripBracketWrapping(x.[ConstraintName]) = ck.[name] COLLATE DATABASE_DEFAULT)
+      UNION
+      SELECT g.ObjectName, ''statistics '' + (OBJECT_SCHEMA_NAME(st.[object_id]) + ''.'' + OBJECT_NAME(st.[object_id]) + ''.'' + st.[name]) COLLATE DATABASE_DEFAULT
+        FROM #GateGoing g
+        JOIN sys.stats st ON st.[object_id] = g.[object_id] AND st.user_created = 1
+       WHERE (st.filter_definition COLLATE DATABASE_DEFAULT LIKE g.[Pattern]
+              OR EXISTS (SELECT 1 FROM sys.stats_columns sc WHERE sc.[object_id] = st.[object_id] AND sc.stats_id = st.stats_id AND sc.column_id = g.column_id))
+         AND NOT EXISTS (SELECT 1 FROM #Statistics x WITH (NOLOCK) WHERE x.[Schema] = g.[Schema] AND x.[TableName] = g.TableName AND SchemaSmith.fn_StripBracketWrapping(x.[StatisticName]) = st.[name] COLLATE DATABASE_DEFAULT)'
+    UPDATE d SET Detail = CASE WHEN LEN(l.[List]) > 400 THEN LEFT(l.[List], 397) + '...' ELSE l.[List] END
+      FROM @v_Changes d
+      CROSS APPLY (SELECT [List] = STUFF((SELECT ', ' + t.[Label] FROM #GateTaken t WHERE t.ObjectName = d.ObjectName ORDER BY t.[Label] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')) l
+     WHERE d.Kind = 'column drop'
+    DROP TABLE #GateTaken
+    DROP TABLE #GateGoing
+    DROP TABLE #GateGoingNames
+  END
+
   UPDATE @v_Changes
      SET Accepted = CASE WHEN CHARINDEX(';' + ObjectName + ';', @v_Accept) > 0
                            OR CHARINDEX(';' + TableName + ';', @v_Accept) > 0 THEN 1 ELSE 0 END
@@ -144,7 +199,7 @@ BEGIN
   IF EXISTS (SELECT 1 FROM @v_Changes WHERE Disposition = 'refused')
   BEGIN
     SET @v_List = STUFF((SELECT '; ' + CASE Kind WHEN 'table drop' THEN 'table ' + ObjectName + ISNULL(' handed to the drop hook ' + Detail, ' dropped')
-                                                 WHEN 'column drop' THEN 'column ' + ObjectName + ' dropped'
+                                                 WHEN 'column drop' THEN 'column ' + ObjectName + ' dropped' + ISNULL(' together with ' + Detail, '')
                                                  ELSE Kind + ' ' + ObjectName + ' ' + ISNULL(Detail, '') END
                                 -- Grouped by thousands (1,200), as the summary writes it; FORMAT is 2012+, so through MONEY's style 1.
                                 + CASE WHEN EstimatedRows IS NULL THEN ''

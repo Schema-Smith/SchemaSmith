@@ -765,7 +765,12 @@ exit code `2`, because a typo must not quietly disarm the setting.
   its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed or
   `IDENTITY`.
 
-**Accepting a column's drop accepts the column only.** On PostgreSQL, a view or other object that reads the column and is not
+**What goes with a column.** An index, key, check constraint or statistics object that uses the column goes with it, and so
+does a foreign key of another table that references it. Under `fail`, the refusal and the summary's `detail` name each one
+the package does not declare, because nothing puts it back: `column dbo.Orders.Code dropped together with index dbo.Orders.ux_code`.
+Accepting the column accepts their loss too. MariaDB before 10.2.22 cannot list its check constraints, so none is named there.
+
+On PostgreSQL, a view or other object that reads the column and is not
 in the package [stops the deploy](schemaquench.md#a-column-you-remove-on-postgresql) under any value of this setting.
 
 A drop the deploy does not make is not destructive: with `DropTablesRemovedFromProduct` or

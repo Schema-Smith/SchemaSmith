@@ -18,6 +18,7 @@ public class DestructiveChangeTests : DestructiveChangeSharedTests
     protected override string MainConnectionString => TestConnection("master");
     protected override string ConfigPrefix => "SqlServer";
     protected override string ProductName => "DestructiveChangeProduct";
+    protected override string MakeStatistics => "CREATE STATISTICS dc_st ON dbo.dc_kept (b)";
 
     protected override string TableJson(string table, params string[] columns) => $$"""
         { "Schema": "[dbo]", "Name": "[{{table}}]",

@@ -253,6 +253,65 @@ gate: BEGIN
     UPDATE _SchemaSmith_Destructive d JOIN _SchemaSmith_GateRows r ON r.TableKey = d.TableKey SET d.EstimatedRows = r.EstimatedRows;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateRows;
 
+    -- The keys, checks and indexes over the column go with it, another table's key too, and nothing puts back one the package
+    -- does not declare: whoever accepts the column under 'fail' accepts that too, so Detail names it.
+    IF v_Policy = 'fail' AND EXISTS (SELECT 1 FROM _SchemaSmith_Destructive WHERE Kind = 'column drop') THEN
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateTaken;
+        CREATE TEMPORARY TABLE _SchemaSmith_GateTaken (RowId INT AUTO_INCREMENT PRIMARY KEY, DropId INT NOT NULL, Label VARCHAR(400) COLLATE utf8mb4_bin NOT NULL)
+            ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        -- Two statements, because an OR between the two ends of a key loses rows (see STEP 4 of ModifiedTableQuench).
+        INSERT INTO _SchemaSmith_GateTaken (DropId, Label)
+        SELECT d.RowId, CONCAT('foreign key ', CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_bin)
+          FROM _SchemaSmith_Destructive d
+          JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND kcu.REFERENCED_TABLE_NAME IS NOT NULL AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = d.TableKey AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = SchemaSmith_NameKeyCI(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2))
+          LEFT JOIN _SchemaSmith_ForeignKeys f ON f.TableKey = SchemaSmith_IdentifierKey(kcu.TABLE_NAME) AND f.KeyNameKey = SchemaSmith_NameKeyCI(kcu.CONSTRAINT_NAME)
+         WHERE d.Kind = 'column drop' AND f.RowId IS NULL;
+        INSERT INTO _SchemaSmith_GateTaken (DropId, Label)
+        SELECT d.RowId, CONCAT('foreign key ', CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_bin)
+          FROM _SchemaSmith_Destructive d
+          JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+            ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND kcu.REFERENCED_TABLE_SCHEMA = v_DbCi AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_SCHEMA) = v_DbKey AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = d.TableKey AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = SchemaSmith_NameKeyCI(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2))
+          LEFT JOIN _SchemaSmith_ForeignKeys f ON f.TableKey = SchemaSmith_IdentifierKey(kcu.TABLE_NAME) AND f.KeyNameKey = SchemaSmith_NameKeyCI(kcu.CONSTRAINT_NAME)
+         WHERE d.Kind = 'column drop' AND f.RowId IS NULL;
+        INSERT INTO _SchemaSmith_GateTaken (DropId, Label)
+        SELECT d.RowId, CONCAT(IF(s.INDEX_NAME = 'PRIMARY', 'primary key ', 'index '), CONVERT(p_DatabaseName USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(s.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin, '.', CONVERT(s.INDEX_NAME USING utf8mb4) COLLATE utf8mb4_bin)
+          FROM _SchemaSmith_Destructive d
+          JOIN INFORMATION_SCHEMA.STATISTICS s
+            ON s.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR s.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(s.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(s.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR s.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+           AND SchemaSmith_IdentifierKey(s.TABLE_NAME) = d.TableKey AND SchemaSmith_NameKeyCI(s.COLUMN_NAME) = SchemaSmith_NameKeyCI(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2))
+          LEFT JOIN _SchemaSmith_Indexes i ON i.TableKey = d.TableKey AND i.IndexKey = SchemaSmith_NameKeyCI(s.INDEX_NAME)
+          LEFT JOIN _SchemaSmith_FullTextIndexes ft ON ft.TableKey = d.TableKey AND ft.IndexKey = SchemaSmith_NameKeyCI(s.INDEX_NAME)
+         WHERE d.Kind = 'column drop' AND i.RowId IS NULL AND ft.RowId IS NULL;
+        -- CHECK_CONSTRAINTS is not on MySQL 5.7, so only dynamic SQL names it. MariaDB lists a column's own check under the column's name.
+        IF SchemaSmith_SupportsCheckConstraints() = 1 THEN
+            SET @v_ckDbName = p_DatabaseName;
+            SET @v_ckSql = CONCAT('INSERT INTO _SchemaSmith_GateTaken (DropId, Label)
+SELECT d.RowId, CONCAT(''check constraint '', CONVERT(@v_ckDbName USING utf8mb4) COLLATE utf8mb4_bin, ''.'', CONVERT(tc.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_bin, ''.'', CONVERT(tc.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_bin)
+  FROM _SchemaSmith_Destructive d
+  JOIN INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc
+    ON cc.CONSTRAINT_SCHEMA = @v_ckDbName AND SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(@v_ckDbName)
+   AND LOCATE(CONCAT(''`'', SchemaSmith_EscapeBackticks(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2)), ''`'') COLLATE utf8mb4_general_ci, CONVERT(cc.CHECK_CLAUSE USING utf8mb4) COLLATE utf8mb4_general_ci) > 0
+  JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
+    ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND SchemaSmith_IdentifierKey(tc.CONSTRAINT_SCHEMA) = SchemaSmith_IdentifierKey(cc.CONSTRAINT_SCHEMA)
+   AND SchemaSmith_NameKeyCI(tc.CONSTRAINT_NAME) = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME)
+   AND SchemaSmith_IdentifierKey(tc.TABLE_NAME) = d.TableKey
+   AND tc.CONSTRAINT_TYPE = ''CHECK''', SchemaSmith_CheckTableJoin(), '
+  LEFT JOIN _SchemaSmith_CheckConstraints c ON c.TableKey = d.TableKey AND c.ConstraintKey = SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME)
+ WHERE d.Kind = ''column drop'' AND c.RowId IS NULL', IF(VERSION() LIKE '%MariaDB%', ' AND SchemaSmith_NameKeyCI(cc.CONSTRAINT_NAME) <> SchemaSmith_NameKeyCI(SUBSTRING(d.ObjectName, CHAR_LENGTH(d.TableName) + 2))', ''));
+            PREPARE stmt FROM @v_ckSql;
+            EXECUTE stmt;
+            DEALLOCATE PREPARE stmt;
+        END IF;
+        SET SESSION group_concat_max_len = CAST(GREATEST(@@SESSION.group_concat_max_len, 1000000) AS UNSIGNED);
+        UPDATE _SchemaSmith_Destructive d
+          JOIN (SELECT t.DropId, GROUP_CONCAT(DISTINCT t.Label ORDER BY t.Label SEPARATOR ', ') AS List FROM _SchemaSmith_GateTaken t GROUP BY t.DropId) g ON g.DropId = d.RowId
+           SET d.Detail = IF(CHAR_LENGTH(g.List) > 400, CONCAT(LEFT(g.List, 397), '...'), g.List);
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GateTaken;
+    END IF;
+
     -- An entry longer than any name is cut, for strict mode's sake, and matches nothing.
     WHILE CHAR_LENGTH(v_Accept) > 0 DO
         SET v_Entry = SUBSTRING_INDEX(v_Accept, ';', 1);
@@ -276,7 +335,7 @@ gate: BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Destructive change refused: ',
                                        CASE Kind WHEN 'table drop' THEN CONCAT('table ', ObjectName, COALESCE(CONCAT(' handed to the drop hook ', Detail), ' dropped'))
-                                                 WHEN 'column drop' THEN CONCAT('column ', ObjectName, ' dropped')
+                                                 WHEN 'column drop' THEN CONCAT('column ', ObjectName, ' dropped', COALESCE(CONCAT(' together with ', Detail), ''))
                                                  ELSE CONCAT(Kind, ' ', ObjectName, ' ', COALESCE(Detail, '')) END,
                                        -- Grouped by thousands (1,200), as the summary writes it, whatever the session's locale.
                                        IF(EstimatedRows IS NULL, '', CONCAT(' (about ', FORMAT(EstimatedRows, 0, 'en_US'), IF(EstimatedRows = 1, ' row)', ' rows)'))))
