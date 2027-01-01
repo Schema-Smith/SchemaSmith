@@ -22,7 +22,9 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
     [Test]
     public void AZoneTheServerWouldLeaveOut_IsRefused([Values("TIMESTAMP", "DATETIME")] string type, [Values("Z", "+01:00")] string zone)
     {
-        if (zone != "Z" && Platform != Schema.Domain.Platform.MariaDb) Assert.Ignore("MySQL reads the offset.");
+        if (zone != "Z" && Platform != Schema.Domain.Platform.MariaDb &&
+            Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019)
+            Assert.Ignore("MySQL reads the offset from 8.0.19 on.");
         WritePackage("");
         WriteRow($"{{ \"Name\": \"at\", \"DataType\": \"{type}\", \"Nullable\": true }}", "Insert/Update", $"[ {{ \"id\": 1, \"at\": \"2026-12-31T10:00:00{zone}\" }} ]");
 
