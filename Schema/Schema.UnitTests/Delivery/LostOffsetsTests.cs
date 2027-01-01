@@ -1,9 +1,13 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
 using System.Collections.Generic;
+using System.Linq;
 using Schema.Delivery;
 using Schema.Domain;
+using Schema.Domain.MariaDb;
+using Schema.Domain.MySQL;
 using Schema.Domain.PostgreSQL;
+using Schema.Domain.SqlServer;
 
 namespace Schema.UnitTests.Delivery;
 
@@ -56,6 +60,17 @@ public class LostOffsetsTests
 
         Assert.That(LostOffsets.ColumnsWithoutAZone(Platform.PostgreSQL, onServer, declared), Is.EquivalentTo(new[] { "wasText", "own", "undeclared", "new" }));
         Assert.That(LostOffsets.ColumnsWithoutAZone(Platform.PostgreSQL, onServer, null), Is.EquivalentTo(new[] { "was", "own", "undeclared" }), "a deploy goes by the server");
+    }
+
+    [Test]
+    public void AColumnTheServerFills_IsDeclaredAsOne()
+    {
+        IDeliverableColumn[] filled = [new SqlServerColumn { Name = "c", ComputedExpression = "[a]+1" }, new SqlServerColumn { Name = "c", GeneratedAlways = "RowStart" }, new PostgreSqlColumn { Name = "c", GenerationExpression = "a + 1" },
+            new MySqlColumn { Name = "c", GenerationExpression = "`a` + 1" }, new MariaDbColumn { Name = "c", GenerationExpression = "`a` + 1" }];
+
+        Assert.That(filled.Select(c => c.IsFilledByServer), Is.All.True);
+        Assert.That(new IDeliverableColumn[] { new SqlServerColumn(), new PostgreSqlColumn(), new MySqlColumn() }.Select(c => c.IsFilledByServer), Is.All.False);
+        Assert.That(DeliveredTypes.Declared(Platform.SqlServer, [new SqlServerColumn { Name = "c", DataType = "SQL_VARIANT", ComputedExpression = "CAST(1 AS SQL_VARIANT)" }]).Unwritable, Is.Empty);
     }
 
     [TestCase("8.0.18", false)]

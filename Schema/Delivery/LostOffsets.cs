@@ -42,6 +42,12 @@ internal static class LostOffsets
         var lost = DeliveredContent.RowsOf(content, isXml)
             .SelectMany((row, i) => row.Where(v => v.Value != null && times.Contains(v.Key) && offset.IsMatch(v.Value)).Select(v => (Column: v.Key, v.Value, Row: i + 1))).ToList();
         if (lost.Count == 0 || (platform.GetBasePlatform() == Platform.MySQL && ReadsOffsetsMySql(command == null ? null : MergeScriptHelper.ServerVersionMySql(command)))) return null;
+        var filled = FilledByServer(platform, command, schemaOrDb, tableName);
+        foreach (var column in declared ?? [])
+            if (column.IsFilledByServer) filled.Add(Identifier.Unwrap(column.Name.Trim(), platform));
+            else filled.Remove(Identifier.Unwrap(column.Name.Trim(), platform));
+        lost.RemoveAll(v => filled.Contains(v.Column));
+        if (lost.Count == 0) return null;
         var type = platform.GetBasePlatform() switch { Platform.SqlServer => "DATETIME2", Platform.PostgreSQL => "timestamp", _ => "DATETIME" };
         return $"has a time with an offset in column '{lost[0].Column}', in row {lost[0].Row}{(lost.Count == 1 ? "" : $", and {lost.Count - 1} more")}. A {type} column holds no time zone, and this server would leave out the offset of " +
                $"'{lost[0].Value.Trim()}'. Take the offset off the value{(lost.Count == 1 ? "" : "s")}.";
@@ -57,6 +63,25 @@ internal static class LostOffsets
             if (HoldsNoZone(platform, column.DataType)) found.Add(name);
             else found.Remove(name);
         }
+        return found;
+    }
+
+    // A delivery leaves these columns out, and ignores their values.
+    private static HashSet<string> FilledByServer(Platform platform, IDbCommand command, string schemaOrDb, string tableName)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (command == null) return found;
+        MergeScriptHelper.BindIdentifierParameters(command, ("@schema", Identifier.Unwrap((schemaOrDb ?? "").Trim(), platform)), ("@table", Identifier.Unwrap(tableName.Trim(), platform)));
+        command.CommandText = platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => "SELECT c.[name] FROM sys.columns c WHERE c.[object_id] = OBJECT_ID(CASE WHEN @schema = N'' THEN N'' ELSE QUOTENAME(@schema) + N'.' END + QUOTENAME(@table)) " +
+              "AND (c.is_computed = 1 OR COLUMNPROPERTY(c.[object_id], c.[name], 'GeneratedAlwaysType') > 0)",
+            Platform.PostgreSQL => "SELECT a.attname FROM pg_attribute a WHERE a.attrelid = to_regclass(CASE WHEN @schema = '' THEN '' ELSE quote_ident(@schema) || '.' END || quote_ident(@table)) AND a.attgenerated <> ''",
+            _ => $"SELECT c.COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS c WHERE {MySqlNameMatch.Folded("c.TABLE_SCHEMA", "COALESCE(NULLIF(@schema, ''), DATABASE())")} AND {MySqlNameMatch.Folded("c.TABLE_NAME", "@table")} AND c.GENERATION_EXPRESSION <> ''"
+        };
+        using (var reader = command.ExecuteReader())
+            while (reader.Read()) found.Add(reader.GetString(0));
+        command.Parameters.Clear();
         return found;
     }
 

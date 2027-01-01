@@ -81,8 +81,9 @@ SELECT c.COLUMN_NAME, c.CHARACTER_SET_NAME FROM INFORMATION_SCHEMA.COLUMNS c
 
     private static void Declare(Platform platform, Dictionary<string, string> columns, IDeliverableColumn column)
     {
-        if (column.DataType == null || DeliveredTypes.IsUserType(platform, column.DataType)) return;
         var name = Identifier.Unwrap(column.Name.Trim(), platform);
+        if (column.IsFilledByServer) columns.Remove(name);
+        if (column.IsFilledByServer || column.DataType == null || DeliveredTypes.IsUserType(platform, column.DataType)) return;
         var type = DeliveredTypes.TypeName(platform, column.DataType);
         if (platform.GetBasePlatform() == Platform.SqlServer)
         {

@@ -16,6 +16,8 @@ namespace Schema.Domain.SqlServer
 
         protected override bool IsDerivedColumn() => !string.IsNullOrWhiteSpace(ComputedExpression);
 
+        bool IDeliverableColumn.IsFilledByServer => IsDerivedColumn() || !string.IsNullOrWhiteSpace(GeneratedAlways);
+
         [JsonProperty(Order = 102)]
         public bool Persisted { get; set; }
 

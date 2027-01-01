@@ -20,13 +20,13 @@ internal sealed class PostgreSqlStoredTable(IDeliverableTable declared) : IDeliv
         .Select(d => JsonConvert.DeserializeObject<DataDelivery>(PostgreSqlStoredNames.InModel(JsonConvert.SerializeObject(d), (_, _) => { }))).ToList();
 
     public IReadOnlyList<IDeliverableColumn> DeliverableColumns { get; } = (declared.DeliverableColumns ?? [])
-        .Select(c => (IDeliverableColumn)new Column(PostgreSqlStoredNames.OfIdentifier(c.Name), c.Nullable, c.DataType)).ToList();
+        .Select(c => (IDeliverableColumn)new Column(PostgreSqlStoredNames.OfIdentifier(c.Name), c.Nullable, c.DataType, c.IsFilledByServer)).ToList();
 
     public IReadOnlyList<IDeliverableForeignKey> DeliverableForeignKeys { get; } = (declared.DeliverableForeignKeys ?? [])
         .Select(f => (IDeliverableForeignKey)new ForeignKey(PostgreSqlStoredNames.InList(f.Columns), PostgreSqlStoredNames.OfIdentifier(f.RelatedTable),
             PostgreSqlStoredNames.OfIdentifier(f.RelatedTableSchema))).ToList();
 
-    private sealed record Column(string Name, bool Nullable, string DataType) : IDeliverableColumn;
+    private sealed record Column(string Name, bool Nullable, string DataType, bool IsFilledByServer) : IDeliverableColumn;
 
     private sealed record ForeignKey(string Columns, string RelatedTable, string RelatedTableSchema) : IDeliverableForeignKey;
 }

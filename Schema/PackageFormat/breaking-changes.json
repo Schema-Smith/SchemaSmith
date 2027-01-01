@@ -417,6 +417,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A `--WhatIf` run fails where the deploy it previews fails, in four more cases",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a delivery with `MergeDisableTriggers` keeps foreign keys enforced",
       "packageFormat": false
     },

@@ -19,4 +19,7 @@ public interface IDeliverableColumn
     string CharacterSet => null;
 
     string Collation => null;
+
+    /// <summary>The server fills it, so a delivery leaves it out and ignores a value for it.</summary>
+    bool IsFilledByServer => false;
 }

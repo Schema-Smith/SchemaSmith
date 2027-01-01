@@ -26,7 +26,7 @@ internal sealed record DeliveredTypes(Dictionary<string, string> Unwritable, Has
     internal static DeliveredTypes Declared(Platform platform, IEnumerable<IDeliverableColumn> columns)
     {
         var found = None();
-        foreach (var column in columns ?? [])
+        foreach (var column in (columns ?? []).Where(c => !c.IsFilledByServer))
             found.Add(platform, Identifier.Unwrap(column.Name.Trim(), platform), TypeName(platform, column.DataType));
         return found;
     }

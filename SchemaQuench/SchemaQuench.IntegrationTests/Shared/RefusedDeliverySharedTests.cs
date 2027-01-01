@@ -159,6 +159,33 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(2));
     }
 
+    // The server fills such a column, and its value in the file is ignored whatever it holds.
+    [Test]
+    public void AValueForAComputedColumn_IsIgnored_WithAnOffsetOrACharacterTheColumnLacks([Values("Insert", "Insert/Update")] string mergeType, [Values] bool offset)
+    {
+        var (at, text) = Platform.GetBasePlatform() switch
+        {
+            Platform.SqlServer => ("\"DataType\": \"DATETIME2(0)\", \"ComputedExpression\": \"DATEADD(DAY, 1, [at])\"", "\"DataType\": \"VARCHAR(10)\", \"ComputedExpression\": \"CAST([id] AS VARCHAR(10))\""),
+            Platform.PostgreSQL => ("\"DataType\": \"TIMESTAMP(0)\", \"GenerationExpression\": \"at + '1 day'::interval\"", "\"DataType\": \"VARCHAR(10)\", \"GenerationExpression\": \"id::varchar\""),
+            _ => ("\"DataType\": \"DATETIME\", \"GenerationExpression\": \"`at` + INTERVAL 1 DAY\"", "\"DataType\": \"VARCHAR(10)\", \"CharacterSet\": \"latin1\", \"GenerationExpression\": \"CONCAT(`id`, 'x')\"")
+        };
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{DateTimeType}}", "Nullable": true },
+                { "Name": "c", {{at}}, "Nullable": true }, { "Name": "s", {{text}}, "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}" } }
+            """);
+        foreach (var id in new[] { 1, 2 })
+        {
+            WriteFile("", "row.tabledata", $"[ {{ \"id\": {id}, \"at\": \"2026-12-30T10:00:00\", {(offset ? "\"c\": \"2026-12-31T10:00:00+01:00\"" : "\"s\": \"\u041f\"")} }} ]");
+
+            Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty, $"before row {id}");
+            Deploy(deliverData: true);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE c = '2026-12-31T10:00:00'"), Is.EqualTo(id));
+        }
+    }
+
     // Two tables that reference each other are filled in two passes. Both files are read before the first, so neither table gets a row.
     [Test]
     public void AnOffset_ForATimeWithoutAZone_IsRefusedBeforeTheFirstOfTwoPasses()

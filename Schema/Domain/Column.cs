@@ -40,6 +40,8 @@ namespace Schema.Domain
 
         protected virtual bool IsDerivedColumn() => false;
 
+        bool IDeliverableColumn.IsFilledByServer => IsDerivedColumn();
+
         [JsonProperty(Order = 4)]
         public string Default { get; set; }
 
