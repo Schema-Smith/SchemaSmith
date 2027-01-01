@@ -957,6 +957,10 @@ BEGIN
         RAISE NOTICE '%', CASE WHEN p_WhatIf THEN '  WARNING: Would refuse foreign key ' ELSE '  Refused: foreign key ' END || fk_check."AuditName" ||
                           ' as declared: ' || fk_rows || ' row(s) would have no matching row in the referenced table once its columns change type' ||
                           CASE WHEN p_WhatIf THEN '' ELSE '; nothing was changed' END;
+        IF p_WhatIf THEN
+          INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+          VALUES (pg_backend_pid(), 'foreignKey', fk_check."AuditName", 'wouldFail', fk_rows || ' row(s) would have no matching row in the referenced table once its columns change type');
+        END IF;
       END IF;
     END LOOP;
     IF fk_refused > 0 AND NOT p_WhatIf THEN

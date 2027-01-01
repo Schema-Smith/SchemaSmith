@@ -112,6 +112,7 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
         if (!fits) Exec($"INSERT INTO {Qualified(Parent)} (id, k, d) VALUES (3, 'C', 1.21)");
         WriteTables(number: "DECIMAL(6,1)");
 
+        Assert.That(Deploy(whatIf: true).WouldFail(), fits ? Is.Empty : Does.Contain("index fcc_parent.uq_fcc_parent_d: 2 row(s) would share a value"));
         var run = Deploy(expectSuccess: fits);
 
         Assert.Multiple(() =>
@@ -160,6 +161,7 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
         Assert.Multiple(() =>
         {
             Assert.That(run.Log, Has.Some.Contains($"Would refuse foreign key `{Child}`.`{TextKey}` as declared: 1 row(s)"), Log(run));
+            Assert.That(run.WouldFail(), Does.Contain($"foreignKey {Child}.{TextKey}: 1 row(s) would have no matching row"));
             Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1));
             Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive));
         });
@@ -189,12 +191,14 @@ public abstract class ForeignKeyOnAChangingColumnSharedTests : ObjectScriptDeplo
             default: WriteTables(number: "DECIMAL(3,1)"); break;
         }
 
+        var preview = Deploy(whatIf: true);
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
         {
             Assert.That(run.Failure, Is.Not.Null, Log(run));
             Assert.That(run.Log, Has.Some.Contains(reason), Log(run));
+            Assert.That(preview.WouldFail(), Does.Contain(reason.Replace("`", "").Replace(" as declared", "")), "the preview's summary says so");
             Assert.That(ForeignKeyCount(TextKey), Is.EqualTo(1), "the key on k stays");
             Assert.That(ForeignKeyCount(NumberKey), Is.EqualTo(1), "the key on d stays");
             Assert.That(Collation(Child), Is.EqualTo(CaseInsensitive), "nothing was changed");

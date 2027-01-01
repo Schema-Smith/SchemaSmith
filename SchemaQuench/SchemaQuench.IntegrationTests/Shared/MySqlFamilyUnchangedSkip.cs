@@ -22,9 +22,12 @@ public static class MySqlFamilyUnchangedSkip
 
     public const string AlterViewByHand = "CREATE OR REPLACE VIEW `v_unchanged` AS select `x`, `w` from `unchanged_t`";
     public const string ChangedFunctionScript = "DROP FUNCTION IF EXISTS `f_unchanged`;\nDELIMITER //\nCREATE FUNCTION `f_unchanged`(a INT) RETURNS INT DETERMINISTIC RETURN a + 2 //\nDELIMITER ;\n";
+    public static readonly (string Script, string AlterTheSecond) TwoInOneBatch = (
+        "DROP FUNCTION IF EXISTS `f_unchanged`;\nDROP FUNCTION IF EXISTS `f_second`;\nDELIMITER //\nCREATE FUNCTION `f_unchanged`(a INT) RETURNS INT DETERMINISTIC RETURN a + 1;\nCREATE FUNCTION `f_second`() RETURNS INT DETERMINISTIC RETURN 1 //\nDELIMITER ;\n",
+        "DROP FUNCTION `f_second`\nCREATE FUNCTION `f_second`() RETURNS INT DETERMINISTIC RETURN 9");
     public static readonly string[] DropStatements =
     [
-        "DROP TRIGGER IF EXISTS `tr_unchanged`", "DROP VIEW IF EXISTS `v_unchanged`", "DROP FUNCTION IF EXISTS `f_unchanged`",
+        "DROP FUNCTION IF EXISTS `f_second`", "DROP TRIGGER IF EXISTS `tr_unchanged`", "DROP VIEW IF EXISTS `v_unchanged`", "DROP FUNCTION IF EXISTS `f_unchanged`",
         "DROP PROCEDURE IF EXISTS `p_unchanged`", "DROP TABLE IF EXISTS `unchanged_t`"
     ];
 }

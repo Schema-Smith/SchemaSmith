@@ -77,6 +77,7 @@ public abstract class RestoredKeyPreviewSharedTests : ObjectScriptDeployFixture
             Assert.That(preview.Failure, Is.Null, Log(preview));
             Assert.That(AboutTheRows(preview), Has.Length.EqualTo(1), Log(preview));
             Assert.That(AboutTheRows(preview).FirstOrDefault()?.Contains("The deploy would fail"), Is.EqualTo(deploy.Failure != null), Log(preview) + "\n" + Log(deploy));
+            Assert.That(preview.WouldFail(), deploy.Failure == null ? Is.Empty : Does.Match($"^foreignKey [^;]*{Child}[^;]*{Key}[^;]*: Stored rows have no matching row in [^;]*{Parent}[^;]*$"), "the summary says the same");
             // Nothing else holds a key the package does not declare, so MySQL and MariaDB put it back over the row.
             Assert.That(deploy.Failure != null, Is.EqualTo(keyDeclared || !MySqlFamily), Log(deploy));
         });
@@ -107,6 +108,7 @@ public abstract class RestoredKeyPreviewSharedTests : ObjectScriptDeployFixture
         {
             Assert.That(preview.Log, Has.Some.Contains(Key), Log(preview));
             Assert.That(AboutTheRows(preview), Is.Empty, Log(preview));
+            Assert.That(preview.WouldFail(), Is.Empty);
             Assert.That(deploy.Failure, Is.Null, Log(deploy));
             Assert.That(Count(KeyCountSql), Is.EqualTo(1));
         });
@@ -141,6 +143,7 @@ public abstract class RestoredKeyPreviewSharedTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(AboutTheRows(preview), Has.Length.EqualTo(1).And.None.Contains("The deploy would fail"), Log(preview));
+            Assert.That(preview.WouldFail(), Is.Empty);
             Assert.That(deploy.Failure, Is.Null, Log(deploy));
             Assert.That(Count(KeyCountSql), Is.EqualTo(1));
         });

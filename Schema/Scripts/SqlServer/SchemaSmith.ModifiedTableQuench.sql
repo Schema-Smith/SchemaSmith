@@ -1654,6 +1654,12 @@ BEGIN TRY
                                          @v_KeyCheckFinding + '; the column, its keys and its checks stay as they are'
         RAISERROR('%s', 10, 100, @v_KeyCheckMessage) WITH NOWAIT
         -- What stored rows decide only warns: a script of the package may correct them first.
+        IF @WhatIf = 1 AND @v_KeyCheckShape = 0
+          INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+          SELECT @@SPID, CASE WHEN @v_KeyCheckSubject LIKE 'unique index %' THEN 'index' WHEN @v_KeyCheckSubject LIKE 'foreign key %' THEN 'foreignKey'
+                              WHEN @v_KeyCheckSubject LIKE 'check constraint %' THEN 'constraint' ELSE 'column' END,
+                 LEFT(SUBSTRING(s.[Named], CHARINDEX('[', s.[Named]), 4000), 400), 'wouldFail', LEFT(CAST(@v_KeyCheckRows AS NVARCHAR(20)) + ' row(s)' + @v_KeyCheckFinding, 400)
+            FROM (SELECT [Named] = LEFT(@v_KeyCheckSubject, LEN(@v_KeyCheckSubject) - CASE WHEN RIGHT(@v_KeyCheckSubject, 9) = ' NOT NULL' THEN 21 ELSE 12 END)) s
         IF @WhatIf = 1 AND @v_KeyCheckShape = 1
           INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
           VALUES (@@SPID, 'foreignKey', LEFT(REPLACE(REPLACE(@v_KeyCheckSubject, 'foreign key ', ''), ' as declared', ''), 400), 'wouldRefuse', LTRIM(STUFF(@v_KeyCheckFinding, 1, CASE WHEN LEFT(@v_KeyCheckFinding, 1) IN (':', ',') THEN 1 ELSE 0 END, '')))

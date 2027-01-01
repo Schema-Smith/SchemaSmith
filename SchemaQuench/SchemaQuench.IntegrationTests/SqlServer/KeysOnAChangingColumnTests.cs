@@ -139,6 +139,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
         Deployed();
 
         WriteTables(new Shape(NNullable: false));
+        Assert.That(Deploy(whatIf: true).WouldFail(), Is.EqualTo($"column [dbo].[{Parent}].[n]: 1 row(s) hold NULL"));
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
@@ -156,6 +157,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
         Deployed();
 
         WriteTables(new Shape(KCollation: CaseSensitive));
+        Assert.That(Deploy(whatIf: true).WouldFail(), Is.EqualTo($"foreignKey [dbo].[{Child}].[fk_{Child}_p]: 1 row(s) have no matching row in [dbo].[{Parent}]"));
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>
@@ -365,6 +367,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(run.Log, Has.Some.Contains($"Would refuse unique index [dbo].[{Parent}].[ux_{Parent}_u] as declared: 2 row(s)"), Log(run));
+            Assert.That(run.WouldFail(), Is.EqualTo($"index [dbo].[{Parent}].[ux_{Parent}_u]: 2 row(s) share a key value"));
             Assert.That(ColumnType(Parent, "u"), Is.EqualTo($"varchar {CaseSensitive} NULL"), "nothing changed");
             Assert.That(IndexExists($"ux_{Parent}_u"), Is.True);
         });
@@ -448,6 +451,7 @@ public class KeysOnAChangingColumnTests : ObjectScriptDeployFixture
             Assert.Multiple(() =>
             {
                 Assert.That(run.Log, Has.Some.Contains($"Would refuse unique index [dbo].[{FtTable}].[ux_{FtTable}_key] as declared: 2 row(s)"), Log(run));
+                Assert.That(run.WouldFail(), Is.EqualTo($"index [dbo].[{FtTable}].[ux_{FtTable}_key]: 2 row(s) share a key value"));
                 Assert.That(FullTextKey(), Is.EqualTo($"ux_{FtTable}_key:id"), "nothing changed");
             });
         }

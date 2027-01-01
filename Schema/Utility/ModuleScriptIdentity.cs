@@ -30,6 +30,8 @@ public sealed class ModuleScriptIdentity
     public string Arguments { get; init; }
     /// <summary>True when the script creates a MariaDB package's body, on its own or after the specification.</summary>
     public bool CreatesPackageBody { get; init; }
+    /// <summary>What the same batch creates after this module. It counts for whether the script is unchanged, and for nothing else.</summary>
+    internal IReadOnlyList<ModuleScriptIdentity> Later { get; init; } = [];
 
     private const string SqlServerToken = @"(\[(?:[^\]]|\]\])+\]|""(?:[^""]|"""")+""|[\w$#@]+)";
     private const string PostgreSqlToken = @"(""(?:[^""]|"""")+""|[\w$]+)";
@@ -77,9 +79,30 @@ public sealed class ModuleScriptIdentity
             && SplitName(matches[0].Groups["name"].Value, basePlatform) is var (_, specification) && SplitName(matches[1].Groups["name"].Value, basePlatform) is var (_, body)
             && string.Equals(specification, body, StringComparison.OrdinalIgnoreCase))
             matches.RemoveAt(1);
-        if (matches.Count != 1) return null;
+        return matches.Count != 1 ? null : Of(matches[0], basePlatform, createsPackageBody, LaterIn(batches, matches[0], pattern, basePlatform));
+    }
 
-        var match = matches[0];
+    // The pattern takes a batch to its end, so a second CREATE in it is no second match.
+    private static List<ModuleScriptIdentity> LaterIn(IReadOnlyList<string> batches, Match first, Regex pattern, Platform basePlatform)
+    {
+        var later = new List<ModuleScriptIdentity>();
+        // A SQL Server module runs to the end of its batch, and each PostgreSQL statement is a batch of its own.
+        if (basePlatform != Platform.MySQL) return later;
+        var text = batches.Select(b => BlankLiteralsAndComments(b ?? "", mySqlFamily: true)).First(b => pattern.IsMatch(b));
+        for (var match = first; ;)
+        {
+            var end = EndOfDefinition(text, match, basePlatform);
+            // Where a body with a BEGIN ends cannot be told, but no stored program creates another one, only a view.
+            var bodyMayGoOn = end == text.Length;
+            match = pattern.Match(text, bodyMayGoOn ? match.Groups["rest"].Index : end);
+            while (match.Success && bodyMayGoOn && KindOf(match.Groups["kind"].Value) == ModuleKind.View) match = pattern.Match(text, match.Groups["rest"].Index);
+            if (!match.Success) return later;
+            if (KindOf(match.Groups["kind"].Value) is not (ModuleKind.Package or ModuleKind.PackageBody)) later.Add(Of(match, basePlatform, false, []));
+        }
+    }
+
+    private static ModuleScriptIdentity Of(Match match, Platform basePlatform, bool createsPackageBody, IReadOnlyList<ModuleScriptIdentity> later)
+    {
         var kind = KindOf(match.Groups["kind"].Value);
         var (schema, name) = SplitName(match.Groups["name"].Value, basePlatform);
         string tableSchema = null, tableName = null;
@@ -93,7 +116,7 @@ public sealed class ModuleScriptIdentity
 
         return new ModuleScriptIdentity { Kind = kind, Schema = schema, Name = name, TableSchema = tableSchema, TableName = tableName,
             Arguments = kind is ModuleKind.Function or ModuleKind.Procedure ? ArgumentList(match.Groups["rest"].Value) : null,
-            CreatesPackageBody = createsPackageBody };
+            CreatesPackageBody = createsPackageBody, Later = later };
     }
 
     /// <summary>The CREATE statements of a batch: the kind each creates, and where the object's own name stands.</summary>

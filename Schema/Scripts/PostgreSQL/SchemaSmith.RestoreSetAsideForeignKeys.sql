@@ -200,6 +200,8 @@ BEGIN
             RAISE NOTICE 'WARNING: The deploy would put back foreign key %.%, not validated, over stored rows that have no matching row in %. Correct them. To find them: SELECT c.*%;', v_Child, quote_ident(v_Key."KeyName"), v_Parent, v_From;
           ELSIF v_Breaks THEN
             RAISE NOTICE 'WARNING: The deploy would fail. Foreign key %.% cannot go back over stored rows that have no matching row in %. Correct them. To find them: SELECT c.*%;', v_Child, quote_ident(v_Key."KeyName"), v_Parent, v_From;
+            INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType", "Detail")
+            VALUES (pg_backend_pid(), 'foreignKey', v_Key."ChildSchema" || '.' || v_Key."ChildTable" || '.' || v_Key."KeyName", 'wouldFail', 'Stored rows have no matching row in ' || v_Parent);
           END IF;
         END IF;
       ELSE

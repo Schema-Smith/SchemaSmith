@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Schema.DataAccess;
 
 namespace Schema.UnitTests.DataAccess;
@@ -142,4 +143,29 @@ public class SqlHelpersTests
 
         Assert.That(batches, Has.Count.EqualTo(2));
     }
+
+    // DataTongs writes all rows of a table on one line. Each quote used to copy the rest of that line.
+    [Test]
+    public void SplitIntoBatches_AVeryLongLine_IsReadWithoutCopyingItsRestAtEveryQuote()
+    {
+        var script = "SELECT N'[" + string.Concat(Enumerable.Repeat("{\"n\":\"it''s [one] /* row */ -- of many\"},", 4000)) + "]'\nGO\nSELECT 2";
+        SqlHelpers.SplitIntoBatches(script);
+        var before = GC.GetAllocatedBytesForCurrentThread();
+
+        var batches = SqlHelpers.SplitIntoBatches(script);
+
+        Assert.That(batches, Has.Count.EqualTo(2));
+        Assert.That(GC.GetAllocatedBytesForCurrentThread() - before, Is.LessThan(40L * script.Length), "bytes allocated");
+    }
+
+    [TestCase("SELECT 'a\nb' GO\nSELECT 2", 2)]
+    [TestCase("SELECT 1 /* a\nb */ go -- it's\nSELECT 2", 2)]
+    [TestCase("SELECT 1 AS [a]]\n] GO\nSELECT 2", 2)]
+    [TestCase("SELECT 1 AS [a]]\nGO\nb]", 1)]
+    [TestCase("SELECT 1 - 2 / 3\nGO\nSELECT 2", 2)]
+    [TestCase("SELECT 'a--\nGO\n/*'", 1)]
+    [TestCase("SELECT 1 /* it's [ \"\nGO */\n\tGO \nSELECT 2", 2)]
+    [TestCase("SELECT 1 -\nGO -\nSELECT 2", 1)]
+    public void SplitIntoBatches_ATerminatorIsRead_WhereTheLineStandsOutsideStringsNamesAndComments(string script, int batches) =>
+        Assert.That(SqlHelpers.SplitIntoBatches(script), Has.Count.EqualTo(batches));
 }

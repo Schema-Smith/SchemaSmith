@@ -17,6 +17,7 @@ public class ForeignKeyRefusalTests : ForeignKeyRefusalMySqlFamilySharedTests
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string ConfigPrefix => "MySQL";
     protected override string ProductName => "ForeignKeyRefusalProduct";
+    protected override bool TakesAKeyColumnChangeOnline => false;
 
     protected override string NonStandardKeyIgnoreReason =>
         IsOn(ServerNonStandardKeySetting()) ? null : "This server takes a key on a non-unique index (restrict_fk_on_non_standard_key arrived on in MySQL 8.4).";

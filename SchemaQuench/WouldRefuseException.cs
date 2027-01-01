@@ -11,6 +11,9 @@ internal sealed class WouldRefuseException(string message, bool destructive) : S
 {
     public const string Action = "wouldRefuse";
 
+    /// <summary>A change stored rows would make the deploy refuse. Only a warning: a script of the package may correct them first.</summary>
+    public const string FailsAction = "wouldFail";
+
     public bool Destructive => destructive;
 
     /// <summary>The refusals among one target's audit rows, or null when there are none.</summary>

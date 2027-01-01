@@ -17,6 +17,7 @@ public class ForeignKeyRefusalTests : ForeignKeyRefusalMySqlFamilySharedTests
     protected override string MainConnectionString => FixtureSetup.GetMainDbConnectionString();
     protected override string ConfigPrefix => "MariaDB";
     protected override string ProductName => "ForeignKeyRefusalProduct";
+    protected override bool TakesAKeyColumnChangeOnline => Count("SELECT SchemaSmith_ServerVersionNum()") >= 1102;
 
     protected override string NonStandardKeyIgnoreReason => "MariaDB takes a key on any index that begins with its columns.";
 }

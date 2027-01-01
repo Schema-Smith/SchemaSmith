@@ -4745,16 +4745,20 @@ ORDER BY po.ObjectName"
             }
             string reason;
             if (!stamped)
-                reason = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity) == null ? ModuleRunReason.Missing : ModuleRunReason.NotStamped;
+                reason = ModuleDefinitionReader.ReadAll(destCmd, _product.Platform, identity) == null ? ModuleRunReason.Missing : ModuleRunReason.NotStamped;
             else if (storedText != textHash)
                 reason = script.Batches.Any(b => TokenHelper.GetTokensFromString(b).Count > 0) ? ModuleRunReason.UnresolvedToken : ModuleRunReason.ScriptChanged;
             else if (identity.Kind == ModuleKind.View && NamesAChangedTable(script))
                 reason = ModuleRunReason.TableChanged;
             else
             {
-                var rendering = ModuleDefinitionReader.Read(destCmd, _product.Platform, identity);
+                var rendering = ModuleDefinitionReader.ReadAll(destCmd, _product.Platform, identity);
                 unchanged = rendering != null && Sha256(rendering) == storedDefinition;
                 reason = unchanged ? null : rendering == null ? ModuleRunReason.Missing : ModuleRunReason.ServerChanged;
+                // A release up to 2026.12.0 stamped the first module of a batch only, which says nothing about the others.
+                if (reason == ModuleRunReason.ServerChanged && identity.Later.Count > 0
+                    && Sha256(ModuleDefinitionReader.Read(destCmd, _product.Platform, identity) ?? "") == storedDefinition)
+                    (stamped, reason) = (false, ModuleRunReason.NotStamped);
             }
             return new ScriptStampProbe(pathHash, scriptPath, textHash, identity, unchanged, stamped, reason);
         }
@@ -4791,7 +4795,7 @@ ORDER BY po.ObjectName"
     {
         try
         {
-            var rendering = ModuleDefinitionReader.Read(destCmd, _product.Platform, stamp.Identity);
+            var rendering = ModuleDefinitionReader.ReadAll(destCmd, _product.Platform, stamp.Identity);
             destCmd.CommandText = $"DELETE FROM {ScriptStampTable} {StampFilter(stamp.PathHash)}";
             destCmd.ExecuteNonQuery();
             if (rendering == null) return;
@@ -5682,7 +5686,7 @@ ORDER BY po.ObjectName"
         if (probe == null && NeverStamped(script, slot)) return;
         var state = probe == null ? DriftModuleState.Unverifiable
             : probe.Stamped ? DriftModuleState.WouldApply
-            : ModuleDefinitionReader.Read(destCmd, _product.Platform, probe.Identity) == null ? DriftModuleState.Missing
+            : ModuleDefinitionReader.ReadAll(destCmd, _product.Platform, probe.Identity) == null ? DriftModuleState.Missing
             : DriftModuleState.Unverifiable;
         DriftCapture.RecordModule(AuditTarget, GetPackageScriptPath(script.LogPath), state, RunReason(script, slot, probe));
     }

@@ -62,6 +62,7 @@ BEGIN TRY
 
   -- A preview created nothing, so a table or key this run would add is read from the declaration.
   IF @WhatIf = 1
+  BEGIN
     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
     SELECT DISTINCT @@SPID, 'column', c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName], 'wouldRefuse',
            'a FILESTREAM column needs a NOT NULL UNIQUEIDENTIFIER ROWGUIDCOL column on its table, alone in a primary key or unique constraint'
@@ -77,6 +78,13 @@ BEGIN TRY
                           AND op.[IsRowGuidCol] = 1 AND ISNULL(g.[Nullable], 0) = 0
                           AND (i.[PrimaryKey] = 1 OR i.[UniqueConstraint] = 1)
                           AND SchemaSmith.fn_StripBracketWrapping(RTRIM(REPLACE(REPLACE(i.[IndexColumns], ' DESC', ''), ' ASC', ''))) = SchemaSmith.fn_StripBracketWrapping(g.[ColumnName]))
+    DECLARE @v_Refused NVARCHAR(MAX) =
+      STUFF((SELECT ', ' + a.[ObjectName] FROM SchemaSmith.ChangeAudit a WITH (NOLOCK)
+              WHERE a.[SessionId] = @@SPID AND a.[ActionType] = 'wouldRefuse' AND a.[Detail] LIKE 'a FILESTREAM column needs%'
+              ORDER BY a.[ObjectName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+    IF @v_Refused IS NOT NULL
+      RAISERROR('  WARNING: Would refuse %s: a FILESTREAM column needs a NOT NULL UNIQUEIDENTIFIER ROWGUIDCOL column on its table, alone in a primary key or unique constraint', 10, 100, @v_Refused) WITH NOWAIT
+  END
   IF @v_Missing IS NOT NULL AND @WhatIf = 0
     RAISERROR('FILESTREAM column(s) declared on table(s) with no usable ROWGUIDCOL: %s. SQL Server requires a NOT NULL UNIQUEIDENTIFIER column with ROWGUIDCOL that is covered by a single-column PRIMARY KEY or UNIQUE CONSTRAINT. A unique INDEX does NOT satisfy this - declare the index entry with "UniqueConstraint": true (or "PrimaryKey": true) rather than "Unique": true. Declare the ROWGUIDCOL column itself as part of its DataType - "DataType": "UNIQUEIDENTIFIER ROWGUIDCOL" - the same way IDENTITY is declared. SchemaSmith does not add the column for you: one it invented would appear in no package and vanish on the next extract-redeploy round trip.', 16, 1, @v_Missing)
 

@@ -1146,19 +1146,20 @@ BEGIN
         END IF;
         IF @ss_fkc_count > 0 THEN
             SET @ss_fkc_refused := @ss_fkc_refused + 1;
+            SET @ss_fkc_why := CASE @ss_fkc_kind
+                                    WHEN 'orphans' THEN CONCAT(@ss_fkc_count, ' row(s) would have no matching row in the referenced table')
+                                    WHEN 'unique' THEN CONCAT(@ss_fkc_count, ' row(s) would share a value once its columns change')
+                                    WHEN 'nulls' THEN CONCAT(@ss_fkc_count, ' row(s) hold NULL, which NOT NULL refuses')
+                                    WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
+                                    ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse ', '  Refused: '), @ss_fkc_label, ' as declared: ',
-                                            CASE @ss_fkc_kind
-                                                 WHEN 'orphans' THEN CONCAT(@ss_fkc_count, ' row(s) would have no matching row in the referenced table')
-                                                 WHEN 'unique' THEN CONCAT(@ss_fkc_count, ' row(s) would share a value once its columns change')
-                                                 WHEN 'nulls' THEN CONCAT(@ss_fkc_count, ' row(s) hold NULL, which NOT NULL refuses')
-                                                 WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
-                                                 ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END,
+            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse ', '  Refused: '), @ss_fkc_label, ' as declared: ', @ss_fkc_why,
                                             IF(p_WhatIf = 1, '', '; nothing was changed')));
             -- What stored rows decide only warns: a script of the package may correct them first.
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
-            SELECT CONNECTION_ID(), 'foreignKey', REPLACE(SUBSTRING(@ss_fkc_label, CHAR_LENGTH('foreign key ') + 1), '`', ''), 'wouldRefuse', CONCAT(@ss_fkc_detail, ', and the two sides of a key must match')
-              FROM (SELECT 1) one WHERE p_WhatIf = 1 AND @ss_fkc_kind = 'collation';
+            SELECT CONNECTION_ID(), CASE WHEN @ss_fkc_kind = 'unique' THEN 'index' WHEN @ss_fkc_kind IN ('nulls', 'fit') THEN 'column' ELSE 'foreignKey' END,
+                   REPLACE(SUBSTRING(@ss_fkc_label, LOCATE('`', @ss_fkc_label)), '`', ''), IF(@ss_fkc_kind = 'collation', 'wouldRefuse', 'wouldFail'), LEFT(@ss_fkc_why, 400)
+              FROM (SELECT 1) one WHERE p_WhatIf = 1;
         END IF;
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FkChangeChecks WHERE RowId > @ss_fkc_id) INTO @ss_fkc_id;
     END WHILE;
@@ -1819,27 +1820,109 @@ BEGIN
     -- Both directions are collected -- the FK declared ON the column and the FK POINTING AT it -- since
     -- MySQL requires the two sides' collations to match. Restoration is the foreign-key phase's job, which
     -- runs after: the same division of labour the drop-column path relies on. Each is recorded as a table rebuild records
-    -- its keys, so a deploy that fails before that phase puts it back. WhatIf only logs.
-    IF p_WhatIf = 0 THEN
-        BEGIN
-            DECLARE v_ColCollFkDone INT DEFAULT FALSE;
-            DECLARE v_ColCollFkSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-            DECLARE v_ColCollFkTable VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
-            DECLARE v_ColCollFkName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
-            DECLARE cur_ColCollFks CURSOR FOR
-                SELECT TableName, ConstraintName, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci,
-                              '`.`', SchemaSmith_EscapeBackticks(TableName), '` DROP FOREIGN KEY `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
-                  FROM _SchemaSmith_ColumnCollationFKsToDrop;
-            DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_ColCollFkDone = TRUE;
+    -- its keys, so a deploy that fails before that phase puts it back. A preview
+    -- drops nothing and says what the deploy would refuse.
+    BEGIN
+        DECLARE v_ColCollFkDone INT DEFAULT FALSE;
+        DECLARE v_ColCollFkSql TEXT CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
+        DECLARE v_ColCollFkTable VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+        DECLARE v_ColCollFkName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_bin;
+        DECLARE cur_ColCollFks CURSOR FOR
+            SELECT TableName, ConstraintName, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci,
+                          '`.`', SchemaSmith_EscapeBackticks(TableName), '` DROP FOREIGN KEY `', SchemaSmith_EscapeBackticks(ConstraintName), '`')
+              FROM _SchemaSmith_ColumnCollationFKsToDrop;
+        DECLARE CONTINUE HANDLER FOR NOT FOUND SET v_ColCollFkDone = TRUE;
 
-            DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColumnCollationFKsToDrop;
-            CREATE TEMPORARY TABLE _SchemaSmith_ColumnCollationFKsToDrop (
-                TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
-                ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
-                PRIMARY KEY (TableName, ConstraintName)
-            ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+        DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColumnCollationFKsToDrop;
+        CREATE TEMPORARY TABLE _SchemaSmith_ColumnCollationFKsToDrop (
+            TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            ConstraintName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            PRIMARY KEY (TableName, ConstraintName)
+        ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
-            -- FKs declared ON a column whose collation is changing.
+        -- FKs declared ON a column whose collation is changing.
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
+        SELECT DISTINCT CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                        CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
+          FROM _SchemaSmith_Columns c
+          INNER JOIN _SchemaSmith_CatColumns isc
+              ON isc.TableKey = c.TableKey
+              AND isc.ColumnKey = c.ColumnKey
+          INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+              ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+              AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
+              AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey
+              AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+         WHERE c.NewColumn = 0
+           AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                -- A character set declared without a collation is the same change, as STEP 3 compares it.
+                OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                    AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                        != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
+                -- unless the engine makes it under the key and keeps it.
+                OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                    AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0));
+
+        -- A table another session's DDL held, and whose keys were not read (no PROCESS), may have one into a column
+        -- changed here: settle it first.
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
+                     INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+             WHERE c.NewColumn = 0
+               AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                    -- A character set declared without a collation is the same change, as STEP 3 compares it.
+                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                    -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
+                    -- unless the engine makes it under the key and keeps it.
+                    OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
+            -- With checks off the engine makes the change over a key it was not shown, so the keys are read first.
+            IF @@SESSION.foreign_key_checks = 0 THEN
+                CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
+            ELSEIF p_WhatIf = 1 THEN
+                -- A preview runs no statement for the engine to refuse, so it says what it did not check.
+                CALL SchemaSmith_NoteDeferredSkips('a column type or collation change');
+            ELSE
+                SET v_DeferredAction = 'a column type or collation change';
+            END IF;
+        END IF;
+        -- And FKs POINTING AT one. Separate INSERT for the same optimizer reason as the table-level twin.
+        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
+        INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
+        SELECT DISTINCT CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
+                        CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
+          FROM _SchemaSmith_Columns c
+          INNER JOIN _SchemaSmith_CatColumns isc
+              ON isc.TableKey = c.TableKey
+              AND isc.ColumnKey = c.ColumnKey
+          INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+              ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+              AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey
+              AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey
+         WHERE c.NewColumn = 0
+           AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
+                -- A character set declared without a collation is the same change, as STEP 3 compares it.
+                OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
+                    AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
+                        != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
+                -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
+                -- unless the engine makes it under the key and keeps it.
+                OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
+                    AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0));
+
+        -- MDEV-35630 (MA-055): MariaDB refuses to widen a column that follows a STORED generated column while any
+        -- foreign key is declared on the table, naming that key (1832), even one on an unrelated column. Not seen
+        -- on 10.2/10.3; fixed in 10.11.19, 11.4.13, 11.8.9 and 12.3.3, and never in the series between them.
+        IF VERSION() LIKE '%MariaDB%'
+           AND SchemaSmith_ServerVersionPatchNum() >= 100400
+           AND NOT (SchemaSmith_ServerVersionPatchNum() >= 120303
+                    OR SchemaSmith_ServerVersionPatchNum() BETWEEN 110809 AND 119999
+                    OR SchemaSmith_ServerVersionPatchNum() BETWEEN 110413 AND 110499
+                    OR SchemaSmith_ServerVersionPatchNum() BETWEEN 101119 AND 101199) THEN
             CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
             INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
             SELECT DISTINCT CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
@@ -1848,157 +1931,95 @@ BEGIN
               INNER JOIN _SchemaSmith_CatColumns isc
                   ON isc.TableKey = c.TableKey
                   AND isc.ColumnKey = c.ColumnKey
+              INNER JOIN INFORMATION_SCHEMA.COLUMNS gen
+                  ON gen.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR gen.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(gen.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR gen.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                  AND SchemaSmith_IdentifierKey(gen.TABLE_NAME) = c.TableKey
+                  AND gen.ORDINAL_POSITION < isc.ORDINAL_POSITION
+                  AND gen.EXTRA LIKE '%STORED GENERATED%'
               INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
                   ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
                   AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
-                  AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey
                   AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
              WHERE c.NewColumn = 0
-               AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
-                    -- A character set declared without a collation is the same change, as STEP 3 compares it.
-                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
-                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
-                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
-                    -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
-                    -- unless the engine makes it under the key and keeps it.
-                    OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
-                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0));
+               AND SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1;
+        END IF;
 
-            -- A table another session's DDL held, and whose keys were not read (no PROCESS), may have one into a column
-            -- changed here: settle it first.
+        -- A rebuild before this step has taken the keys of its table with it; a preview made none.
+        IF p_WhatIf = 1 THEN
+            DELETE d FROM _SchemaSmith_ColumnCollationFKsToDrop d
+              JOIN _SchemaSmith_PreviewRebuilt r ON r.TableKey = SchemaSmith_IdentifierKey(d.TableName);
+        END IF;
+
+        -- OnlineApply REQUIRE: a key column's type or collation change rewrites the table on this engine (only MariaDB
+        -- 11.2+ copies without a lock, and widening a VARCHAR or VARBINARY is in place), so it is refused here, before
+        -- a key is dropped. Refused at the MODIFY instead, the drops had committed, and every rerun refused with the
+        -- keys gone.
+        IF EXISTS (SELECT 1 FROM _SchemaSmith_ColumnCollationFKsToDrop)
+           AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1102) THEN
             CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-            IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
-                         INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
-                 WHERE c.NewColumn = 0
-                   AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
-                        -- A character set declared without a collation is the same change, as STEP 3 compares it.
-                        OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
-                            AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
-                                != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
-                        -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
-                        -- unless the engine makes it under the key and keeps it.
-                        OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
-                            AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
-                -- With checks off the engine makes the change over a key it was not shown, so the keys are read first.
-                IF @@SESSION.foreign_key_checks = 0 THEN
-                    CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
-                ELSE
-                    SET v_DeferredAction = 'a column type or collation change';
-                END IF;
-            END IF;
-            -- And FKs POINTING AT one. Separate INSERT for the same optimizer reason as the table-level twin.
-            CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-            INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
-            SELECT DISTINCT CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                            CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
+            -- A scalar subquery, for the reason the undeclared-key check below gives.
+            SELECT (SELECT CONCAT(CONVERT(SchemaSmith_StripBacktickWrapping(c.TableName) USING utf8mb4), _utf8mb4'.',
+                                                   CONVERT(SchemaSmith_StripBacktickWrapping(c.ColumnName) USING utf8mb4))
               FROM _SchemaSmith_Columns c
-              INNER JOIN _SchemaSmith_CatColumns isc
-                  ON isc.TableKey = c.TableKey
-                  AND isc.ColumnKey = c.ColumnKey
-              INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                  ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-                  AND SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey
-                  AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey
+              INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName AND t.OnlineMode = 'REQUIRE'
+              INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
              WHERE c.NewColumn = 0
                AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
-                    -- A character set declared without a collation is the same change, as STEP 3 compares it.
-                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
-                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
-                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
-                    -- A type change is refused the same way (MA-054), and a widened key pair changes both sides --
-                    -- unless the engine makes it under the key and keeps it.
                     OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
-                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0));
-
-            -- MDEV-35630 (MA-055): MariaDB refuses to widen a column that follows a STORED generated column while any
-            -- foreign key is declared on the table, naming that key (1832), even one on an unrelated column. Not seen
-            -- on 10.2/10.3; fixed in 10.11.19, 11.4.13, 11.8.9 and 12.3.3, and never in the series between them.
-            IF VERSION() LIKE '%MariaDB%'
-               AND SchemaSmith_ServerVersionPatchNum() >= 100400
-               AND NOT (SchemaSmith_ServerVersionPatchNum() >= 120303
-                        OR SchemaSmith_ServerVersionPatchNum() BETWEEN 110809 AND 119999
-                        OR SchemaSmith_ServerVersionPatchNum() BETWEEN 110413 AND 110499
-                        OR SchemaSmith_ServerVersionPatchNum() BETWEEN 101119 AND 101199) THEN
-                CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-                INSERT IGNORE INTO _SchemaSmith_ColumnCollationFKsToDrop (TableName, ConstraintName)
-                SELECT DISTINCT CONVERT(kcu.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci,
-                                CONVERT(kcu.CONSTRAINT_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
-                  FROM _SchemaSmith_Columns c
-                  INNER JOIN _SchemaSmith_CatColumns isc
-                      ON isc.TableKey = c.TableKey
-                      AND isc.ColumnKey = c.ColumnKey
-                  INNER JOIN INFORMATION_SCHEMA.COLUMNS gen
-                      ON gen.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR gen.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(gen.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(gen.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR gen.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-                      AND SchemaSmith_IdentifierKey(gen.TABLE_NAME) = c.TableKey
-                      AND gen.ORDINAL_POSITION < isc.ORDINAL_POSITION
-                      AND gen.EXTRA LIKE '%STORED GENERATED%'
-                  INNER JOIN INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                      ON kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-                      AND SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey
-                      AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
-                 WHERE c.NewColumn = 0
-                   AND SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1;
-            END IF;
-
-            -- OnlineApply REQUIRE: a key column's type or collation change rewrites the table on this engine (only MariaDB
-            -- 11.2+ copies without a lock, and widening a VARCHAR or VARBINARY is in place), so it is refused here, before
-            -- a key is dropped. Refused at the MODIFY instead, the drops had committed, and every rerun refused with the
-            -- keys gone.
-            IF EXISTS (SELECT 1 FROM _SchemaSmith_ColumnCollationFKsToDrop)
-               AND NOT (VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1102) THEN
-                CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-                -- A scalar subquery, for the reason the undeclared-key check below gives.
-                SELECT (SELECT CONCAT(CONVERT(SchemaSmith_StripBacktickWrapping(c.TableName) USING utf8mb4), _utf8mb4'.',
-                                                       CONVERT(SchemaSmith_StripBacktickWrapping(c.ColumnName) USING utf8mb4))
-                  FROM _SchemaSmith_Columns c
-                  INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName AND t.OnlineMode = 'REQUIRE'
-                  INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
-                 WHERE c.NewColumn = 0
-                   AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
-                        OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
-                            AND NOT (SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) IN ('varchar', 'varbinary')
-                                     AND SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) = SUBSTRING_INDEX(LOWER(TRIM(c.CompareDataType)), '(', 1))))
-                   AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
-                                WHERE kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
-                                  AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
-                                  AND ((SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey)
-                                       OR (SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey)))
-                 ORDER BY c.TableName, c.ColumnName
-                 LIMIT 1) INTO @ss_online_refuse;
-                IF @ss_online_refuse IS NOT NULL THEN
-                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                    VALUES (CONNECTION_ID(), CONCAT('  OnlineApply is Require, and changing ', @ss_online_refuse,
-                                                    ' rewrites its table and needs its foreign keys dropped first; nothing was changed'));
+                        AND NOT (SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) IN ('varchar', 'varbinary')
+                                 AND SUBSTRING_INDEX(LOWER(isc.COLUMN_TYPE), '(', 1) = SUBSTRING_INDEX(LOWER(TRIM(c.CompareDataType)), '(', 1))))
+               AND EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE kcu
+                            WHERE kcu.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR kcu.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(kcu.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(kcu.TABLE_SCHEMA) = v_DbKey /*M! AND (@@lower_case_table_names = 2 OR kcu.TABLE_SCHEMA = CONVERT(v_DbKey USING utf8mb3)) */
+                              AND kcu.REFERENCED_TABLE_NAME IS NOT NULL
+                              AND ((SchemaSmith_IdentifierKey(kcu.TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.COLUMN_NAME) = c.ColumnKey)
+                                   OR (SchemaSmith_IdentifierKey(kcu.REFERENCED_TABLE_NAME) = c.TableKey AND SchemaSmith_NameKeyCI(kcu.REFERENCED_COLUMN_NAME) = c.ColumnKey)))
+             ORDER BY c.TableName, c.ColumnName
+             LIMIT 1) INTO @ss_online_refuse;
+            IF @ss_online_refuse IS NOT NULL THEN
+                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse: ', '  '), 'OnlineApply is Require, and changing ', @ss_online_refuse,
+                                                ' rewrites its table and needs its foreign keys dropped first', IF(p_WhatIf = 1, '', '; nothing was changed')));
+                IF p_WhatIf = 1 THEN
+                    INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                    VALUES (CONNECTION_ID(), 'column', @ss_online_refuse, 'wouldRefuse', 'OnlineApply is Require, and the change rewrites the table and needs its foreign keys dropped first');
+                ELSE
                     SET @ss_online_msg = LEFT(CONCAT('OnlineApply is Require: ', @ss_online_refuse, ' cannot change online (the line above says why)'), 128);
                     SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = @ss_online_msg;
                 END IF;
             END IF;
+        END IF;
 
-            -- The foreign-key phase puts back only the keys the package declares, so a key it does not declare (another
-            -- product's, or one made by hand) was dropped here and never restored. The deploy stops, naming it, before
-            -- anything is dropped, as it does on the other engines.
-            -- Scalar subqueries, not SELECT ... INTO: no row would raise NOT FOUND, which the cursor's handler in this block
-            -- takes as the end of the drop loop. Not one aggregate either: 5.7 refuses MIN over a CONCAT of these columns.
-            SELECT (SELECT d.TableName FROM _SchemaSmith_ColumnCollationFKsToDrop d
-                                            WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
-                                                               WHERE f.TableKey = SchemaSmith_IdentifierKey(d.TableName)
-                                                                 AND f.KeyNameKey = SchemaSmith_NameKeyCI(d.ConstraintName))
-                                            ORDER BY d.TableName, d.ConstraintName LIMIT 1) INTO @ss_undeclared_fk_table;
-            SELECT (SELECT d.ConstraintName FROM _SchemaSmith_ColumnCollationFKsToDrop d
-                                           WHERE d.TableName = @ss_undeclared_fk_table
-                                             AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
-                                                              WHERE f.TableKey = SchemaSmith_IdentifierKey(d.TableName)
-                                                                AND f.KeyNameKey = SchemaSmith_NameKeyCI(d.ConstraintName))
-                                           ORDER BY d.ConstraintName LIMIT 1) INTO @ss_undeclared_fk_name;
-            SET @ss_undeclared_fk = IF(@ss_undeclared_fk_table IS NULL, NULL, CONCAT(@ss_undeclared_fk_table, '.', @ss_undeclared_fk_name));
-            IF @ss_undeclared_fk IS NOT NULL THEN
-                INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-                VALUES (CONNECTION_ID(), CONCAT('  Foreign key ', @ss_undeclared_fk, ' blocks a column type or collation change and is not in the package,',
-                                                ' so it would be dropped and not put back. Declare it in the package, or drop it before the deploy.'));
+        -- The foreign-key phase puts back only the keys the package declares, so a key it does not declare (another
+        -- product's, or one made by hand) was dropped here and never restored. The deploy stops, naming it, before
+        -- anything is dropped, as it does on the other engines.
+        -- Scalar subqueries, not SELECT ... INTO: no row would raise NOT FOUND, which the cursor's handler in this block
+        -- takes as the end of the drop loop. Not one aggregate either: 5.7 refuses MIN over a CONCAT of these columns.
+        SELECT (SELECT d.TableName FROM _SchemaSmith_ColumnCollationFKsToDrop d
+                                        WHERE NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                                                           WHERE f.TableKey = SchemaSmith_IdentifierKey(d.TableName)
+                                                             AND f.KeyNameKey = SchemaSmith_NameKeyCI(d.ConstraintName))
+                                        ORDER BY d.TableName, d.ConstraintName LIMIT 1) INTO @ss_undeclared_fk_table;
+        SELECT (SELECT d.ConstraintName FROM _SchemaSmith_ColumnCollationFKsToDrop d
+                                       WHERE d.TableName = @ss_undeclared_fk_table
+                                         AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                                                          WHERE f.TableKey = SchemaSmith_IdentifierKey(d.TableName)
+                                                            AND f.KeyNameKey = SchemaSmith_NameKeyCI(d.ConstraintName))
+                                       ORDER BY d.ConstraintName LIMIT 1) INTO @ss_undeclared_fk_name;
+        SET @ss_undeclared_fk = IF(@ss_undeclared_fk_table IS NULL, NULL, CONCAT(@ss_undeclared_fk_table, '.', @ss_undeclared_fk_name));
+        IF @ss_undeclared_fk IS NOT NULL THEN
+            INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse: foreign key ', '  Foreign key '), @ss_undeclared_fk, ' blocks a column type or collation change and is not in the package,',
+                                            ' so it would be dropped and not put back. Declare it in the package, or drop it before the deploy.'));
+            IF p_WhatIf = 1 THEN
+                INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                VALUES (CONNECTION_ID(), 'foreignKey', @ss_undeclared_fk, 'wouldRefuse', 'It blocks a column type or collation change and is not in the package, so it would be dropped and not put back');
+            ELSE
                 SET @ss_msg = LEFT(CONCAT('Foreign key ', @ss_undeclared_fk, ' blocks a column change and is not in the package'), 128);
                 SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = @ss_msg;
             END IF;
+        END IF;
 
+        IF p_WhatIf = 0 THEN
             OPEN cur_ColCollFks;
             column_collation_fk_loop: LOOP
                 FETCH cur_ColCollFks INTO v_ColCollFkTable, v_ColCollFkName, v_ColCollFkSql;
@@ -2008,27 +2029,8 @@ BEGIN
                 CALL SchemaSmith_SetAsideForeignKey(p_DatabaseName, v_ColCollFkTable, v_ColCollFkName, v_ColCollFkSql);
             END LOOP;
             CLOSE cur_ColCollFks;
-        END;
-    ELSE
-        -- A preview runs no statement for the engine to refuse, so it says what it did not check: a key from a held table
-        -- it could not read, into a column whose type or collation changes here.
-        CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
-        IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns c
-                     INNER JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
-             WHERE c.NewColumn = 0
-               AND ((c.Collation IS NOT NULL AND isc.COLLATION_NAME != c.Collation)
-                    OR (c.CharacterSet IS NOT NULL AND TRIM(c.CharacterSet) != '' AND isc.CHARACTER_SET_NAME IS NOT NULL
-                        AND CAST(IF(LOWER(TRIM(isc.CHARACTER_SET_NAME)) = 'utf8', 'utf8mb3', LOWER(TRIM(isc.CHARACTER_SET_NAME))) AS BINARY)
-                            != CAST(IF(LOWER(TRIM(c.CharacterSet)) = 'utf8', 'utf8mb3', LOWER(TRIM(c.CharacterSet))) AS BINARY))
-                    OR (SchemaSmith_ColumnTypeDiffers(isc.COLUMN_TYPE, c.CompareDataType) = 1
-                        AND SchemaSmith_TypeChangeKeepsForeignKey(isc.COLUMN_TYPE, c.CompareDataType, isc.CHARACTER_SET_NAME, c.CharacterSet) = 0))) THEN
-            IF @@SESSION.foreign_key_checks = 0 THEN
-                CALL SchemaSmith_ResolveDeferredSkips(p_DatabaseName, 'a column type or collation change');
-            ELSE
-                CALL SchemaSmith_NoteDeferredSkips('a column type or collation change');
-            END IF;
         END IF;
-    END IF;
+    END;
 
     -- =======================
     -- STEP 3: COLUMN MODIFICATIONS (excludes generated status changes)
