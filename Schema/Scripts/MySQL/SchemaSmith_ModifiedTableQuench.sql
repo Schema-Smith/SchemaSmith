@@ -3116,6 +3116,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         CREATE TEMPORARY TABLE _SchemaSmith_GenColsToDrop (
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
             ColumnName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+            Pass INT NOT NULL DEFAULT 0,
             PRIMARY KEY (TableName, ColumnName)
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
@@ -3148,13 +3149,28 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             AND isc.ColumnKey = ctd.ColumnKey
         WHERE isc.GENERATION_EXPRESSION IS NOT NULL
           AND isc.GENERATION_EXPRESSION != '';
+        -- MySQL 5.7 and early 8.0 refuse a statement that drops a column together with the generated column that reads it
+        -- (3108). A column that another one reads goes in a later statement of its own, the last in the table first: a
+        -- generated column reads only those before it.
+        UPDATE _SchemaSmith_GenColsToDrop g
+           SET g.Pass = 1
+         WHERE EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns reader
+                        WHERE reader.TableKey = SchemaSmith_IdentifierKey(g.TableName)
+                          AND reader.ColumnKey <> SchemaSmith_NameKeyCI(g.ColumnName)
+                          AND LOCATE(CONCAT('`', SchemaSmith_EscapeBackticks(g.ColumnName), '`') COLLATE utf8mb4_general_ci, CONVERT(reader.GENERATION_EXPRESSION USING utf8mb4) COLLATE utf8mb4_general_ci) > 0);
+        UPDATE _SchemaSmith_GenColsToDrop g
+           SET g.Pass = 10000 - (SELECT self.ORDINAL_POSITION FROM _SchemaSmith_CatColumns self
+                                  WHERE self.TableKey = SchemaSmith_IdentifierKey(g.TableName)
+                                    AND self.ColumnKey = SchemaSmith_NameKeyCI(g.ColumnName))
+         WHERE g.Pass = 1;
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Drop generated column: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName),
                       '` DROP COLUMN `', SchemaSmith_EscapeBackticks(ColumnName), '`')
-        FROM _SchemaSmith_GenColsToDrop;
+        FROM _SchemaSmith_GenColsToDrop
+        ORDER BY TableName, Pass, ColumnName;
 
-        -- Materialize: fold each table's generated-column drops into one multi-clause ALTER, then drain.
+        -- Materialize: fold each table's generated-column drops into one multi-clause ALTER per pass, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenColDropStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_GenColDropStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -3162,7 +3178,8 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName), '` ',
                       GROUP_CONCAT(CONCAT('DROP COLUMN `', SchemaSmith_EscapeBackticks(ColumnName), '`') ORDER BY ColumnName SEPARATOR ', '))
         FROM _SchemaSmith_GenColsToDrop
-        GROUP BY TableName;
+        GROUP BY TableName, Pass
+        ORDER BY TableName, Pass;
 
         IF p_WhatIf = 0 THEN
             SELECT (SELECT MIN(RowId) FROM _SchemaSmith_GenColDropStmts) INTO @v_gencol_id;
