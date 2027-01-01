@@ -128,6 +128,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "MariaDB: a column that holds both `0` and `NULL` no longer becomes `AUTO_INCREMENT`",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "SQL Server: replacing a column under a security policy needs the right to alter the policy",
       "packageFormat": false
     },

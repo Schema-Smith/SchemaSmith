@@ -2648,7 +2648,8 @@ BEGIN
         CREATE TEMPORARY TABLE _SchemaSmith_ModifyColStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT,
                                                             TableName VARCHAR(128) COLLATE utf8mb4_bin DEFAULT NULL,
                                                             OnlineMode VARCHAR(8) NOT NULL DEFAULT 'OFF',
-                                                            CopyRows TINYINT NOT NULL DEFAULT 0)
+                                                            CopyRows TINYINT NOT NULL DEFAULT 0,
+                                                            NumberedColumn TEXT)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         -- The same-named table-level check goes with the MODIFY, or first (a lower RowId) where STEP 3.5 replaces the
         -- column: from MariaDB 11.4.13 / 13.0.2 the column's own check is refused with it in place (1826), and below
@@ -2671,12 +2672,13 @@ BEGIN
         WHERE t.NewTable = 0 AND c.NewColumn = 0 AND c.CompareCheckExpression IS NOT NULL AND mo.DropChecks IS NULL;
         CALL SchemaSmith_SnapshotQuenchColumns(p_DatabaseName);
         CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
-        INSERT INTO _SchemaSmith_ModifyColStmts (Stmt, TableName, OnlineMode, CopyRows)
+        INSERT INTO _SchemaSmith_ModifyColStmts (Stmt, TableName, OnlineMode, CopyRows, NumberedColumn)
         SELECT CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', c.TableName, ' ',
                       COALESCE(MAX(mo.DropChecks), ''),
                       GROUP_CONCAT(CONCAT('MODIFY COLUMN ', c.ColumnScript) ORDER BY c.ColumnName SEPARATOR ', '),
                       IF(MAX(mo.CopyRows) = 1, ', ALGORITHM=COPY', '')),
-               SchemaSmith_StripBacktickWrapping(c.TableName), MAX(t.OnlineMode), COALESCE(MAX(mo.CopyRows), 0)
+               SchemaSmith_StripBacktickWrapping(c.TableName), MAX(t.OnlineMode), COALESCE(MAX(mo.CopyRows), 0),
+               MAX(IF(c.IsAutoIncrement = 1 AND isc.EXTRA NOT LIKE '%auto_increment%', CONCAT(c.TableName, ' WHERE ', c.ColumnName), NULL))
         FROM _SchemaSmith_Columns c
         INNER JOIN _SchemaSmith_Tables t ON t.TableName = c.TableName
         LEFT JOIN _SchemaSmith_ModifyOptions mo ON mo.TableName = c.TableName
@@ -2807,10 +2809,25 @@ BEGIN
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ModifyColStmts) INTO @v_modifycol_id;
         WHILE @v_modifycol_id IS NOT NULL DO
-            SELECT Stmt, OnlineMode, TableName, CopyRows INTO @exec_sql, @ss_online_mode, @ss_online_table, @ss_copy_rows FROM _SchemaSmith_ModifyColStmts WHERE RowId = @v_modifycol_id;
+            SELECT Stmt, OnlineMode, TableName, CopyRows, NumberedColumn INTO @exec_sql, @ss_online_mode, @ss_online_table, @ss_copy_rows, @ss_numbered FROM _SchemaSmith_ModifyColStmts WHERE RowId = @v_modifycol_id;
             -- Each table's statement is logged just before it runs, so its form line follows it.
             IF @ss_online_table IS NOT NULL THEN
                 INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), CONCAT('  Modify column: ', @exec_sql));
+            END IF;
+            -- Only where a 0 is stored: under the mode that keeps it, MariaDB turns a NULL into 0 and does not number it.
+            SET @ss_keep_zero = 0;
+            IF @ss_numbered IS NOT NULL THEN
+                SET @ss_numbered_name = REPLACE(@ss_numbered, ' WHERE ', '.');
+                SET @ss_numbered = CONCAT('(SELECT 1 FROM `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)), '`.', @ss_numbered);
+                SET @ss_numbered = CONCAT('SELECT EXISTS ', @ss_numbered, ' = 0), EXISTS ', @ss_numbered, ' IS NULL) INTO @ss_keep_zero, @ss_to_number');
+                PREPARE stmt FROM @ss_numbered;
+                EXECUTE stmt;
+                DEALLOCATE PREPARE stmt;
+                IF @ss_keep_zero = 1 AND @ss_to_number = 1 AND VERSION() LIKE '%MariaDB%' THEN
+                    INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+                    VALUES (CONNECTION_ID(), CONCAT('  ', @ss_numbered_name, ' becomes AUTO_INCREMENT and holds both 0 and NULL. MariaDB can keep the 0 or number the NULL rows, not both. The column stays as it was. Give those rows a value in a Before script.'));
+                    SIGNAL SQLSTATE 'HY000' SET MESSAGE_TEXT = 'A column that becomes AUTO_INCREMENT holds both 0 and NULL (the line above names it)';
+                END IF;
             END IF;
             CALL SchemaSmith_ExecuteOnline(@exec_sql, @ss_online_mode, 1, IF(@ss_copy_rows = 1, 2, 0), p_DatabaseName, @ss_online_table, @ss_online_form);
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)

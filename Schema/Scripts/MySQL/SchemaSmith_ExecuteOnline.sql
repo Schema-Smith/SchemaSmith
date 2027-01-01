@@ -34,6 +34,13 @@ BEGIN
     DECLARE v_copied TINYINT DEFAULT 0;
     SET p_Form = NULL;
 
+    -- A column that becomes AUTO_INCREMENT gives a stored 0 the next number unless this mode is set. A routine runs under
+    -- the mode it was created with, so it is set here and not by the caller; it ends with the routine.
+    IF @ss_keep_zero = 1 THEN
+        SET @ss_keep_zero = 0;
+        SET SESSION sql_mode = CONCAT(@@SESSION.sql_mode, ',NO_AUTO_VALUE_ON_ZERO');
+    END IF;
+
     IF COALESCE(p_Mode, 'OFF') = 'OFF' THEN
         SET @ss_online_sql = p_Sql;
         PREPARE ss_online_stmt FROM @ss_online_sql;
