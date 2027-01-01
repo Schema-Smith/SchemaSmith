@@ -4414,6 +4414,7 @@ SELECT mv.schemaname, mv.matviewname
             try
             {
                 command.CommandText = $"SHOW CREATE TABLE `{name.Replace("`", "``")}`";
+                using var wait = SourceLockTimeout.WaitWhole(command, _platform);
                 using var reader = command.ExecuteReader();
                 while (reader.Read()) { }
             }
@@ -4663,6 +4664,7 @@ UNION ALL SELECT 'SEQUENCE', CONVERT(TABLE_NAME USING utf8mb4), NULL FROM INFORM
     private (string Create, string SqlMode)? ShowCreate(IDbCommand command, string kind, string database, string name, string createColumn)
     {
         command.CommandText = $"SHOW CREATE {kind} `{database.Replace("`", "``")}`.`{name.Replace("`", "``")}`";
+        using var wait = SourceLockTimeout.WaitWhole(command, _platform);
         using var reader = command.ExecuteReader();
         if (!reader.Read()) return null;
         var create = reader.GetOrdinal(createColumn) is var c && !reader.IsDBNull(c) ? reader.GetString(c) : null;
@@ -4939,6 +4941,7 @@ SELECT TABLE_NAME, TABLE_COMMENT
 
             command.CommandText = $"SHOW CREATE SEQUENCE `{targetSchema.Replace("`", "``")}`.`{name.Replace("`", "``")}`";
             string createStatement;
+            using (SourceLockTimeout.WaitWhole(command, _platform))
             using (var reader = command.ExecuteReader())
             {
                 reader.Read();
@@ -5086,6 +5089,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
             {
                 try
                 {
+                    using var wait = SourceLockTimeout.WaitWhole(commandJson, _platform);
                     MySqlLivePlacement.Record(commandJson, tables.Where(t => !NotListedToCast(t.Table, t.Schema))
                         .Select(t => (MySqlReservedWords.Unquote(t.Table), (IReadOnlyCollection<string>)[MySqlReservedWords.Unquote(t.Table)])));
                 }
@@ -5182,6 +5186,7 @@ SELECT TABLE_SCHEMA, TABLE_NAME
                         if (mySqlTable.FullTextIndexes.Count > 0 || keyPartitioned || systemTime || vectorIndexed)
                         {
                             commandJson.CommandText = $"SHOW CREATE TABLE `{MySqlReservedWords.Unquote(schema).Replace("`", "``")}`.`{MySqlReservedWords.Unquote(table).Replace("`", "``")}`";
+                            using var wait = SourceLockTimeout.WaitWhole(commandJson, _platform);
                             using var createReader = commandJson.ExecuteReader();
                             if (createReader.Read())
                             {

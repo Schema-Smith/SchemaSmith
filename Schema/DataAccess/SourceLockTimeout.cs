@@ -1,10 +1,13 @@
 // Copyright (c) SchemaSmith Contributors. Licensed under the SSCL v2.0.
 
+using System;
 using System.Data;
+using System.Data.Common;
 using System.Globalization;
 using Microsoft.Extensions.Configuration;
 using Schema.Configuration;
 using Schema.Domain;
+using Schema.Isolators;
 using Schema.Utility;
 
 namespace Schema.DataAccess;
@@ -26,13 +29,41 @@ public static class SourceLockTimeout
         throw new RunFailedException($"{SettingsKeys.SourceLockTimeoutSeconds} is '{raw}'; it must be a whole number of seconds from 1 to 86400.");
     }
 
-    // An INFORMATION_SCHEMA read of a table another session's DDL holds waits out lock_wait_timeout twice on MariaDB and
-    // MySQL 5.7 (measured on MariaDB 11.4 and MySQL 5.7.44: 11 s at 5), where any other statement waits it once, and
-    // MySQL 8.0's does not wait at all. So the engine is given half, rounded up, and no read waits much past the setting.
-    public static int EngineSeconds(Platform platform, int seconds) =>
-        platform.GetBasePlatform() == Platform.MySQL ? (seconds + 1) / 2 : seconds;
+    /// <summary>
+    /// Sets it on an open extraction connection. An INFORMATION_SCHEMA read of a table another session's DDL holds waits out
+    /// lock_wait_timeout twice on MariaDB and MySQL 5.7 (measured on MariaDB 11.4 and MySQL 5.7.44: 11 s at 5), so those are
+    /// given half, rounded up; a read that waits once there runs inside <see cref="WaitWhole"/>.
+    /// </summary>
+    public static void Apply(IDbConnection connection, Platform platform, IConfigurationRoot config)
+    {
+        var seconds = Seconds(config);
+        SessionLockTimeout.Apply(connection, platform, CatalogReadsWaitTwice(connection, platform) ? Half(seconds) : seconds);
+    }
 
-    /// <summary>Sets it on an open extraction connection.</summary>
-    public static void Apply(IDbConnection connection, Platform platform, IConfigurationRoot config) =>
-        SessionLockTimeout.Apply(connection, platform, EngineSeconds(platform, Seconds(config)));
+    /// <summary>
+    /// Gives the reads inside the scope, which wait for a table once, the whole setting. Null where the session has it already.
+    /// </summary>
+    public static IDisposable WaitWhole(IDbCommand command, Platform platform, IConfigurationRoot config = null)
+    {
+        var connection = command.Connection;
+        if (!CatalogReadsWaitTwice(connection, platform)) return null;
+        var seconds = Seconds(config ?? FactoryContainer.ResolveOrCreate<IConfigurationRoot>());
+        SessionLockTimeout.Apply(connection, platform, seconds);
+        return new HalfAgain(connection, platform, Half(seconds));
+    }
+
+    private static int Half(int seconds) => (seconds + 1) / 2;
+
+    private static bool CatalogReadsWaitTwice(IDbConnection connection, Platform platform) =>
+        platform.GetBasePlatform() == Platform.MySQL && connection is DbConnection { ServerVersion: { } version }
+        && (version.Contains("MariaDB", StringComparison.OrdinalIgnoreCase) || version.StartsWith("5.", StringComparison.Ordinal));
+
+    private sealed class HalfAgain(IDbConnection connection, Platform platform, int seconds) : IDisposable
+    {
+        public void Dispose()
+        {
+            // A read that failed can have closed the connection, and its own error is the one to report.
+            if (connection.State == ConnectionState.Open) SessionLockTimeout.Apply(connection, platform, seconds);
+        }
+    }
 }
