@@ -3443,6 +3443,15 @@ public class MergeScriptHelperTests
         Assert.That(MergeScriptHelper.UnmarkedJsonTableRefusalMySql("8.0.12", "Populate t.sql", [batch]), refused ? Does.Contain("Populate t.sql") : Is.Null);
     }
 
+    [TestCase("5.7.44-log", "SET @json_data = '[]'; SELECT * FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (b INT PATH '$.b')) jt;", "with JSON_TABLE, ")]
+    [TestCase("5.7.16", "SET @json_data = '[]';\nWITH RECURSIVE _ss_row AS (SELECT 1 n) SELECT JSON_EXTRACT(@json_data, '$[0]') FROM _ss_row;", "with a recursive query, ")]
+    [TestCase("5.7.44", "SET @json_data = '[{\"t\":\"WITH RECURSIVE JSON_TABLE(\"}]'; INSERT INTO t VALUES (JSON_EXTRACT(@json_data, '$[0].t'));", null)]
+    [TestCase("5.7.44", "SELECT * FROM JSON_TABLE('[]', '$[*]' COLUMNS (b INT PATH '$.b')) jt;", null)]
+    [TestCase("8.0.11", "SET @json_data = '[]'; SELECT * FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (b INT PATH '$.b')) jt;", null)]
+    [TestCase("10.2.44-MariaDB", "SET @json_data = '[]'; WITH RECURSIVE _ss_row AS (SELECT 1 n) SELECT 1;", null)]
+    public void TooOldForScriptMySql_NamesWhatTheServerLacks_ForAScriptOfDataTongs(string version, string batch, string reads) =>
+        Assert.That(MergeScriptHelper.TooOldForScriptMySql(version, "Populate t.sql", [batch]), reads == null ? Is.Null : Does.StartWith("Populate t.sql was written by DataTongs and is not run: ").And.Contains(reads).And.Contains($"MySQL {version}."));
+
     // An ahead-of-time script's marked typed clause, delivered where JSON_TABLE cannot be used, is rebuilt as the CTE shred.
     [TestCase("2026-12-31T10:00:00Z", "2026-12-31 10:00:00")]
     [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31 09:00:00")]

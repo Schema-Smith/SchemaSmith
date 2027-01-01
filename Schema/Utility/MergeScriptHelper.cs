@@ -4012,6 +4012,19 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         && NotAStatementMySql.Replace(batch, m => m.Groups["text"].Success && JsonTableCallMySql.IsMatch(m.Value) ? m.Value : " ")
             .Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase);
 
+    // Each script DataTongs writes for MySQL or MariaDB has one of the two, and 5.7 would stop at it with a syntax error of its own.
+    internal static string TooOldForScriptMySql(string serverVersion, string scriptName, IReadOnlyList<string> batches)
+    {
+        if (serverVersion == null || serverVersion.Contains("MariaDB", StringComparison.OrdinalIgnoreCase)
+            || VersionHelper.ParsePatchComparable(serverVersion, Platform.MySQL) is not < 80000
+            || !batches.Any(b => b.Contains("@json_data", StringComparison.Ordinal))) return null;
+        var reads = batches.Any(CallsJsonTableMySql) ? "JSON_TABLE"
+            : batches.Any(b => NotAStatementMySql.Replace(b, " ").Contains("WITH RECURSIVE ", StringComparison.Ordinal)) ? "a recursive query" : null;
+        return reads == null ? null
+            : $"{scriptName} was written by DataTongs and is not run: it reads its rows with {reads}, which MySQL has from 8.0 on, and this server is MySQL {serverVersion}. Run it on MySQL 8.0 or later, or " +
+              "declare the table's data with DataDelivery: below 8.0 SchemaQuench skips such a delivery, or stops, as Target:UnsupportedFeaturePolicy says.";
+    }
+
     // The comparable the row source is chosen by: a MariaDB patch whose JSON_TABLE misreads strings, and a MySQL patch
     // where JSON_TABLE cannot be used, is shredded as 10.5 is. Asks the server only where a patch can decide it: MySQL 8.0,
     // and MariaDB's 10.6-11.6 band. Only the row source and its chunking take this number; anything that depends on the

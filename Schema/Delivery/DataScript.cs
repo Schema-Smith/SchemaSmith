@@ -29,16 +29,17 @@ public static class DataScript
     /// <param name="preview">True when the script is listed and not run: data that still holds a query token is then not judged.</param>
     /// <param name="queryTokens">The names of the tokens a query gives their value in a deploy; null when they are not known, and then any token counts as one.</param>
     /// <exception cref="DataException">The script's data is not a list of rows, holds a value that cannot be written or that this server misreads, or has a key that differs from its column only in case.</exception>
-    /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly, or an earlier release wrote it to turn a PostgreSQL table's rules off in a way that cannot deliver on this server.</exception>
+    /// <exception cref="InvalidOperationException">The script calls JSON_TABLE on a MySQL patch whose JSON_TABLE stores large integers wrongly, or DataTongs wrote it and the MySQL server is older than 8.0, or an earlier release wrote it to turn a PostgreSQL table's rules off in a way that cannot deliver on this server.</exception>
     public static IReadOnlyList<string> Check(IDbCommand command, Platform platform, string scriptPath, IReadOnlyList<string> batches, bool preview = false,
         Func<string, string, Table> declaredTable = null, IReadOnlyCollection<string> queryTokens = null)
     {
         batches = [.. batches.Select(b => ModuleScriptIdentity.StatementsThatRun(b, platform))];
         var name = string.IsNullOrWhiteSpace(scriptPath) ? GeneratedScriptContent.UnnamedScript : System.IO.Path.GetFileName(scriptPath);
         string misreading = null;
-        if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase)))
+        if (platform.GetBasePlatform() == Platform.MySQL && batches.Any(b => b.Contains("JSON_TABLE", StringComparison.OrdinalIgnoreCase) || b.Contains("@json_data", StringComparison.Ordinal)))
         {
             var version = MergeScriptHelper.ServerVersionMySql(command);
+            if (MergeScriptHelper.TooOldForScriptMySql(version, name, batches) is { } tooOld) throw new InvalidOperationException(tooOld);
             if (MergeScriptHelper.UnmarkedJsonTableRefusalMySql(version, name, batches) is { } refusal) throw new InvalidOperationException(refusal);
             if (MergeScriptHelper.JsonTableMisreadsScalarsMySql(version) && !batches.Any(b => b.Contains(MergeScriptHelper.TypedRowSourceOpenMySql, StringComparison.Ordinal)))
                 misreading = version;

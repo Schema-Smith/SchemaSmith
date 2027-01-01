@@ -151,6 +151,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 - **A project that references the `SchemaSmith.Schema` package: `IMergeScriptHelper.GetRuleStatements` is removed.** The merge scripts now switch a PostgreSQL table's rules off and on themselves, so nothing replaces it. A class that implements the interface can drop the method.
 - **SchemaQuench says so when it runs without a settings file and without a server — #1099.** It then uses `localhost`, as before, and the log now says that before it connects.
 - **MariaDB 10.2.22 and later: the log names a column's own `CHECK` that a deploy removes — #1079.** With the drop setting on, a check on a column whose file has no `CheckExpression` is removed, as before. The deploy now says which one, and `--WhatIf` says it would, both with the new name of a renamed column and the old one beside it. Up to 10.4 a rename through `OldName` removed the check without a line about it; the log now shows it there too.
+- **MySQL 5.7: a merge script that DataTongs wrote is refused in plain words.** Such a script needs MySQL 8.0 or later, and the deploy ended with the server's syntax error near `JSON_TABLE` or `RECURSIVE`. The deploy still ends with exit code `2`, now before the script runs, and the message says what the server lacks and what to do. A preview listed the script as if it would run, and now ends with exit code `2` too.
 
 ### Fixed
 
