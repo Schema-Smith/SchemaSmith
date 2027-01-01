@@ -1589,11 +1589,14 @@ WHEN MATCHED AND Source.{SameKeySqlServer} = 1 AND ({BuildUpdateCompareSqlServer
     /// <summary>What to do about two rows of one key, for the end of that refusal.</summary>
     internal const string TellThemApart = " Name match columns that tell the rows apart, or give the table the rows of that key that the file has.";
 
+    /// <summary>Starts a preview's warning of what the stored rows would make the deploy refuse. Its reason follows.</summary>
+    public const string WouldFailWarning = "The deploy would fail. ";
+
     /// <summary>A preview's warning of a refusal that the stored rows decide.</summary>
     internal static string TheDeployWouldFail(string refused)
     {
         var said = SqlStateOfPostgreSql.Replace(refused, "");
-        return $"The deploy would fail. {char.ToUpperInvariant(said[0])}{said[1..]}";
+        return $"{WouldFailWarning}{char.ToUpperInvariant(said[0])}{said[1..]}";
     }
 
     private static readonly Regex SqlStateOfPostgreSql = new("^[0-9A-Z]{5}: ", RegexOptions.CultureInvariant | RegexOptions.Compiled);

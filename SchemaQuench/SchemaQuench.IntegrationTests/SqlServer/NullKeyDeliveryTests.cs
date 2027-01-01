@@ -62,10 +62,12 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         using var cmd = Connection.CreateCommand();
         var script = MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, $"{Prefix}t", rows, "id", mergeUpdate: true, mergeDelete: true, disableTriggers: false, tokenizeScripts: false, mergeFilter: null);
 
-        var clock = Stopwatch.StartNew();
-        Exec(script, commandTimeoutSeconds: 60);
-
-        Assert.That(clock.Elapsed, Is.LessThan(TimeSpan.FromSeconds(5)));
+        TimeBound.AssertUnder(5, () =>
+        {
+            var clock = Stopwatch.StartNew();
+            Exec(script, commandTimeoutSeconds: 60);
+            return [clock.Elapsed.TotalSeconds];
+        });
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(8001));
     }
 

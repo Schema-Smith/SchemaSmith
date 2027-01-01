@@ -664,6 +664,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
             RecordDowngrade = (type, name) => ChangeAudit?.Record(type, name, "downgraded", target: AuditTarget),
             RecordDelivery = RecordDataDelivery,
             WarningLog = WarnOfDelivery,
+            RecordWouldFail = (table, why) => ChangeAudit?.Record("dataDelivery", table, WouldRefuseException.FailsAction, target: AuditTarget, detail: why),
             WhatIf = IsWhatIf,
             PostgreSqlServerVersionNum = _postgreSqlServerVersionNum,
             MySqlServerVersionNum = _mySqlServerVersionNum,
@@ -730,6 +731,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
             RecordDowngrade = (type, name) => ChangeAudit?.Record(type, name, "downgraded", target: AuditTarget),
             RecordDelivery = RecordDataDelivery,
             WarningLog = WarnOfDelivery,
+            RecordWouldFail = (table, why) => ChangeAudit?.Record("dataDelivery", table, WouldRefuseException.FailsAction, target: AuditTarget, detail: why),
             WhatIf = true
         });
     }

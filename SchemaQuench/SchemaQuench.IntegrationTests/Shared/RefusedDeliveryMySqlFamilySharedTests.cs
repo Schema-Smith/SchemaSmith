@@ -145,13 +145,18 @@ public abstract class RefusedDeliveryMySqlFamilySharedTests : RefusedDeliverySha
     }
 
     [Test]
-    public void AnOffsetTheServerWouldLeaveOut_IsRefused_ForADatetime()
+    public void AnOffset_ForADatetime_IsRefusedWhereTheServerWouldLeaveItOut_AndReadAsTheServerReadsItElsewhere([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType)
     {
+        WritePackage("");
+        WriteTimes("DATETIME", mergeType, """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
         if (Platform != Schema.Domain.Platform.MariaDb &&
             Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019)
-            Assert.Ignore("MySQL reads the offset from 8.0.19 on.");
-        WritePackage("");
-        WriteTimes("DATETIME", "Insert/Update", """[ { "id": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
+        {
+            // MySQL reads an offset from 8.0.19 on, and stores what the clock of the session's zone shows then.
+            Deploy(deliverData: true);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = CONVERT_TZ('2026-12-31 09:00:00', '+00:00', @@GLOBAL.time_zone)"), Is.EqualTo(1));
+            return;
+        }
 
         var run = Deploy(expectSuccess: false, deliverData: true);
 

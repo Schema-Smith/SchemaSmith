@@ -37,6 +37,9 @@ public class DataDeliveryContext
 
     /// <summary>Logs what a delivery should be looked at for although it goes ahead; the run counts it as a warning.</summary>
     public Action<string> WarningLog { get; set; }
+
+    /// <summary>Records a delivery, by its table, that the stored rows would make the deploy refuse, and why. A preview calls it beside the warning.</summary>
+    public Action<string, string> RecordWouldFail { get; set; }
     public bool WhatIf { get; set; }
 
     /// <summary>

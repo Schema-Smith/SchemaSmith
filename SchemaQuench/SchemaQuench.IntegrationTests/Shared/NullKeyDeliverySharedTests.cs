@@ -225,11 +225,14 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         var rows = $"[{{\"id\":5,\"w\":5,\"x\":{(oneIsAsInTheData ? 1 : 3)}}},{{\"id\":1,\"w\":1,\"x\":4}}]";
         const string said = "has 1 row where id = 5, and the table has 2, which differ from each other. The script would write that row's values into each of them.";
 
-        var preview = Deliver(true, mergeType, "id", rows, whatIf: true).Log.Where(l => l != null && l.Contains("where id = 5", StringComparison.Ordinal)).ToList();
+        var previewed = Deliver(true, mergeType, "id", rows, whatIf: true);
+        var preview = previewed.Log.Where(l => l != null && l.Contains("where id = 5", StringComparison.Ordinal)).ToList();
         var refused = Deliver(true, mergeType, "id", rows, expectSuccess: false);
 
         Assert.That(preview, Has.Count.EqualTo(1).And.Some.StartsWith("WARN ").And.Some.Match($"The deploy would fail\\. The data in Populate t \\[ALWAYS\\]\\.sql {said.Replace(".", "\\.")}"));
+        Assert.That(previewed.WouldFail(), Does.Match($@"^\S+ .*After Scripts/Populate t \[ALWAYS\]\.sql: The data in Populate t \[ALWAYS\]\.sql {said.Replace(".", "\\.")}[^;]*$"));
         Assert.That(refused.Log.Where(l => l != null), Has.Some.Contains(said).And.Contains("KeyColumns"), string.Join("\n", refused.Log));
+        Assert.That(refused.WouldFail(), Is.Empty, "a deploy records no such row");
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE (id = 5 AND w = 5 AND x = 1) OR (id = 5 AND w = 6 AND x = 2) OR (id = 1 AND x = 1)"), Is.EqualTo(3), "nothing was changed");
     }
 
@@ -273,7 +276,13 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     private static string Said(DeployResult r) => r.Log.Where(l => l != null).SelectMany(l => TwoRows.Matches(l)).Select(m => m.Value).FirstOrDefault() ?? string.Join("\n", r.Log);
 
     // Logged as a warning, which --ExitNonZeroOnWarning counts.
-    private static string[] WouldFail(DeployResult r) => [.. r.Log.Where(l => l != null && l.StartsWith("WARN ", StringComparison.Ordinal) && l.Contains("The deploy would fail. Two rows of the data would change the same row of", StringComparison.Ordinal))];
+    // Each is a row of the summary too.
+    private static string[] WouldFail(DeployResult r)
+    {
+        string[] warned = [.. r.Log.Where(l => l != null && l.StartsWith("WARN ", StringComparison.Ordinal) && l.Contains("The deploy would fail. Two rows of the data would change the same row of", StringComparison.Ordinal))];
+        Assert.That(r.Audit.Count(a => a.Action == "wouldFail"), Is.EqualTo(warned.Length), r.WouldFail());
+        return warned;
+    }
 
     private static readonly System.Text.RegularExpressions.Regex TwoRows = new("[Tt]wo rows of the data [^\\r\\n.']+");
 
@@ -525,7 +534,9 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Kids("k = 6 AND v = 2"), Is.EqualTo(1), "the other row is updated");
 
         WriteFile("", "kid.tabledata", "[{\"k\":5,\"v\":7,\"up\":1},{\"k\":6,\"v\":3,\"up\":3}]");
-        Assert.That(Deploy(whatIf: true, deliverData: true).Log.Where(l => l != null), Has.Some.Match("^WARN .*The deploy would fail\\. One row of the data would change several rows of .*nkd_kid"));
+        var preview = Deploy(whatIf: true, deliverData: true);
+        Assert.That(preview.Log.Where(l => l != null), Has.Some.Match("^WARN .*The deploy would fail\\. One row of the data would change several rows of .*nkd_kid"));
+        Assert.That(preview.WouldFail(), Does.Match("^dataDelivery .*nkd_kid: One row of the data would change several rows of ").And.Not.Contains("; dataDelivery "));
         Assert.That(Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null), Has.Some.Match("[Oo]ne row of the data would change several rows of .*nkd_kid"));
 
         Assert.That(new[] { Kids("k = 5 AND v = 1 AND up = 1"), Kids("k = 5 AND v = 1 AND up = 2"), Kids("k = 6 AND v = 2"), Kids("1 = 1") }, Is.EqualTo(new long[] { 1, 1, 1, 3 }));
@@ -611,9 +622,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         }
     }
 
-    // Another table still references the row, so it stays, and the log says what was stored.
-    [Test]
-    public void ARowThatIsStillReferenced_IsNotDeleted_AndTheOthersAreStored()
+    private void WriteTwoTablesWithANullableReference()
     {
         WritePackage("");
         foreach (var (name, up) in new[] { ("t", ""), ("kid", ", { \"Name\": \"up\", \"DataType\": \"INT\", \"Nullable\": true }") })
@@ -624,6 +633,34 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
                   "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert/Update/Delete", "MatchColumns": "id" } }
                 """);
         WriteFile("", "t.tabledata", "[{\"id\":1},{\"id\":2}]");
+    }
+
+    // The references are filled in a second pass, and the first one leaves those of the rows that are there as they are. Cleared
+    // and not filled again, they would be lost, and nothing would stop the delete of the row they name.
+    [Test]
+    public void TheReferencesOfStoredRows_AreKept_WhereTheirDeliveryIsRefused([Values] bool rowIsGone, [Values(0, 60)] int others)
+    {
+        WriteTwoTablesWithANullableReference();
+        string Kids(int up) => "[" + string.Join(",", Enumerable.Range(1000, others).Select(n => $"{{\"id\":{n},\"up\":2}}").Prepend($"{{\"id\":2,\"up\":{up}}}").Prepend("{\"id\":1,\"up\":1}")) + "]";
+        WriteFile("", "kid.tabledata", Kids(2));
+        Deploy(deliverData: true);
+
+        if (rowIsGone) WriteFile("", "t.tabledata", "[{\"id\":2}]");
+        else WriteFile("", "kid.tabledata", Kids(9));
+        for (var deploy = 1; deploy <= 2; deploy++)
+        {
+            Deploy(expectSuccess: false, deliverData: true);
+
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id IN (1, 2)"), Is.EqualTo(2), $"the referenced rows, deploy {deploy}");
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("kid")} WHERE (id = 1 AND up = 1) OR (id > 1 AND up = 2)"), Is.EqualTo(2 + others), $"the references, deploy {deploy}");
+        }
+    }
+
+    // Another table still references the row, so it stays, and the log says what was stored.
+    [Test]
+    public void ARowThatIsStillReferenced_IsNotDeleted_AndTheOthersAreStored()
+    {
+        WriteTwoTablesWithANullableReference();
         WriteFile("", "kid.tabledata", "[{\"id\":1,\"up\":1}]");
         Deploy(deliverData: true);
         Exec($"CREATE TABLE {Table("leaf")} (up INT, CONSTRAINT fk_nkd_leaf FOREIGN KEY (up) REFERENCES {Table("t")} (id))");
@@ -916,21 +953,29 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     [Test]
     public void ManyRowsWhoseKeyIsNull_AreDeliveredWithinTheReferencesTime()
     {
+        TimeBound.AssertUnder(30, SecondsOfTwoDeploysOfOneKey);
+    }
+
+    private double[] SecondsOfTwoDeploysOfOneKey()
+    {
         const int number = 2000;
+        DropTables();
         _uniqueW = false;
         DeployTheTable();
         var rows = "[" + string.Join(",", Enumerable.Range(1, number).Select(n => $"{{\"id\":null,\"w\":{n},\"x\":{n}}}")) + "]";
         Exec($"DELETE FROM {Table("t")}");
 
-        for (var deploy = 1; deploy <= 2; deploy++)
+        var seconds = new List<double>();
+        foreach (var deploy in new[] { 1, 2 })
         {
             var watch = System.Diagnostics.Stopwatch.StartNew();
             Deliver(false, "Insert/Update/Delete", "id", rows);
 
-            Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(30), $"deploy {deploy}");
+            seconds.Add(watch.Elapsed.TotalSeconds);
             TestContext.Out.WriteLine($"{number} rows of one key, deploy {deploy}: {watch.Elapsed.TotalSeconds:0.0} s with the tool's whole run");
             Assert.That(RowsWithoutAKey(), Is.EqualTo(number), $"deploy {deploy}");
         }
+        return seconds.ToArray();
     }
 
     private MySqlDeliveryLines.Line TheServersLine()
@@ -1048,8 +1093,12 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     /// The statements of a delivery of 20 rows into a table of 100,000, timed without the rest of the deploy. Under statistics taken while
     /// the table was empty the server reads all of it for each delivered row, unless it is told to use the index: 200 rows show it.
     /// </summary>
-    protected void ASmallFile_IntoALargeTable(bool indexOnTheKey, double seconds, bool statisticsOfAnEmptyTable = false)
+    protected void ASmallFile_IntoALargeTable(bool indexOnTheKey, double seconds, bool statisticsOfAnEmptyTable = false) =>
+        TimeBound.AssertUnder(seconds, () => [SecondsOfASmallFile(indexOnTheKey, statisticsOfAnEmptyTable)]);
+
+    private double SecondsOfASmallFile(bool indexOnTheKey, bool statisticsOfAnEmptyTable)
     {
+        DropTables();
         _uniqueW = false;
         DeployTheTable(indexOnTheKey ? IndexOnTheKey : "");
         var number = statisticsOfAnEmptyTable ? 200 : 20;
@@ -1075,7 +1124,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         TestContext.Out.WriteLine($"{number} rows into 100,000, index on the key {indexOnTheKey}: {watch.Elapsed.TotalSeconds:0.00} s");
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE x = 6"), Is.EqualTo(number), "the delivered rows");
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(100000 + before), "rows in all");
-        Assert.That(watch.Elapsed.TotalSeconds, Is.LessThan(seconds));
+        return watch.Elapsed.TotalSeconds;
     }
 
     /// <summary>The server refuses the check for two rows of one key, for a reason of its own: the preview says that it could not compare them.</summary>

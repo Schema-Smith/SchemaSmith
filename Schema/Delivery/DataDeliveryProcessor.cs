@@ -761,7 +761,10 @@ public class DataDeliveryProcessor : IDataDelivery
                 (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: Content file '{delivery.ContentFile}' has two rows with one match key, and they cannot be compared with the table as it is now ({ex.Message}). The deploy checks them.");
             return;
         }
-        if (refused != null) (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {MergeScriptHelper.TheDeployWouldFail(content.Said(refused))}");
+        if (refused == null) return;
+        var warning = MergeScriptHelper.TheDeployWouldFail(content.Said(refused));
+        (context.WarningLog ?? context.ProgressLog)?.Invoke($"    {tableKey}: {warning}");
+        context.RecordWouldFail?.Invoke(tableKey, warning[MergeScriptHelper.WouldFailWarning.Length..]);
     }
 
     // The columns the deploy would deliver to: as the package declares them, which is how the table step leaves them, with

@@ -20,7 +20,10 @@ public class TimeBoundTests
     public void StepsUnderTheBound_AreMeasuredOnce() => Assert.That(Measured([5, 9.9], [5, 5]), Is.EqualTo(1));
 
     [Test]
-    public void AStepOverTheBoundOnlyOnce_Passes() => Assert.That(Measured([11.1, 4], [5, 12]), Is.EqualTo(2));
+    public void AStepOverTheBoundOnlyOnce_Passes() => Assert.That(Measured([11.1, 4], [5, 9]), Is.EqualTo(2));
+
+    [Test]
+    public void AnotherStepOverTheBoundTheSecondTime_Fails() => Assert.That(() => Measured([11.1, 4], [5, 12]), Throws.TypeOf<AssertionException>());
 
     [Test]
     public void AStepOverTheBoundBothTimes_Fails_WithBothTimes() =>

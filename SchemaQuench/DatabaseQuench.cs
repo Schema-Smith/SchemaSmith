@@ -3518,7 +3518,12 @@ ORDER BY po.ObjectName"
 
     private void WarnOf(SqlScript script, IReadOnlyList<string> warnings)
     {
-        foreach (var warning in warnings) lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {GetPackageScriptPath(script.LogPath)}: {warning}");
+        foreach (var warning in warnings)
+        {
+            lock (_lockObject) _progressLog.Warn($"{LogPrefix}     {GetPackageScriptPath(script.LogPath)}: {warning}");
+            if (warning.StartsWith(MergeScriptHelper.WouldFailWarning, StringComparison.Ordinal))
+                ChangeAudit?.Record(ObjectScriptClassifier.Classify(script.LogPath), GetPackageScriptPath(script.LogPath), WouldRefuseException.FailsAction, target: AuditTarget, detail: warning[MergeScriptHelper.WouldFailWarning.Length..]);
+        }
     }
 
     /// <summary>For a test: called while the check's own object exists, and when the check is over.</summary>

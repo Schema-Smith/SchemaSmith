@@ -2552,6 +2552,20 @@ public class DataDeliveryProcessorTests
         });
     }
 
+    // It reads the whole table, and both the update and the delete want the answer.
+    [Test]
+    public void DeliverTables_AsksOnceWhichKeysSeveralRowsHave()
+    {
+        var context = ContextWithColumns("[{\"Id\":1}]", "Id", whatIf: false, idNotNull: false);
+        var asked = new List<string>();
+        _mockCommand.When(c => c.ExecuteReader()).Do(_ => { if ((_lastSql ?? "").Contains("HAVING COUNT(*) > 1")) asked.Add(_lastSql); });
+
+        new DataDeliveryProcessor().DeliverTables(context);
+
+        Assert.That(asked, Has.Count.EqualTo(1), string.Join("\n", asked));
+        Assert.That(_executedScripts, Has.Count.EqualTo(1));
+    }
+
     private DataDeliveryContext ContextWithColumns(string content, string matchColumns, bool whatIf, bool idNotNull)
     {
         var context = MakeContext([new TestTable
