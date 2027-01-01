@@ -2230,6 +2230,10 @@ BEGIN
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Modify columns');
     -- A MODIFY that leaves out a column's own check removes it, which the statement alone does not say. The conditions are
     -- those of the MODIFY passes below; a table-level check of the column's name stays, so it is not listed.
+    -- Kept until the statements have run, for their audit rows; empty but on MariaDB.
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_OwnChecksGoing;
+    CREATE TEMPORARY TABLE _SchemaSmith_OwnChecksGoing (RowId INT AUTO_INCREMENT PRIMARY KEY, ObjectName VARCHAR(512) COLLATE utf8mb4_bin)
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
     IF VERSION() LIKE '%MariaDB%' AND SchemaSmith_SupportsCheckConstraints() = 1 THEN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
         CREATE TEMPORARY TABLE _SchemaSmith_LostColumnChecks (
@@ -2275,6 +2279,12 @@ BEGIN
                                        IF(OldName IS NULL, '', CONCAT(' (renamed from `', SchemaSmith_EscapeBackticks(OldName), '`)')),
                                        IF(p_WhatIf = 1, ' would drop', ' drops'), ' its CHECK (', Clause, '), which the package does not declare')
           FROM _SchemaSmith_LostColumnChecks ORDER BY RowId;
+        INSERT INTO _SchemaSmith_OwnChecksGoing (ObjectName)
+        SELECT CONCAT(TableName, '.', ColumnName) FROM _SchemaSmith_LostColumnChecks ORDER BY RowId;
+        IF p_WhatIf = 1 THEN
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', ObjectName, 'wouldDrop' FROM _SchemaSmith_OwnChecksGoing ORDER BY RowId;
+        END IF;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_LostColumnChecks;
     END IF;
 
@@ -2807,6 +2817,11 @@ BEGIN
             SELECT CONNECTION_ID(), 'constraint', a.ObjectName, 'dropped'
               FROM _SchemaSmith_ModifyColAudit a
              WHERE a.TableName = @ss_online_table AND a.IsDroppedCheck = 1;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', g.ObjectName, 'dropped'
+              FROM _SchemaSmith_ModifyColAudit a
+              JOIN _SchemaSmith_OwnChecksGoing g ON g.ObjectName = a.ObjectName COLLATE utf8mb4_bin
+             WHERE a.TableName = @ss_online_table AND a.IsDroppedCheck = 0;
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Mode)
             SELECT CONNECTION_ID(), 'column', a.ObjectName, 'modified', @ss_online_form
               FROM _SchemaSmith_ModifyColAudit a
@@ -2925,6 +2940,11 @@ BEGIN
             EXECUTE stmt;
             -- After the statement, so a refused one is not reported as made.
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT CONNECTION_ID(), 'constraint', k.ObjectName, 'dropped'
+            FROM _SchemaSmith_GenStatusColumns g
+            JOIN _SchemaSmith_OwnChecksGoing k ON k.ObjectName = g.AuditName COLLATE utf8mb4_bin
+            WHERE g.TableName = @v_genstatus_table;
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
             SELECT CONNECTION_ID(), 'column', g.AuditName, a.ActionType
             FROM _SchemaSmith_GenStatusColumns g
             CROSS JOIN (SELECT 1 AS Seq, 'dropped' AS ActionType UNION ALL SELECT 2, 'created') a
@@ -2936,6 +2956,7 @@ BEGIN
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusStmts;
     END IF;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenStatusColumns;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_OwnChecksGoing;
 
     -- =======================
     -- STEP 4: DROP UNUSED COLUMNS

@@ -234,7 +234,7 @@ by each `GRANT` to run.
 On MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16 the run fails this way even with `GRANT OPTION` on the database.
 Those versions give the account that creates a routine no right on it (they warn `Failed to grant EXECUTE and ALTER
 ROUTINE privileges`), so the account has nothing on the new routine to pass on: the script applies, its grants are not
-put back, and the run fails (exit `2`), listing each `GRANT` to put back by hand. Run those statements as an account that
+put back, and the run fails (exit `2`), saying so and listing each `GRANT` to put back by hand. Run those statements as an account that
 holds the rights, and the routine's grants are as they were before the script. If an account is to run such scripts
 unattended on those versions, it can instead be given `ALTER ROUTINE` and `EXECUTE` on the database before the run:
 

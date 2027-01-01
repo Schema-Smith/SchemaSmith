@@ -212,6 +212,7 @@ public abstract class DatafixLeastPrivilegeMySqlFamilySharedTests : ObjectScript
             Assert.That(run.ExitCode, Is.EqualTo(2), run.Describe());
             Assert.That(log, Does.Contain($"The script applied, but the grants its DROP took off {Routine} could not be put back").And.Contain("Put them back by hand:"),
                 run.Describe());
+            Assert.That(log, Does.Contain("gives the account that creates a routine no right on it").And.Contain("ALTER ROUTINE and EXECUTE on the database"), "the cause, and the two ways out");
             Assert.That(listed, Is.EquivalentTo(new[]
             {
                 $"GRANT ALTER ROUTINE ON PROCEDURE `{MainDb}`.`{Routine}` TO '{_account}'@'%';",

@@ -239,6 +239,7 @@ public class CheckConstraintGatingTests
     {
         if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100222) Assert.Ignore("Needs MariaDB 10.2.22 or later.");
         MakeTheTable("INT NULL COMMENT 'it''s' CHECK (`qty` >= 0)");
+        Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
         Exec("DELETE FROM SchemaSmith_StatusMessages WHERE SessionId = CONNECTION_ID()");
 
         if (renamed) DeployTheRename(whatIf: whatIf);
@@ -248,6 +249,7 @@ public class CheckConstraintGatingTests
         {
             Assert.That(LoggedColumnChanges(), Is.EqualTo(1), "the log shows the change to the column");
             Assert.That(LoggedCheckRemovals(whatIf), Is.EqualTo(1), "the log names the check");
+            Assert.That(AuditedChecks(), Is.EqualTo($"{TableName}.{(renamed ? "amount" : "qty")} {(whatIf ? "wouldDrop" : "dropped")}"), "so does the summary");
             Assert.That(LiveCheckCount(), Is.EqualTo(whatIf ? 1 : 0));
         });
     }
@@ -367,6 +369,42 @@ public class CheckConstraintGatingTests
     }
 
     private long CheckChanges() => Scalar("SELECT COUNT(*) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'constraint'");
+
+    private string AuditedChecks() =>
+        Text("SELECT GROUP_CONCAT(ObjectName, ' ', ActionType ORDER BY Id) FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'constraint'");
+
+    [Test]
+    public void On102From10222_WithTheDropOff_AColumnWithAKeptCheck_CannotBecomeGenerated_AndNothingChanges()
+    {
+        var version = Scalar("SELECT SchemaSmith_ServerVersionPatchNum()");
+        if (version is < 100222 or >= 100300) Assert.Ignore("Needs MariaDB 10.2.22 or a later 10.2, which refuses a check on a generated column.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+        Exec($"INSERT INTO `{_testDb}`.`{TableName}` (`id`, `qty`) VALUES (1, 6)");
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(() => DeployKeepingChecks("""{ "Name": "qty", "DataType": "INT", "GenerationExpression": "`id` + 5", "Generated": "STORED" }"""), Throws.Exception);
+            Assert.That(ColumnShape("qty"), Is.EqualTo("int"));
+            Assert.That(LiveCheckCount(), Is.EqualTo(1));
+            Assert.That(Scalar($"SELECT COUNT(*) FROM `{_testDb}`.`{TableName}` WHERE `qty` = 6"), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void From10300_TheUndeclaredCheckOfAColumnThatBecomesGenerated_IsInTheSummary()
+    {
+        if (Scalar("SELECT SchemaSmith_ServerVersionPatchNum()") < 100300) Assert.Ignore("Needs MariaDB 10.3 or later.");
+        MakeTheTable("INT NULL CHECK (`qty` >= 0)");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            Exec("DELETE FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID()");
+            Exec($"CALL SchemaSmith_TableQuench('CheckGatingMaria', '{_testDb}', '[{{ \"Name\": \"`{TableName}`\", \"Engine\": \"InnoDB\", \"Columns\": [ "
+                 + "{ \"Name\": \"`id`\", \"DataType\": \"INT\", \"Nullable\": false }, { \"Name\": \"`qty`\", \"DataType\": \"INT\", \"Nullable\": true, \"GenerationExpression\": \"`id` + 1\", \"Generated\": \"STORED\" } ], "
+                 + $"\"Indexes\": [ {{ \"Name\": \"PRIMARY\", \"PrimaryKey\": true, \"Unique\": true, \"IndexColumns\": \"`id`\" }} ] }}]', {(whatIf ? 1 : 0)}, 0, 0)");
+            Assert.That(AuditedChecks(), Is.EqualTo($"{TableName}.qty {(whatIf ? "wouldDrop" : "dropped")}"));
+        }
+    }
 
     private string ColumnShape(string column) =>
         Text($"SELECT CONCAT(DATA_TYPE, ' ', EXTRA) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = '{_testDb}' AND TABLE_NAME = '{TableName}' AND COLUMN_NAME = '{column}'").Trim();

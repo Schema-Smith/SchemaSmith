@@ -60,6 +60,13 @@ namespace Schema.Utility
         // 10.2.9), and data delivery is wrong on 10.2.9-10.2.10 and exhausts the server's memory on 10.2.11-10.2.12.
         private const int MariaDbFloor = 100213;
 
+        /// <summary>
+        /// True for MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16: a routine's creator gets no right on it there, so an
+        /// account with rights on the database alone cannot put a routine's grants back. Takes what <c>SELECT VERSION()</c> returns.
+        /// </summary>
+        public static bool RoutineCreatorGetsNoRights(string version, Platform platform) =>
+            ParsePatchComparable(version, platform) is >= 50716 and <= 50722 or >= 100213 and <= 100216;
+
         // Major-level only: the MySQL family's floors are patches (5.7.16, 8.0.11, 10.2.13), which a comparable cannot see.
         private static bool IsBelowMajorFloor(Platform platform, int serverComparable)
             => serverComparable < HardFloorComparable(platform);

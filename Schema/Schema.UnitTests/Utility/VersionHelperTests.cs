@@ -9,6 +9,18 @@ namespace Schema.UnitTests.Utility
     [TestFixture]
     public class VersionHelperTests
     {
+        [TestCase("5.7.16", Platform.MySQL, true)]
+        [TestCase("5.7.22-log", Platform.MySQL, true)]
+        [TestCase("5.7.23", Platform.MySQL, false)]
+        [TestCase("8.0.11", Platform.MySQL, false)]
+        [TestCase("10.2.13-MariaDB", Platform.MariaDb, true)]
+        [TestCase("10.2.16-MariaDB-log", Platform.MariaDb, true)]
+        [TestCase("10.2.17-MariaDB", Platform.MariaDb, false)]
+        [TestCase("", Platform.MySQL, false)]
+        [TestCase(null, Platform.MariaDb, false)]
+        public void RoutineCreatorGetsNoRights_OnlyOnTheVersionsThatLeaveThemOut(string version, Platform platform, bool expected)
+            => Assert.That(VersionHelper.RoutineCreatorGetsNoRights(version, platform), Is.EqualTo(expected));
+
         [TestCase("2017", Platform.SqlServer, 14)]
         [TestCase("2019", Platform.SqlServer, 15)]
         [TestCase("2022", Platform.SqlServer, 16)]

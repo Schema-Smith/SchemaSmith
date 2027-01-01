@@ -71,13 +71,17 @@ BEGIN
         CLOSE c_Grants;
     END;
     -- A missing right is named only for the errors a missing right raises; any other is the server's own words.
-    IF v_Errno <> 0 THEN
+    -- A routine that does not exist yet has no grant to lose.
+    IF v_Errno <> 0 AND EXISTS (SELECT 1 FROM information_schema.ROUTINES
+                                 WHERE ROUTINE_SCHEMA = p_Db AND SchemaSmith_IdentifierKey(ROUTINE_SCHEMA) = SchemaSmith_IdentifierKey(p_Db)
+                                   AND CONVERT(ROUTINE_NAME USING utf8mb4) COLLATE utf8mb4_general_ci = p_Name
+                                   AND CONVERT(ROUTINE_TYPE USING utf8mb4) COLLATE utf8mb4_general_ci = p_Kind) THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        VALUES (CONNECTION_ID(), CONCAT('  The grants on ', p_Kind, ' ', p_Name, ' could not be read (',
+        VALUES (CONNECTION_ID(), CONCAT('WARNING: The grants on ', p_Kind, ' ', p_Name, ' could not be read (',
                 IF(v_Errno IN (1044, 1045, 1142, 1143, 1227, 1370), 'SELECT on mysql.procs_priv is needed', v_Error),
-                '), so they are not carried across its re-create.'));
-        SET v_Errno = 0;
+                '), so they are lost when its script drops it. The account that installed SchemaSmith''s helpers reads them.'));
     END IF;
+    SET v_Errno = 0;
 
     IF p_Kind IN ('PROCEDURE', 'FUNCTION', 'PACKAGE', 'PACKAGE BODY') AND VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1301 THEN
         -- A routine that does not exist yet has no deny to lose: its first deploy reads none and is never refused.

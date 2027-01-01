@@ -4,6 +4,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using NUnit.Framework;
+using Schema.Domain;
 
 namespace SchemaQuench.IntegrationTests.Shared;
 
@@ -81,11 +82,44 @@ public abstract class ManyGranteesSharedTests : ObjectScriptDeployFixture
     [Test]
     public void AReadThatIsRefused_NamesTheRightItNeeds()
     {
-        Exec($"CREATE USER '{Definer}'@'%' IDENTIFIED BY 'Many-user-pw1!'");
-        Exec($"GRANT ALL ON `{MainDb}`.* TO '{Definer}'@'%'");
-        CreateAgain("SchemaSmith_CapturePermissions", definer: $"'{Definer}'@'%'");
+        TheCaptureRunsAsAnAccountThatCannotReadTheGrants();
 
         Assert.That(WhatTheCaptureSays(), Does.Contain("could not be read (SELECT on mysql.procs_priv is needed)"));
+    }
+
+    [Test]
+    public void GrantsThatCannotBeRead_AreAWarningThatCounts_UntilTheRightIsGiven()
+    {
+        TheCaptureRunsAsAnAccountThatCannotReadTheGrants();
+        WriteProcedure(2);
+
+        var preview = RunDrift("--WhatIf --ExitNonZeroOnWarning", NoKindle);
+        var run = RunDrift("--ExitNonZeroOnWarning", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            foreach (var each in new[] { preview, run })
+            {
+                Assert.That(each.ExitCode, Is.EqualTo(1), each.Describe());
+                Assert.That(each.Log, Has.Some.StartsWith("WARN").And.Some.Contains($"The grants on PROCEDURE {Procedure} could not be read"), each.Describe());
+            }
+        });
+
+        // A routine the script makes for the first time has no grant to lose.
+        Exec(DropProcedure);
+        WriteProcedure(3);
+        var first = RunDrift("--ExitNonZeroOnWarning", NoKindle);
+        Exec(Grant($"'{AccountPrefix}0000'@'%'"));
+        Exec($"GRANT SELECT ON mysql.procs_priv TO '{Definer}'@'%'");
+        WriteProcedure(4);
+        var granted = RunDrift("--ExitNonZeroOnWarning", NoKindle);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(first.ExitCode, Is.Zero, first.Describe());
+            Assert.That(granted.ExitCode, Is.Zero, granted.Describe());
+            Assert.That(GrantCount(), Is.EqualTo(1), "the grant is back");
+        });
     }
 
     [Test]
@@ -95,6 +129,15 @@ public abstract class ManyGranteesSharedTests : ObjectScriptDeployFixture
         Exec("CREATE FUNCTION SchemaSmith_EscapeBackticks(p_Name TEXT) RETURNS TEXT DETERMINISTIC NO SQL BEGIN SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'broken on purpose'; RETURN p_Name; END");
 
         Assert.That(WhatTheCaptureSays(), Does.Contain("could not be read (broken on purpose)").And.Not.Contain("is needed"));
+    }
+
+    private void TheCaptureRunsAsAnAccountThatCannotReadTheGrants()
+    {
+        Exec($"CREATE USER '{Definer}'@'%' IDENTIFIED BY 'Many-user-pw1!'");
+        Exec($"GRANT ALL ON `{MainDb}`.* TO '{Definer}'@'%'");
+        CreateAgain("SchemaSmith_CapturePermissions", definer: $"'{Definer}'@'%'");
+        // MariaDB 13.1 also reads the denies, and refuses where it cannot: not what these tests are about.
+        if (Platform == Platform.MariaDb && Count("SELECT SchemaSmith_ServerVersionNum()") >= 1301) Exec($"GRANT SELECT ON mysql.global_priv TO '{Definer}'@'%'");
     }
 
     private string WhatTheCaptureSays()

@@ -4663,7 +4663,25 @@ ORDER BY po.ObjectName"
         {
             // Left done, so no later pass runs it again (and drops the module a second time); reported by its error type.
             // The grants are listed: they were read only into this run's memory, and the next run finds the module without them.
-            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message.Trim().TrimEnd('.')}. Put them back by hand:{Environment.NewLine}{captured}", ex);
+            script.Error = new ReapplyFailedException($"The script applied, but the grants its DROP took off {objectName} could not be put back: {ex.Message.Trim().TrimEnd('.')}. {CreatorWithoutRights(destCmd)}Put them back by hand:{Environment.NewLine}{captured}", ex);
+        }
+    }
+
+    // MySQL 5.7.16 to 5.7.22 and MariaDB 10.2.13 to 10.2.16 leave out the creator's rights, and say so only in a server warning.
+    private string CreatorWithoutRights(IDbCommand destCmd)
+    {
+        if (_product.Platform.GetBasePlatform() != Platform.MySQL) return "";
+        try
+        {
+            destCmd.CommandText = "SELECT VERSION()";
+            return VersionHelper.RoutineCreatorGetsNoRights(destCmd.ExecuteScalar()?.ToString(), _product.Platform)
+                ? "This version of the server gives the account that creates a routine no right on it, so the deploying account has none to pass on. "
+                  + "Run the statements below as an account that holds the rights, or give the deploying account ALTER ROUTINE and EXECUTE on the database before the run. "
+                : "";
+        }
+        catch (System.Data.Common.DbException)
+        {
+            return "";
         }
     }
 
