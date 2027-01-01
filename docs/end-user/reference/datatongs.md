@@ -138,6 +138,27 @@ The check does not reach a script without the comment, which is what earlier ver
 
 SchemaQuench also refuses a merge script, in a deploy and in a preview, when its data is not a list of rows, or has a value for a column whose type a delivery cannot write or for a binary column that is not Base64, or has a row without its key. A preview leaves data with a `<*Query*>` token of the template to the deploy, because it does not run the query. The rules are those of a [content file](table-json.md#content-encoding). A script from an earlier version that compares a nullable key column with a plain `=` is refused too, but only when a row of its data has a NULL there: each run would store that row again. This includes the scripts that earlier versions of DataTongs wrote. It knows those by the lines that declare and read the data, so a script whose lines you rewrote is not checked. Generate it again to have it checked. A script you run yourself, in a query tool for example, is not checked at all.
 
+### Times with a zone
+
+Before a script's first statement, in a preview too, SchemaQuench looks for times with an offset, such as `2026-12-31T10:00:00+01:00`, that the target would not store as written. It goes by how the script reads the column, which follows the type of the source's column.
+
+| Script from | For a target | What happens |
+|---|---|---|
+| SQL Server `DATETIME2`, in `Json` | any | Refused. |
+| SQL Server `DATETIME`, `SMALLDATETIME`, in `Json` | any | Refused, a zero offset too: SQL Server cannot convert one. |
+| SQL Server `DATETIMEOFFSET` | `DATETIME2` | A warning: the offset is left out. |
+| SQL Server `DATETIMEOFFSET` | `DATETIME`, `SMALLDATETIME` | Refused, a zero offset too. |
+| PostgreSQL `timestamp` | any | Refused. |
+| PostgreSQL `timestamp with time zone` | `timestamp` | A warning: what is stored is the moment in the session's time zone. |
+| MySQL, MariaDB `DATETIME`, `TIMESTAMP` | MariaDB, MySQL before 8.0.19 | Refused. |
+
+- **Refused** is exit code `2`, and no row is changed. DataTongs writes no offset for a column without a time zone, so apart from `DATETIMEOFFSET` this is a value somebody put in. Take the offset off.
+- **A warning** names the table and the column, and the script runs. Make the target's column one with a time zone, or generate the script from a column without one.
+- **A zero offset** is UTC, as a `Z` is, and the check leaves both alone elsewhere. PostgreSQL turns them into the session's time zone like any other offset. MariaDB and MySQL before 8.0.19 refuse both in a script when they run in strict mode, and MySQL 8.4 a `Z`; the preview does not say so. DataTongs writes neither there.
+- **MariaDB and MySQL before 8.0.19** refuse such a script themselves in strict mode, and the check only says so earlier. Without strict mode they would store the time and leave the offset out. A content file's delivery has [its own rule](table-json.md#datadelivery) there, which stores a `TIMESTAMP` as the moment it names.
+- **MySQL from 8.0.19 on** reads the offset, and so does SQL Server out of `Xml`, where it stores the time in UTC. Neither is checked.
+- **Not checked** is a column whose type the script does not show, as in one that was edited to read the column another way, or one that 2026.12.0 or earlier wrote on a MariaDB or MySQL old enough for it to read every value as text (MariaDB before 10.6, MySQL before 8.0.21, and some patches of later MariaDB lines).
+
 ### SQL Server
 
 SQL Server uses `MERGE` with `OPENJSON` to parse the embedded data. XML-encoded content is shredded with the XML data-type methods (`.nodes()` / `.value()`) instead, and a memory-optimized or append-only ledger target, which refuses `MERGE`, gets separate `UPDATE`, `INSERT` and `DELETE` statements (see [Special Type Handling](#special-type-handling)):

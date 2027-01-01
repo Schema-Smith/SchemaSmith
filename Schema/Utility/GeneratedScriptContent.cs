@@ -134,6 +134,9 @@ internal static class GeneratedScriptContent
             }
             if (needs.Exists && MatchColumnTypes.Problem(platform, MatchedInScript(platform, ownStatements), MatchColumnTypes.OnServer(platform, command, schema, table)) is { } unmatchable)
                 throw new DataException($"{source} is not delivered: {unmatchable} No row was changed.");
+            var (offset, leftOut) = LostOffsets.InScript(platform, command, schema, table, preview ? declaredTable?.Invoke(schema, table)?.Columns : null, ownStatements, content, isXml);
+            if (offset != null) throw new DataException($"{source} {offset} No row was changed.");
+            if (leftOut != null) warnings.Add($"{source} {leftOut}");
             if (DeliveredContent.RowProblem(content, isXml, platform, needs, inScript) is { } keyless)
                 throw new DataException($"{source} {keyless} No row was changed.");
             // A row that has to have its key is the check above. A key the table cannot be asked about is left to the server.

@@ -417,7 +417,12 @@
     },
     {
       "release": "Unreleased",
-      "entry": "A `--WhatIf` run fails where the deploy it previews fails, in four more cases",
+      "entry": "A merge script from a column with a time zone warns where the target's column has none",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "A `--WhatIf` run fails where the deploy it previews fails, in six more cases",
       "packageFormat": false
     },
     {

@@ -80,4 +80,64 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Exec($"EXEC [{MainDb}].sys.sp_executesql N'CREATE TRIGGER [dbo].[nkd_writes] ON [dbo].[nkd_t] AFTER INSERT, UPDATE, DELETE AS "
              + "INSERT INTO [dbo].[nkd_log] (w) SELECT w FROM inserted WHERE id IS NULL UNION ALL SELECT w FROM deleted WHERE id IS NULL'");
     }
+
+    // The source's column holds the zone and the target's does not, which can be meant: the script runs, and says what it leaves out.
+    [Test]
+    public void AScriptFromADatetimeoffsetColumn_WarnsWhereTheTargetHoldsNoZone([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding)
+    {
+        WriteTimes("DATETIMEOFFSET(0)");
+        Deploy();
+        var script = ScriptOfTimes(mergeType, encoding).Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00+01:00");
+        Assert.That(RunScript(script, whatIf: true).Log, Has.None.Contains("has a time with an offset"), "the column holds it");
+        var said = "has a time with an offset in column 'at', in row 1. The column is a DATETIME2 in [dbo].[nkd_t], which holds no time zone: the offset is left out, and '2026-12-31T10:00:00+01:00' is stored as '2026-12-31T10:00:00'.";
+
+        // The preview goes by the package: once for a table of another type, and once for one that is not there.
+        WriteTimes("DATETIME2(0)");
+        Assert.That(RunScript(script, whatIf: true).Log, Has.Some.StartWith("WARN ").And.Contains(said), "before the column changes");
+        DropTables();
+        var preview = RunScript(script, whatIf: true);
+        Assert.That(preview.Log, Has.Some.StartWith("WARN ").And.Contains(said), "before the table");
+        Assert.That(preview.WouldFail(), Is.Empty);
+        Assert.That(RunScript(script).Log, Has.Some.StartWith("WARN ").And.Contains(said));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(1));
+
+        Assert.That(RunScript(script.Edited("+01:00", "+00:00")).Log, Has.None.Contains("has a time with an offset"), "a zero offset is UTC");
+    }
+
+    [Test]
+    public void AScriptThatReadsATimeAsAnotherType_IsNotRefused()
+    {
+        WriteTimes("DATETIME2(0)");
+        Deploy();
+
+        RunScript(ScriptOfTimes("Insert", "Json").Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00+01:00").EditedByPattern(@"(?i)datetime2\(0\)", "NVARCHAR(40)"));
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(1));
+    }
+
+    // Such a column takes no offset, a zero one included: the preview has to end as the deploy does, whatever the value.
+    [Test]
+    public void AnOffsetForADatetime_EndsThePreviewAsTheDeploy([Values("DATETIME", "SMALLDATETIME")] string type, [Values("delivery", "script", "script from DATETIMEOFFSET")] string from, [Values("+01:00", "+00:00", "Z", "")] string zone)
+    {
+        WriteTimes(from.EndsWith("OFFSET") ? "DATETIMEOFFSET(0)" : type);
+        Deploy();
+        var script = from == "delivery" ? null : ScriptOfTimes("Insert/Update", "Json").Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone);
+        WriteTimes(type);
+        if (script == null)
+        {
+            WriteFile("Tables", "t.json", $$"""
+                { {{Identity("t")}}, "Columns": [ { "Name": "code", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{type}}", "Nullable": true } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "code" } ],
+                  "DataDelivery": { "ContentFile": "t.tabledata", "MergeType": "Insert/Update" } }
+                """);
+            WriteFile("", "t.tabledata", "[{\"code\":1,\"at\":\"2026-12-31T10:00:00" + zone + "\"}]");
+        }
+        var refused = zone.Length > 1;
+        foreach (var whatIf in new[] { true, false })
+        {
+            var run = script == null ? Deploy(expectSuccess: !refused, whatIf: whatIf, deliverData: true) : RunScript(script, expectSuccess: !refused, whatIf);
+            if (refused) Assert.That(run.Log, Has.Some.Contains($"A {type} column holds no time zone, and SQL Server refuses '2026-12-31T10:00:00{zone}' for it. Take the offset off the value."), $"preview: {whatIf}");
+        }
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(refused ? 0 : 1));
+    }
 }
