@@ -3111,7 +3111,7 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         FROM _SchemaSmith_IdxsToDrop;
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_IdxsToDrop;
 
-        -- Drop generated columns that reference columns being dropped
+        -- Drop the generated columns before the ones they read
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_GenColsToDrop;
         CREATE TEMPORARY TABLE _SchemaSmith_GenColsToDrop (
             TableName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
@@ -3139,6 +3139,15 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
             ON dc_gen.TableKey = ctd.TableKey
             AND dc_gen.ColumnKey = isc_gen.ColumnKey
         WHERE dc_gen.ColumnName IS NULL;
+        -- One removed on its own reads nothing that goes.
+        INSERT IGNORE INTO _SchemaSmith_GenColsToDrop (TableName, ColumnName)
+        SELECT CONVERT(isc.TABLE_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci, CONVERT(isc.COLUMN_NAME USING utf8mb4) COLLATE utf8mb4_unicode_ci
+        FROM _SchemaSmith_ColumnsToDrop ctd
+        INNER JOIN _SchemaSmith_CatColumns isc
+            ON isc.TableKey = ctd.TableKey
+            AND isc.ColumnKey = ctd.ColumnKey
+        WHERE isc.GENERATION_EXPRESSION IS NOT NULL
+          AND isc.GENERATION_EXPRESSION != '';
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Drop generated column: ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(TableName),
