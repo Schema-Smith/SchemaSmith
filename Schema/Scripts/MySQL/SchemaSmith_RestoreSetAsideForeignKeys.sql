@@ -215,6 +215,9 @@ BEGIN
                         VALUES (CONNECTION_ID(), CONCAT(CASE WHEN v_SaDeclared = 0 THEN 'WARNING: ' WHEN p_WhatIf = 1 THEN 'WARNING: The deploy would fail. ' ELSE '  ' END,
                                 'Foreign key ', v_SaLabel, ' was put back by an earlier deploy over stored rows that have no matching row in ',
                                 v_SaParentSchema, '.', v_SaParentTable, ', and they are still there. Correct them. To find them: ', v_SaQuery, ';', v_SaHelp));
+                        INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                        SELECT CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'wouldFail', CONCAT('Stored rows have no matching row in ', v_SaParentSchema, '.', v_SaParentTable)
+                          FROM (SELECT 1) one WHERE p_WhatIf = 1 AND v_SaDeclared > 0;
                         IF v_SaDeclared = 1 AND p_WhatIf = 0 THEN
                             SET v_SaBroken = COALESCE(v_SaBroken, v_SaKeyName);
                             SET v_SaBrokenCount = v_SaBrokenCount + 1;
@@ -272,6 +275,9 @@ BEGIN
                             VALUES (CONNECTION_ID(), CONCAT('WARNING: ', IF(v_SaDeclared > 0, 'The deploy would fail. Foreign key ', 'The deploy would put back foreign key '), v_SaLabel,
                                     IF(v_SaDeclared > 0, ' cannot go back over stored rows that have no matching row in ', ' over stored rows that have no matching row in '),
                                     v_SaParentSchema, '.', v_SaParentTable, '. Correct them. To find them: ', v_SaQuery, ';'));
+                            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+                            SELECT CONNECTION_ID(), 'foreignKey', CONCAT(v_SaChildTable, '.', v_SaKeyName), 'wouldFail', CONCAT('Stored rows have no matching row in ', v_SaParentSchema, '.', v_SaParentTable)
+                              FROM (SELECT 1) one WHERE v_SaDeclared > 0;
                         ELSEIF v_SaRowsBreak = 2 THEN
                             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
                             VALUES (CONNECTION_ID(), CONCAT('WARNING: The stored rows of foreign key ', v_SaLabel, ' could not be read. To find rows it would refuse: ', v_SaQuery, ';'));

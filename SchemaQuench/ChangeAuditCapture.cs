@@ -40,7 +40,7 @@ public sealed class ChangeAuditCapture
         lock (_gate)
         {
             // A step retried on contention writes these again, and they say the same thing however often it ran. A change does not.
-            if (action is "downgraded" or "notChecked" or WouldRefuseException.Action && _rows.Contains(row)) return;
+            if (action is "downgraded" or "notChecked" or WouldRefuseException.Action or WouldRefuseException.FailsAction && _rows.Contains(row)) return;
             _rows.Add(row);
         }
     }

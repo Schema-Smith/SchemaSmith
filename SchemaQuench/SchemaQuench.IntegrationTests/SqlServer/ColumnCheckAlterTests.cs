@@ -115,6 +115,8 @@ public class ColumnCheckAlterTests : ObjectScriptDeployFixture
         DeployedWithARow(named ? "[v] > 0" : null, named ? null : "[v] > 0");
         WriteTable("DECIMAL(12,2)", named ? "[v] > 10" : null, named ? null : "[v] > 10", online: online);
 
+        if (online == "Require")
+            Assert.That(Deploy(whatIf: true).WouldFail(), Is.EqualTo((named ? $"constraint [dbo].[{Table}].[{Named}]" : $"column [dbo].[{Table}].[v]") + ": 1 row(s) break it"));
         var run = Deploy(expectSuccess: false);
 
         Assert.Multiple(() =>

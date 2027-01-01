@@ -239,6 +239,7 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         Exec($"INSERT INTO {Q(MChild)} (id, x, y) VALUES (1, 7, NULL), (2, 5, 5), (3, 8, 8)");
         WriteTwoColumnKey("c, d");
 
+        Assert.That(Deploy(whatIf: true).WouldFail(), Is.EqualTo($"foreignKey {MChild}.{MKey}: 1 row(s) have no matching row in the referenced table"));
         var refused = Deploy(expectSuccess: false);
         Assert.Multiple(() =>
         {
@@ -247,6 +248,7 @@ public abstract class ForeignKeyRefusalMySqlFamilySharedTests : ObjectScriptDepl
         });
 
         Exec($"DELETE FROM {Q(MChild)} WHERE id = 3");
+        Assert.That(Deploy(whatIf: true).WouldFail(), Is.Empty);
         var run = Deploy();
         Assert.Multiple(() =>
         {

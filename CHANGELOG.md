@@ -124,6 +124,7 @@ For full release details and download links, see [GitHub Releases](https://githu
 
 ### Changed
 
+- **The deployment summary lists what stored rows would stop.** A preview only logged the warning. Each one is now also a row in `objectChanges.details`, with the action `wouldFail`, the object and the reason. The exit code is as before.
 - **MySQL: a functional index stays, with a warning, where the package holds what an earlier release extracted for it — #1053.** SchemaTongs up to 2026.12.0 cut `'$.first_name'` to `'$.first'`, and such a package left the live index alone. It still does, and the deploy now names the index. If the package is right and the index should change, drop the index and deploy.
 - **MariaDB: a new `JSON` column that is `NOT NULL` and has no default is reported.** On a table with rows, the server stores an empty string in them, which is not valid JSON. The deploy now prints a `WARNING` that names the table and column, and `--WhatIf` shows it too. A `Default` in the package, such as `"'{}'"`, avoids it.
 - **MySQL and MariaDB: replacing an event another account created says that its definer changes.** The replaced event belongs to the deploy account and runs with its rights, as before.

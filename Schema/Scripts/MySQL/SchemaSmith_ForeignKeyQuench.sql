@@ -262,6 +262,9 @@ BEGIN
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
             VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse foreign key ', '  Foreign key '), @ss_fk_audit, ' as declared: ',
                                             @ss_fk_breaking, ' row(s) have no matching row in the referenced table; the key as it is stays'));
+            INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+            SELECT CONNECTION_ID(), 'foreignKey', @ss_fk_audit, 'wouldFail', CONCAT(@ss_fk_breaking, ' row(s) have no matching row in the referenced table')
+              FROM (SELECT 1) one WHERE p_WhatIf = 1;
         ELSE
             SET v_FkRefSchemaCi = (SELECT RefSchema FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);
             SET v_FkRefTableCi = (SELECT RefTable FROM _SchemaSmith_FKBreakingChecks WHERE RowId = @v_fkchk_id);

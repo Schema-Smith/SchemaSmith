@@ -654,6 +654,7 @@ public class KeepOldConstraintFollowUpTests : ObjectScriptDeployFixture
         Assert.Multiple(() =>
         {
             Assert.That(string.Join(" | ", run.Log), Does.Contain("Would refuse foreign key public.kof_fk_child.fk_kof_fk_child as declared: 1 row(s)"));
+            Assert.That(run.WouldFail(), Is.EqualTo("foreignKey public.kof_fk_child.fk_kof_fk_child: 1 row(s) would have no matching row in the referenced table once its columns change type"));
             Assert.That(ConstraintDefinition("kof_fk_child", "fk_kof_fk_child"), Does.Contain("REFERENCES kof_fk_parent(id)"));
             Assert.That(ChildKeyType(), Is.EqualTo("integer"));
         });

@@ -1320,6 +1320,9 @@ BEGIN TRY
       SET @v_FtKeyMessage = CASE WHEN @WhatIf = 1 THEN '  WARNING: Would refuse ' + @v_FtKeySubject ELSE '  Unique index' + SUBSTRING(@v_FtKeySubject, 13, 4000) END +
                             ': ' + CAST(@v_FtKeyRows AS NVARCHAR(20)) + ' row(s) share a key value; the full-text index and its key stay as they are'
       RAISERROR('%s', 10, 100, @v_FtKeyMessage) WITH NOWAIT
+      IF @WhatIf = 1
+        INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+        VALUES (@@SPID, 'index', LEFT(SUBSTRING(@v_FtKeySubject, 14, LEN(@v_FtKeySubject) - 25), 400), 'wouldFail', CAST(@v_FtKeyRows AS NVARCHAR(20)) + ' row(s) share a key value')
     END
     SELECT @v_FtKeyId = MIN([RowId]) FROM #FullTextKeyChecks WITH (NOLOCK) WHERE [RowId] > @v_FtKeyId
   END

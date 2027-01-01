@@ -51,6 +51,7 @@ public abstract class ObjectScriptDeployFixture
     {
         public string Describe() => string.Join(", ", Outcomes.Select(kv => $"{kv.Key}={kv.Value}"));
         public string DescribeAudit() => string.Join(", ", Audit.Select(r => $"{r.ObjectType} {r.ObjectName} {r.Action}"));
+        public string WouldFail() => string.Join("; ", Audit.Where(r => r.Action == "wouldFail").Select(r => $"{r.ObjectType} {r.ObjectName}: {r.Detail}"));
     }
 
     /// <summary>A connection string from the engine's own test settings, landing on the main database.</summary>

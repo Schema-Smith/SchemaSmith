@@ -191,6 +191,9 @@ BEGIN
                                          ELSE 'WARNING: The deploy would fail. Foreign key ' + @v_RsLabel + ' cannot go back over stored rows that have no matching row in ' + @v_RsParent + '. Correct them. To find them: ' END
                                     + 'SELECT c.*' + @v_RsFrom + ';'
             IF @v_RsNotValidated IS NOT NULL RAISERROR('%s', 10, 100, @v_RsNotValidated) WITH NOWAIT
+            IF @v_RsBreaks = 1 AND NOT (@v_RsDeclared = 0 AND @v_RsForDelivery = 1)
+              INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
+              VALUES (@@SPID, 'foreignKey', @v_RsChild + '.' + QUOTENAME(@v_RsKey), 'wouldFail', LEFT('Stored rows have no matching row in ' + @v_RsParent, 400))
           END
         END
         ELSE

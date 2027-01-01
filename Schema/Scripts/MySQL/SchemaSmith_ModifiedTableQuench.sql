@@ -1146,19 +1146,20 @@ BEGIN
         END IF;
         IF @ss_fkc_count > 0 THEN
             SET @ss_fkc_refused := @ss_fkc_refused + 1;
+            SET @ss_fkc_why := CASE @ss_fkc_kind
+                                    WHEN 'orphans' THEN CONCAT(@ss_fkc_count, ' row(s) would have no matching row in the referenced table')
+                                    WHEN 'unique' THEN CONCAT(@ss_fkc_count, ' row(s) would share a value once its columns change')
+                                    WHEN 'nulls' THEN CONCAT(@ss_fkc_count, ' row(s) hold NULL, which NOT NULL refuses')
+                                    WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
+                                    ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END;
             INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse ', '  Refused: '), @ss_fkc_label, ' as declared: ',
-                                            CASE @ss_fkc_kind
-                                                 WHEN 'orphans' THEN CONCAT(@ss_fkc_count, ' row(s) would have no matching row in the referenced table')
-                                                 WHEN 'unique' THEN CONCAT(@ss_fkc_count, ' row(s) would share a value once its columns change')
-                                                 WHEN 'nulls' THEN CONCAT(@ss_fkc_count, ' row(s) hold NULL, which NOT NULL refuses')
-                                                 WHEN 'fit' THEN CONCAT('a stored value does not fit ', @ss_fkc_detail)
-                                                 ELSE CONCAT(@ss_fkc_detail, ', and the two sides of a key must match') END,
+            VALUES (CONNECTION_ID(), CONCAT(IF(p_WhatIf = 1, '  WARNING: Would refuse ', '  Refused: '), @ss_fkc_label, ' as declared: ', @ss_fkc_why,
                                             IF(p_WhatIf = 1, '', '; nothing was changed')));
             -- What stored rows decide only warns: a script of the package may correct them first.
             INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
-            SELECT CONNECTION_ID(), 'foreignKey', REPLACE(SUBSTRING(@ss_fkc_label, CHAR_LENGTH('foreign key ') + 1), '`', ''), 'wouldRefuse', CONCAT(@ss_fkc_detail, ', and the two sides of a key must match')
-              FROM (SELECT 1) one WHERE p_WhatIf = 1 AND @ss_fkc_kind = 'collation';
+            SELECT CONNECTION_ID(), CASE WHEN @ss_fkc_kind = 'unique' THEN 'index' WHEN @ss_fkc_kind IN ('nulls', 'fit') THEN 'column' ELSE 'foreignKey' END,
+                   REPLACE(SUBSTRING(@ss_fkc_label, LOCATE('`', @ss_fkc_label)), '`', ''), IF(@ss_fkc_kind = 'collation', 'wouldRefuse', 'wouldFail'), LEFT(@ss_fkc_why, 400)
+              FROM (SELECT 1) one WHERE p_WhatIf = 1;
         END IF;
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_FkChangeChecks WHERE RowId > @ss_fkc_id) INTO @ss_fkc_id;
     END WHILE;

@@ -236,17 +236,18 @@ public class DeploymentSummaryAssemblerTests
         Assert.That(oc.Modified.Columns, Is.EqualTo(1), "one column, renamed and changed");
     }
 
-    [Test]
-    public void Assemble_ObjectChanges_ARefusalAPreviewFound_IsListedOnce_WithItsReason_AndNotCounted()
+    [TestCase("wouldRefuse")]
+    [TestCase("wouldFail")]
+    public void Assemble_ObjectChanges_ARefusalAPreviewFound_IsListedOnce_WithItsReason_AndNotCounted(string action)
     {
         var cap = new ChangeAuditCapture();
-        cap.Record("table", "dbo.t", "wouldRefuse", detail: "why");
-        cap.Record("table", "dbo.t", "wouldRefuse", detail: "why");
+        cap.Record("table", "dbo.t", action, detail: "why");
+        cap.Record("table", "dbo.t", action, detail: "why");
         cap.MarkInstrumented();
 
         var oc = AssembleWith(changeAudit: cap, protectedModeEnabled: false).ObjectChanges;
 
-        Assert.That(oc.Details.Select(d => (d.ObjectName, d.Action, d.Reason)), Is.EqualTo(new[] { ("dbo.t", "wouldRefuse", "why") }));
+        Assert.That(oc.Details.Select(d => (d.ObjectName, d.Action, d.Reason)), Is.EqualTo(new[] { ("dbo.t", action, "why") }));
         Assert.That((oc.Created.Tables, oc.Modified.Tables, oc.Dropped.Tables), Is.EqualTo((0, 0, 0)));
     }
 
