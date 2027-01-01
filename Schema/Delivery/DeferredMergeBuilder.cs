@@ -182,6 +182,7 @@ internal static class DeferredMergeBuilder
 
         MergeScriptHelper.RefuseSridClash(Platform.SqlServer, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
         if (!isXml) MergeScriptHelper.RefuseStructuresSqlServer(tableData, columns);
+        MergeScriptHelper.RefuseOffsets(Platform.SqlServer, tableData, isXml, columns);
         // An insert-only pass, written as INSERT ... WHERE NOT EXISTS rather than MERGE: SQL Server refuses MERGE on a
         // memory-optimized table and on an append-only ledger table, which the first pass delivers without one. A
         // memory-optimized table needs the SNAPSHOT hint to be read inside an explicit transaction.
@@ -324,6 +325,7 @@ internal static class DeferredMergeBuilder
         if (fill && deferredSet.Count == 0) return "";
         var insertColumns = helper.GetInsertColumns(cmd, schemaOrDb, tableName, dataKeys);
         MergeScriptHelper.RefuseSridClash(Platform.PostgreSQL, columns, isXml ? MergeScriptHelper.GetXmlDataKeys(tableData) : MergeScriptHelper.GetJsonDataKeys(tableData));
+        MergeScriptHelper.RefuseOffsets(Platform.PostgreSQL, tableData, isXml, columns);
         // B1: the row source is the only thing that differs by encoding — see BuildDeferredXmlColumnsPostgreSql.
         var jsonSelectColumns = isXml ? null : BuildDeferredJsonColumnsPostgreSql(columns, asNull);
         var xmlColumnList = isXml ? BuildDeferredXmlColumnsPostgreSql(columns, asNull) : null;

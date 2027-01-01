@@ -60,6 +60,62 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         foreach (var name in new[] { "kid", "row", "parent", "TWIN", "twin" }) Exec(DropSql(name));
     }
 
+    // RefusedDeliveryMySqlFamilySharedTests has the one of MySQL and MariaDB.
+    [Test]
+    public void AnOffset_ForATimeWithoutAZone_IsRefusedWhereTheServerWouldLeaveItOut_AndAZIsLeftOut([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool xml, [Values("+01:00", "-05:30")] string offset)
+    {
+        if (Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("Its own test.");
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{DateTimeType}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}"{{(xml ? ", \"ContentEncoding\": \"Xml\"" : "")}} } }
+            """);
+        void Rows(string second) => WriteFile("", "row.tabledata", xml
+            ? $"<rows><row><c n=\"id\">1</c><c n=\"at\">2026-12-31T10:00:00</c></row><row><c n=\"id\">2</c><c n=\"at\">{second}</c></row></rows>"
+            : $"[ {{ \"id\": 1, \"at\": \"2026-12-31T10:00:00\" }}, {{ \"id\": 2, \"at\": \"{second}\" }} ]");
+
+        Rows("2026-12-31T10:00:00" + offset);
+        if (xml && Platform == Platform.SqlServer)
+        {
+            // Out of XML it stores the moment in UTC.
+            Deploy(deliverData: true);
+            Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE id = 2 AND at = '2026-12-31T{(offset[0] == '+' ? "09:00" : "15:30")}:00'"), Is.EqualTo(1));
+            return;
+        }
+        var said = string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log);
+        Assert.That(said, Does.Contain($"would leave out the offset of '2026-12-31T10:00:00{offset}'"));
+        Assert.That(said, Does.Contain($"The refused row: id = {(xml ? "\"2\"" : "2")}, row 2 of 2, column at."));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.Zero);
+
+        Rows("2026-12-31T10:00:00Z");
+        Deploy(deliverData: true);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(2));
+    }
+
+    // Two tables that reference each other are filled in two passes. The first refuses the value, so neither table gets a row.
+    [Test]
+    public void AnOffset_ForATimeWithoutAZone_IsRefusedInTheFirstOfTwoPasses()
+    {
+        if (Platform.GetBasePlatform() == Platform.MySQL) Assert.Ignore("Its own test.");
+        WritePackage("");
+        foreach (var (name, other) in new[] { ("row", "parent"), ("parent", "row") })
+        {
+            WriteFile("Tables", $"{name}.json", $$"""
+                { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "ref", "DataType": "INT", "Nullable": true }, { "Name": "at", "DataType": "{{DateTimeType}}", "Nullable": true } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+                  "ForeignKeys": [ { "Name": "fk_rfd_{{name}}_ref", "Columns": "ref", {{Related(other)}}, "RelatedColumns": "id" } ],
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "Insert/Update" } }
+                """);
+            WriteFile("", $"{name}.tabledata", """[ { "id": 1, "ref": 1, "at": "2026-12-31T10:00:00+01:00" } ]""");
+        }
+
+        var said = string.Join("\n", Deploy(expectSuccess: false, deliverData: true).Log);
+
+        Assert.That(said, Does.Contain("would leave out the offset of '2026-12-31T10:00:00+01:00'").And.Not.Contain("pass 2"));
+        Assert.That(new[] { Count($"SELECT COUNT(*) FROM {Table("row")}"), Count($"SELECT COUNT(*) FROM {Table("parent")}") }, Is.All.Zero);
+    }
+
     protected void WriteTables(string mergeType, string rows, string deliveryJson = "")
     {
         WriteFile("Tables", "parent.json", $$"""

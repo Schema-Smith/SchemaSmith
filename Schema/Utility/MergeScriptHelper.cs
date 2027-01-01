@@ -1198,6 +1198,7 @@ WHERE tc.CONSTRAINT_TYPE = 'PRIMARY KEY'
         var contentToken = contentFileToken
             ?? BuildContentFileToken(tableSchema, tableName, !string.IsNullOrEmpty(destSchemaOverride));
         if (!tokenizeScripts && !isXml) RefuseStructuresSqlServer(tableData, columns);
+        if (!tokenizeScripts) RefuseOffsets(Platform.SqlServer, tableData, isXml, columns);
         var contentValue = tokenizeScripts
             ? $"{{{{{contentToken}}}}}"
             : SqlServerDataLiteralBody(tableData, isXml);
@@ -1850,6 +1851,7 @@ SELECT CASE WHEN EXISTS (SELECT * FROM sys.identity_columns WHERE [object_id] = 
         AddNullKeys(Platform.PostgreSQL, dataKeys, keyColumns, shape.Columns);
         if (dataKeys != null) shape.Columns.RemoveAll(c => !dataKeys.Contains(c.Name));
         RefuseSridClash(Platform.PostgreSQL, shape.Columns);
+        if (!tokenizeScripts) RefuseOffsets(Platform.PostgreSQL, tableData, isXml, shape.Columns);
         var unsupportedComments = UnsupportedColumnCommentsPostgreSql(shape);
         var matchColumns = BuildPostgreSqlMatchColumns(keyColumns, shape.Columns);
         var identAndSeq = shape.IdentityAndSequence;
@@ -3772,6 +3774,33 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     internal static string StringifyStructuredTextValuesMySql(string tableData, List<MySqlColumnInfo> columns) =>
         StringifyRowStructures(tableData, columns.Where(c => !c.IsJson && MySqlStringTypes.Contains(c.DataType)).Select(c => c.Name).ToHashSet());
+
+    private static readonly Regex TimeWithOffset = new(@"[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?\s*[-+][0-9]{1,2}(:?[0-9]{2})*", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
+
+    // The same in a document, where the sign can be escaped. It finds more than that; the values are then read one by one.
+    private static readonly Regex MayHaveAnOffset = new(@":[0-9]{2}[0-9:.,]*\s*([-+]|\\u002[bBdD]|&#)", RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));
+
+    /// <summary>
+    /// A column that holds no time zone stores 10:00:00+01:00 as 10:00:00, without a warning, so times of different zones would stand
+    /// side by side. A Z is left out as well, and the column then holds the UTC time the data gives. SQL Server does this to JSON; out of
+    /// XML it stores the offset's moment in UTC, and a DATETIME refuses an offset itself. MySQL and MariaDB: see TimesInUtcMySql.
+    /// </summary>
+    internal static void RefuseOffsets(Platform platform, string tableData, bool isXml, IReadOnlyList<MergeColumnInfo> columns)
+    {
+        if (isXml && platform == Platform.SqlServer) return;
+        var times = (columns ?? []).Where(c => c.DataType is not null && (platform == Platform.SqlServer ? c.DataType == "datetime2" : c.DataType is "timestamp" or "_timestamp")).Select(c => c.Name).ToList();
+        if (times.Count == 0 || string.IsNullOrWhiteSpace(tableData) || !MayHaveAnOffset.IsMatch(tableData)) return;
+        List<Dictionary<string, string>> rows;
+        try { rows = DeliveredContent.RowsOf(tableData, isXml); }
+        // The server reports what is wrong with it.
+        catch (Newtonsoft.Json.JsonException) { return; }
+        catch (System.Xml.XmlException) { return; }
+        catch (InvalidCastException) { return; }
+        foreach (var row in rows)
+            foreach (var name in times)
+                if (row.TryGetValue(name, out var value) && TimeWithOffset.IsMatch(value))
+                    throw new InvalidOperationException($"A {(platform == Platform.SqlServer ? "DATETIME2" : "timestamp")} column holds no time zone, and this server would leave out the offset of '{value.Trim()}'. Take the offset off the value.");
+    }
 
     private static readonly Regex TimeWithZoneMySql = new(@"^\s*(?<minute>[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2})(:(?<second>[0-9]{2})(?<fraction>\.[0-9]+)?)?\s*(?<zone>[Zz]|[-+][0-9]{2}:[0-9]{2})\s*$",
         RegexOptions.CultureInvariant | RegexOptions.ExplicitCapture, TimeSpan.FromSeconds(10));

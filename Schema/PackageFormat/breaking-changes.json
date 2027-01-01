@@ -407,6 +407,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server and PostgreSQL: a delivery refuses an offset for a column that holds no time zone",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "PostgreSQL: a delivery with `MergeDisableTriggers` keeps foreign keys enforced",
       "packageFormat": false
     },
