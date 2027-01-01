@@ -159,6 +159,27 @@ public abstract class RefusedDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")}"), Is.EqualTo(2));
     }
 
+    // It names the same moment as a Z, and PostgreSQL writes a time with a zone that way.
+    [Test]
+    public void AZeroOffset_ForATimeWithoutAZone_IsLeftOutAsAZIs([Values("Insert", "Insert/Update")] string mergeType, [Values] bool xml, [Values("+00:00", "-00:00")] string offset)
+    {
+        var isMySql = Platform.GetBasePlatform() == Platform.MySQL;
+        if (isMySql && offset[0] == '-' && Platform == Platform.MySQL) Assert.Ignore("MySQL has no -00:00.");
+        WritePackage("");
+        WriteFile("Tables", "row.json", $$"""
+            { {{Identity("row")}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{DateTimeType}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("row")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "DataDelivery": { "ContentFile": "row.tabledata", "MergeType": "{{mergeType}}"{{(xml ? ", \"ContentEncoding\": \"Xml\"" : "")}} } }
+            """);
+        WriteFile("", "row.tabledata", xml ? $"<rows><row><c n=\"id\">1</c><c n=\"at\">2026-12-31T10:00:00{offset}</c></row></rows>" : $"[ {{ \"id\": 1, \"at\": \"2026-12-31T10:00:00{offset}\" }} ]");
+
+        Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty);
+        Deploy(deliverData: true);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("row")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(1));
+        AssertRedeliveryTouchesNothing(() => Deploy(deliverData: true), Table("row"), 1);
+    }
+
     // The server fills such a column, and its value in the file is ignored whatever it holds.
     [Test]
     public void AValueForAComputedColumn_IsIgnored_WithAnOffsetOrACharacterTheColumnLacks([Values("Insert", "Insert/Update")] string mergeType, [Values] bool offset)

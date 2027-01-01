@@ -550,7 +550,7 @@ internal static class DeferredMergeBuilder
         if (fill && deferredSet.Count == 0) return "";
         MergeScriptHelper.RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, MergeScriptHelper.IsGeometryTypeMySql(c.DataType))).ToList(), MergeScriptHelper.GetJsonDataKeys(tableData));
 
-        (tableData, columns) = MergeScriptHelper.TimesInUtcMySql(tableData, columns);
+        (tableData, columns) = MergeScriptHelper.TimesInUtcMySql(tableData, columns, () => MergeScriptHelper.ServerVersionMySql(cmd));
         var jsonSource = MergeScriptHelper.BuildJsonRowSourceMySql(columns, versionNum, MergeScriptHelper.JsonTableMisreadsScalarsMySql(cmd, versionNum));
         tableData = MergeScriptHelper.DecodeSurrogateEscapesMySql(MergeScriptHelper.QuoteInexactNumbersMySql(
             MergeScriptHelper.StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);

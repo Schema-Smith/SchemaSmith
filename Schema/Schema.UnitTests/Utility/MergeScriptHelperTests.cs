@@ -3478,6 +3478,12 @@ public class MergeScriptHelperTests
         Assert.That(read.Select(c => c.HasUtcMark), Is.EqualTo(new[] { false, utc != null }));
     }
 
+    [TestCase("8.0.18", "+00:00", "2026-12-31T10:00:00")]
+    [TestCase("10.11.10-MariaDB", "-00:00", "2026-12-31T10:00:00")]
+    [TestCase("8.0.19", "+00:00", "2026-12-31T10:00:00+00:00")]
+    public void TimesInUtcMySql_TakesAZeroOffsetOffADatetime_WhereTheServerDoesNotReadIt(string serverVersion, string offset, string written) =>
+        Assert.That(MergeScriptHelper.TimesInUtcMySql($$"""[{"at":"2026-12-31T10:00:00{{offset}}"}]""", [new() { Name = "at", DataType = "datetime" }], () => serverVersion).TableData, Does.Contain($"\"{written}\""));
+
     [TestCase("2026-12-31T10:00:00Z", "2026-12-31T10:00:00")]
     [TestCase("2026-12-31 10:00:00.5 z ", "2026-12-31 10:00:00.5")]
     [TestCase("2026-12-31T10:00:00+01:00", "2026-12-31T10:00:00+01:00")]

@@ -2475,7 +2475,7 @@ END {tag} LANGUAGE plpgsql;
         RefuseSridClash(Platform.MySQL, columns.Select(c => (c.Name, IsGeometryTypeMySql(c.DataType))).ToList());
         var rowSourceVersionNum = RowSourceVersionNumMySql(cmd, mySqlServerVersionNum);
         var misreadsScalars = JsonTableMisreadsScalarsMySql(cmd, rowSourceVersionNum);
-        (tableData, columns) = TimesInUtcMySql(tableData, columns);
+        (tableData, columns) = TimesInUtcMySql(tableData, columns, () => ServerVersionMySql(cmd));
         var jsonSource = BuildJsonRowSourceMySql(columns, rowSourceVersionNum, misreadsScalars);
         if (!IsMariaDbVersionNum(rowSourceVersionNum) && MySqlFamilyHasJsonTable(rowSourceVersionNum))
             jsonSource = MarkTypedRowSourceMySql(tableName, jsonSource);
@@ -2580,7 +2580,7 @@ END {tag} LANGUAGE plpgsql;
         var columns = all.Where(c => read.Contains(c.Name)).ToList();
         var delivered = NamesIn(Platform.MySQL, columns.Select(c => c.Name));
         var rowSourceVersion = RowSourceVersionNumMySql(cmd, serverVersionNum);
-        (tableData, columns) = TimesInUtcMySql(tableData, columns);
+        (tableData, columns) = TimesInUtcMySql(tableData, columns, () => ServerVersionMySql(cmd));
         tableData = DecodeSurrogateEscapesMySql(QuoteInexactNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
         var isMariaDb = IsMariaDbVersionNum(serverVersionNum);
         var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersion);
@@ -3797,7 +3797,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
     // a mark beside it that tells the row source to take it from UTC to the session's zone. What a TIMESTAMP cannot hold is left
     // for the server to refuse. A DATETIME has no zone: a Z is taken off it, and LostOffsets has refused an offset the server
     // would leave out. Returns the columns too, with those that have a mark.
-    internal static (string TableData, List<MySqlColumnInfo> Columns) TimesInUtcMySql(string tableData, List<MySqlColumnInfo> columns)
+    internal static (string TableData, List<MySqlColumnInfo> Columns) TimesInUtcMySql(string tableData, List<MySqlColumnInfo> columns, Func<string> serverVersion = null)
     {
         var times = columns.Where(c => c.DataType.ToLowerInvariant() is "timestamp" or "datetime").ToDictionary(c => c.Name, StringComparer.Ordinal);
         var marked = new HashSet<string>(StringComparer.Ordinal);
@@ -3805,7 +3805,7 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
         {
             if (TimeWithZoneMySql.Match(value) is not { Success: true } time) return null;
             var zone = time.Groups["zone"].Value;
-            if (times[name].DataType.Equals("datetime", StringComparison.OrdinalIgnoreCase)) return zone is "Z" or "z" ? $"\"{value.TrimEnd()[..^1].Trim()}\"" : null;
+            if (times[name].DataType.Equals("datetime", StringComparison.OrdinalIgnoreCase)) return zone is "Z" or "z" || (zone[1..] == "00:00" && !LostOffsets.ReadsOffsetsMySql(serverVersion?.Invoke())) ? $"\"{value.TrimEnd()[..^zone.Length].Trim()}\"" : null;
             if (UtcOf(time, zone) is not { } utc) return null;
             marked.Add(name);
             return $"\"{utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}{time.Groups["fraction"].Value}\", \"{UtcMarkMySql(times[name])}\": 1";
