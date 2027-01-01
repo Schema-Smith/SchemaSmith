@@ -68,6 +68,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server: a deploy warns when it switches change data capture or change tracking off, or resets the tracking",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "MySQL and MariaDB: six more warnings count under `--ExitNonZeroOnWarning`",
       "packageFormat": false
     },
@@ -609,6 +614,16 @@
       "release": "Unreleased",
       "entry": "MySQL 8.0.13 to 8.0.20: a merge script from DataTongs 2.8.0 or earlier whose data holds a `null` is refused",
       "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
+      "entry": "MariaDB 10.2.22 and later: `DropCheckConstraintsRemovedFromProduct` set to `false` also keeps a column's own `CHECK`",
+      "packageFormat": true,
+      "platforms": ["MariaDb"],
+      "where": "Product.json, Template.json, Table JSON and the settings file",
+      "properties": ["DropCheckConstraintsRemovedFromProduct", "CheckExpression"],
+      "fingerprint": "DropCheckConstraintsRemovedFromProduct set to false where a column on the server has a check of its own and its file has no CheckExpression. The check was removed; now it stays.",
+      "rewrite": "Declare the check as the column's CheckExpression, or deploy once with the setting true to remove it."
     },
     {
       "release": "Unreleased",

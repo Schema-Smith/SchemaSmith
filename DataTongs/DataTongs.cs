@@ -290,6 +290,7 @@ public class DataTongs
         try
         {
             cmd.CommandText = $"SELECT 1 FROM `{database.Replace("`", "``")}`.`{table.Replace("`", "``")}` LIMIT 0";
+            using var wait = SourceLockTimeout.WaitWhole(cmd, _platform);
             using var reader = cmd.ExecuteReader();
             while (reader.Read()) { }
         }
@@ -1270,6 +1271,7 @@ FROM {qualifiedTable}
 ORDER BY {orderColumns};";
         var separator = mariaDb ? "," : ", ";
         var json = new StringBuilder("[");
+        using (SourceLockTimeout.WaitWhole(cmd, _platform))
         using (var reader = cmd.ExecuteReader())
         {
             var first = true;
@@ -1295,6 +1297,7 @@ ORDER BY {orderColumns};";
             var name = $"`{Identifier.EscapeDelimited(column.Name, Platform.MySQL)}`";
             cmd.CommandText = $"SELECT JSON_OBJECT('v', {name}), {name}, JSON_OBJECT({MySqlNameMatch.Literal("v")}, JSON_COMPACT({name})), CONVERT(JSON_COMPACT({name}) USING utf8mb4) FROM `{Identifier.EscapeDelimited(databaseName, Platform.MySQL)}`." +
                               $"`{Identifier.EscapeDelimited(tableName, Platform.MySQL)}` WHERE {name} IS NOT NULL LIMIT 1";
+            using var wait = SourceLockTimeout.WaitWhole(cmd, Platform.MariaDb);
             using var reader = cmd.ExecuteReader();
             column.JsonReadAsText = reader.Read() && JsonText.IsStringOf(reader.GetString(0), "v", reader.GetString(1));
             column.JsonNotNested = column.JsonReadAsText && JsonText.IsStringOf(reader.GetString(2), "v", reader.GetString(3));

@@ -311,13 +311,8 @@
            "DataType" = CASE TRIM(UPPER(c."DataType" COLLATE "C")) WHEN 'SERIAL2' THEN 'INT2' WHEN 'SERIAL8' THEN 'INT8' ELSE 'INT4' END,
            "Nullable" = FALSE,
            "Default" = 'nextval(''' ||
-                       REPLACE(CASE WHEN TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName")) IS NOT NULL
-                             AND EXISTS (SELECT 1 FROM pg_attribute a
-                                          WHERE a.attrelid = TO_REGCLASS(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"))
-                                            AND a.attname = c."Name" AND NOT a.attisdropped)
-                             AND pg_get_serial_sequence(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"), c."Name") IS NOT NULL
-                            THEN pg_get_serial_sequence(QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT(c."TableName"), c."Name")::regclass::text
-                            ELSE QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT("SchemaSmith"."SerialSequenceName"(c."TableSchema", c."TableName", c."Name")) END, '''', '''''') ||
+                       REPLACE(COALESCE("SchemaSmith"."ColumnSequence"(c."TableSchema", c."TableName", c."Name", 'a')::TEXT,
+                                        QUOTE_IDENT(c."TableSchema") || '.' || QUOTE_IDENT("SchemaSmith"."SerialSequenceName"(c."TableSchema", c."TableName", c."Name"))), '''', '''''') ||
                        '''::regclass)'
      WHERE TRIM(UPPER(c."DataType" COLLATE "C")) IN ('SERIAL2', 'SERIAL4', 'SERIAL8');
     -- Family defaults, applied AFTER the synonym fold so both spellings of a type reach one rule.

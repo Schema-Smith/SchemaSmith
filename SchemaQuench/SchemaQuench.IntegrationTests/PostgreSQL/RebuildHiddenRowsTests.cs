@@ -100,16 +100,18 @@ public class RebuildHiddenRowsTests : ObjectScriptDeployFixture
         });
     }
 
-    [Test]
-    public void AColumnMadeIdentityInARebuild_StartsPastTheHiddenRows()
+    [TestCase(true, TestName = "AColumnMadeIdentityInARebuild_StartsPastTheHiddenRows")]
+    [TestCase(false, TestName = "AColumnMadeIdentityInPlace_StartsPastTheHiddenRows")]
+    public void AColumnMadeIdentity_StartsPastTheHiddenRows(bool rebuild)
     {
         ArrangeTheTable("nobody");
-        WriteTable(IdentityId);
+        WriteTable(IdentityId, rebuild);
 
         Deploy(login: (Role, _password));
         Exec("INSERT INTO public.rh_orders (tenant) VALUES ('t1')");
 
         Assert.That(Scalar("SELECT string_agg(id::text, ',' ORDER BY id) FROM public.rh_orders"), Is.EqualTo("1,2,3,4,5,6,7"));
+        Assert.That(Forced(), Is.EqualTo(1), "the policy applies to the owner again");
     }
 
     // A preview changes nothing, so it reads what the account may see and says what it cannot tell.

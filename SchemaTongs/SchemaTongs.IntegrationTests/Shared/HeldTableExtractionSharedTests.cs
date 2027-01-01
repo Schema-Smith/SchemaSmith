@@ -96,6 +96,8 @@ public abstract class HeldTableExtractionSharedTests
             Assert.That(stopped, Is.Not.Null, "the extraction ran on past a table it could not read; written: " + string.Join(", ", written.Keys));
             Assert.That(stopped?.Message ?? "(no refusal)", Does.Contain("is held by another session (its DDL, or a lock it took)").And.Contain("Source:LockTimeoutSeconds"), "the refusal says why and names the setting");
             Assert.That(waits, Is.Not.Empty, "the extraction was refused, but no read was seen waiting on the held table, so its waits went unmeasured");
+            Assert.That(waits.Select(w => w.Length).DefaultIfEmpty().Max(), Is.GreaterThanOrEqualTo(TimeSpan.FromSeconds(LockTimeoutSeconds - 1)),
+                $"no read waited as long as Source:LockTimeoutSeconds ({LockTimeoutSeconds}) says: {described}");
             Assert.That(waits.Count, Is.LessThanOrEqualTo(mostWaits), $"more reads waited on the held table than {Platform} {version} needs: {described}");
             Assert.That(waits.Where(w => w.Length > TimeSpan.FromSeconds(LockTimeoutSeconds + 2)), Is.Empty,
                 $"a read waited past Source:LockTimeoutSeconds ({LockTimeoutSeconds}) on the held table: {described}");

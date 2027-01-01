@@ -18,6 +18,15 @@ BEGIN TRY
   RAISERROR('Enable/Disable CDC', 10, 100) WITH NOWAIT
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
   BEGIN
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: Switching change data capture off on ' + REPLACE(REPLACE(t.[Schema] + '.' + t.[Name], '''', ''''''), '%', '%%') +
+                            ', as the package declares: its change tables go, with every captured row in them'', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10)
+                       FROM #Tables t WITH (NOLOCK)
+                       JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name])
+                       WHERE t.EnableCDC = 0 AND st.is_tracked_by_cdc = 1
+                       ORDER BY t.[Schema], t.[Name]
+                       FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    EXEC(@v_SQL)
+
     SET @v_SQL = ''
     SELECT @v_SQL = @v_SQL +
       CASE WHEN t.EnableCDC = 1 AND st.is_tracked_by_cdc = 0

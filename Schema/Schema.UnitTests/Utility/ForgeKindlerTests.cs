@@ -460,7 +460,8 @@ public class ForgeKindlerTests
         // + ColumnReaders (what a column's change takes down and puts back).
         // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
         // + ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
-        Assert.That(postgres.Length, Is.EqualTo(89));
+        // + ColumnSequence, StartSequenceAfterRows (the sequence in use behind a column; a new one goes on after the rows).
+        Assert.That(postgres.Length, Is.EqualTo(91));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor
@@ -597,7 +598,7 @@ public class ForgeKindlerTests
         // +2 = SystemTimePeriodRole (an explicit period column's role) + SupportsExplicitSystemTimeConversion (MariaDB 11.7).
         // +1 = SchemaSmith_ExpressionMapAdopt (#508: an unrecorded expression checked on a scratch copy before it is re-applied).
         // +1 = SchemaSmith_GeneratedKindChanged (MY-022: a VIRTUAL <-> STORED switch joins the generated-status drop and re-add).
-        // +2 = SchemaSmith_DropModifiedFullTextIndexes + SchemaSmith_CreateMissingFullTextIndexes (#530: both index paths).
+        // +2 = SchemaSmith_CreateMissingFullTextIndexes + one since folded into it (#530: both index paths).
         // +1 = SchemaSmith_ColumnTypeDiffers (MA-054: a type change takes down the foreign keys on its column first).
         // +1 = SchemaSmith_CaseRespellKeepsOldSpelling (a case-only respelling a foreign key blocks, on old MariaDB patches).
         // +3 = SupportsSystemTimePartitionCount + SupportsSystemTimeAutoPartitions + SystemTimePartitionable (D8 SYSTEM_TIME).
@@ -630,7 +631,7 @@ public class ForgeKindlerTests
         // +2 = SchemaSmith_IndexExpressionCutText and SchemaSmith_KeepCutIndexes (an index an earlier extraction cut short stays).
         // +1 = SchemaSmith_DefaultKindsDiffer (a string default and the expression of the same text).
         // +1 = SchemaSmith_RowsBreakingForeignKey (whether stored rows break a key that was put back unchecked).
-        Assert.That(mysql.Length, Is.EqualTo(136));
+        Assert.That(mysql.Length, Is.EqualTo(135));
     }
 
     [Test]

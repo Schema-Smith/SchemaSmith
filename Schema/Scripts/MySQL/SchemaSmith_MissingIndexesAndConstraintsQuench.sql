@@ -207,7 +207,8 @@ BEGIN
     IF p_WhatIf = 1 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Create missing indexes');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT(
+        SELECT CONNECTION_ID(), IF(d.CopyRebuild = 2, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName, ' ALTER INDEX ', i.IndexName,
+                      CASE WHEN i.IsVisible = 0 THEN SchemaSmith_IndexInvisibleClause() WHEN CAST(SchemaSmith_IndexInvisibleClause() AS BINARY) = CAST(' IGNORED' AS BINARY) THEN ' NOT IGNORED' ELSE ' VISIBLE' END), CONCAT(
                       CASE WHEN d.IndexName IS NOT NULL
                            THEN CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
                                        ' DROP INDEX ', i.IndexName, ', ADD ')
@@ -226,7 +227,9 @@ BEGIN
                       CASE WHEN UPPER(i.IndexType) = 'VECTOR' THEN CONCAT(IF(i.VectorM IS NULL, '', CONCAT(' M=', i.VectorM)), IF(i.VectorDistance IS NULL, '', CONCAT(' DISTANCE=', QUOTE(i.VectorDistance), ''))) ELSE '' END,
                       CASE WHEN i.Comment IS NOT NULL AND i.Comment != ''
                            THEN CONCAT(' COMMENT ', QUOTE(i.Comment), '')
-                           ELSE '' END)
+                           ELSE '' END,
+                      CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
+                      IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')))
         FROM _SchemaSmith_Indexes i
         LEFT JOIN _SchemaSmith_DeferredIndexSwaps d
                ON d.TableName = CONVERT(SchemaSmith_StripBacktickWrapping(i.TableName) USING utf8mb4) COLLATE utf8mb4_bin
@@ -295,7 +298,8 @@ BEGIN
         SELECT
             CONCAT('  Create index: ', SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName),
                 CASE WHEN COALESCE(i.VariantName, '') <> '' THEN CONCAT(' (variant: ', i.VariantName, ')') ELSE '' END),
-            CONCAT(
+            IF(d.CopyRebuild = 2, CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName, ' ALTER INDEX ', i.IndexName,
+                      CASE WHEN i.IsVisible = 0 THEN SchemaSmith_IndexInvisibleClause() WHEN CAST(SchemaSmith_IndexInvisibleClause() AS BINARY) = CAST(' IGNORED' AS BINARY) THEN ' NOT IGNORED' ELSE ' VISIBLE' END), CONCAT(
                 CASE WHEN d.IndexName IS NOT NULL
                      THEN CONCAT('ALTER TABLE `', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.', i.TableName,
                                  ' DROP INDEX ', i.IndexName, ', ADD ')
@@ -317,7 +321,7 @@ BEGIN
                      ELSE '' END,
                 CASE WHEN i.IsVisible = 0 AND SchemaSmith_SupportsInvisibleIndex() = 1 THEN SchemaSmith_IndexInvisibleClause() ELSE '' END,
                 IF(d.CopyRebuild = 1, ', ALGORITHM=COPY', '')
-            ),
+            )),
             CONCAT(SchemaSmith_StripBacktickWrapping(i.TableName), '.', SchemaSmith_StripBacktickWrapping(i.IndexName)),
             IF(d.CopyRebuild = 1, 2, d.IndexName IS NOT NULL),
             i.TableKey, i.IndexKey
@@ -796,8 +800,8 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
 
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnsOwnChecks;
 
-    -- With the drop switched off, a check listed under a renamed column's old name still goes when the column is modified,
-    -- because the MODIFY leaves it out. The deploy logs it then, so the preview does here.
+    -- With the drop switched off, a check listed under a renamed column's old name goes when the column is modified and the
+    -- MODIFY could not restate it (KeptCheck). The deploy logs it then, so the preview does here.
     IF p_WhatIf = 1 AND VERSION() LIKE '%MariaDB%' AND SchemaSmith_ServerVersionNum() >= 1005
        AND EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit WHERE SessionId = CONNECTION_ID() AND ObjectType = 'column' AND ActionType = 'wouldModify')
        AND (p_DropCheckConstraintsRemovedFromProduct = 0 OR EXISTS (SELECT 1 FROM _SchemaSmith_Tables WHERE COALESCE(DropCheckConstraintsRemovedFromProduct, 1) = 0)) THEN
@@ -810,15 +814,16 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
             Clause TEXT,
             ColumnName VARCHAR(260),
             IsDeclared TINYINT,
-            IsModified TINYINT
+            IsModified TINYINT,
+            IsKept TINYINT
         ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         SET @v_mtDbCi = v_DbCi;
         SET @exec_sql = CONCAT(
-            'INSERT INTO _SchemaSmith_KeptColumnChecks (TableName, ConstraintName, Clause, ColumnName, IsDeclared, IsModified) ',
+            'INSERT INTO _SchemaSmith_KeptColumnChecks (TableName, ConstraintName, Clause, ColumnName, IsDeclared, IsModified, IsKept) ',
             'SELECT CONVERT(cc.TABLE_NAME USING utf8mb4), CONVERT(cc.CONSTRAINT_NAME USING utf8mb4), SchemaSmith_CleanCheckClause(CONVERT(cc.CHECK_CLAUSE USING utf8mb4)), col.ColumnName, ',
             '       TRIM(COALESCE(col.CompareCheckExpression, '''')) <> '''', ',
             '       EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = ''column'' AND a.ActionType = ''wouldModify'' ',
-            '                  AND CAST(a.ObjectName AS BINARY) = CAST(CONCAT(SchemaSmith_StripBacktickWrapping(col.TableName), ''.'', SchemaSmith_StripBacktickWrapping(col.ColumnName)) AS BINARY)) ',
+            '                  AND CAST(a.ObjectName AS BINARY) = CAST(CONCAT(SchemaSmith_StripBacktickWrapping(col.TableName), ''.'', SchemaSmith_StripBacktickWrapping(col.ColumnName)) AS BINARY)), col.KeptCheck IS NOT NULL ',
             'FROM INFORMATION_SCHEMA.CHECK_CONSTRAINTS cc ',
             'JOIN _SchemaSmith_Tables t ON t.TableKey = SchemaSmith_IdentifierKey(cc.TABLE_NAME) AND t.NewTable = 0 ',
             '                          AND (', p_DropCheckConstraintsRemovedFromProduct, ' = 0 OR COALESCE(t.DropCheckConstraintsRemovedFromProduct, 1) = 0) ',
@@ -836,13 +841,13 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
                                        '), which the package does not declare', IF(COUNT(*) = 1 OR MIN(IsModified) = 1, '', ', if it belongs to a column this deploy modifies'))
           FROM _SchemaSmith_KeptColumnChecks
          GROUP BY TableName, ConstraintName
-        HAVING MAX(IsModified) = 1 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0)
+        HAVING MAX(IsModified) = 1 AND MAX(IsKept) = 0 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0)
          ORDER BY TableName, ConstraintName;
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
         SELECT CONNECTION_ID(), 'constraint', CONCAT(TableName, '.', ConstraintName), 'wouldDrop'
           FROM _SchemaSmith_KeptColumnChecks
          GROUP BY TableName, ConstraintName
-        HAVING MAX(IsModified) = 1 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0);
+        HAVING MAX(IsModified) = 1 AND MAX(IsKept) = 0 AND (COUNT(*) > 1 OR MAX(IsDeclared) = 0);
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_KeptColumnChecks;
     END IF;
 
