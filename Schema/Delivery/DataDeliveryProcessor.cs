@@ -292,10 +292,11 @@ public class DataDeliveryProcessor : IDataDelivery
         var delivered = new HashSet<string>(StringComparer.Ordinal);
         // The parts of a content file in which two rows share their key, for a delivery in two passes.
         var sharedKeys = new Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey>();
+        var addedInPass1 = new HashSet<(IDeliverableTable Table, int Index)>();
         var pass2Units = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)>();
         // The deliveries whose rows are stored and whose deletes wait for the tables that reference theirs.
         var deletesLeft = new List<(IDeliverableTable Table, int Index, DataDelivery Delivery)>();
-        var referencedByDeletes = ReferencedByDeletes(appliedByTable.Where(a => a.Value.Any(d => Deletes(d.Delivery))).Select(a => a.Key), tableNamed, platform);
+        var referencedByChanges = ReferencedByChanges(appliedByTable.Where(a => a.Value.Any(d => Deletes(d.Delivery) || Updates(d.Delivery))).Select(a => a.Key), tableNamed, platform);
         // Failing SQL per (table, delivery), recorded on failure but NOT written to an artifact yet.
         // A delivery that fails an early dependency-ordering pass often succeeds on retry, so writing
         // the artifact inline would leave a misleading "Failed DataDelivery" artifact on a green
@@ -336,7 +337,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
                 try
                 {
-                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, referencedByDeletes.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
+                    DeliverTable(context, table, tableDataMap, deferredColumns, delivered, pass2Units, false, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, addedInPass1, referencedByChanges.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
                 }
                 catch (Exception ex)
                 {
@@ -363,7 +364,7 @@ public class DataDeliveryProcessor : IDataDelivery
         {
             try
             {
-                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, referencedByDeletes.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
+                DeliverTable(context, table, tableDataMap, new List<string>(), delivered, pass2Units, true, pendingArtifacts, deliverySucceeded, appliedByTable[table], lastDeliveries, sharedKeys, addedInPass1, referencedByChanges.Contains(DataDeliveryHelper.GetTableKey(table, platform)) ? deletesLeft : null);
             }
             catch (Exception ex)
             {
@@ -424,7 +425,7 @@ public class DataDeliveryProcessor : IDataDelivery
                             {
                                 ExecuteDelivery(context, delivery, schemaOrDb, table.Name, mergeScript);
                             }
-                            catch (System.Data.Common.DbException ex) when (delete && referencedByDeletes.Contains(tableKey) && IsStillReferenced(ex))
+                            catch (System.Data.Common.DbException ex) when (delete && referencedByChanges.Contains(tableKey) && IsStillReferenced(ex))
                             {
                                 ExecuteDelivery(context, delivery, schemaOrDb, table.Name, Merge(false));
                                 deletesLeft.Add((table, index, delivery));
@@ -439,7 +440,7 @@ public class DataDeliveryProcessor : IDataDelivery
                         pendingArtifacts[artifactKey] = WithDeliveryTimeZone(context, delivery, mergeScript);
                         var detail = RefusalDetail(context, new LastDelivery(delivery, schemaOrDb, table.Name, content, keyColumns), ex);
                         var takenBack = insertOnly || sharedKeys.ContainsKey((table, index));
-                        logError($"    Error in pass 2 for {tableKey}: {content.Said(ex.Message)}{detail}" + (takenBack ? "" : " The rows pass 1 added are in the table, " +
+                        logError($"    Error in pass 2 for {tableKey}: {content.Said(ex.Message)}{detail}" + (takenBack || !addedInPass1.Contains((table, index)) ? "" : " The rows pass 1 added are in the table, " +
                                  $"with {string.Join(", ", deferred)} still NULL."));
                         if (insertOnly) fillFailed.Add(tableKey);
                         else if (takenBack) TakeBackAddedRows(context, [(table, index, delivery, deferred)], logError);
@@ -464,6 +465,8 @@ public class DataDeliveryProcessor : IDataDelivery
             firstRoot ??= error;
         }
 
+        if (context.WhatIf) ReferencedDeletes.Warn(context, appliedByTable, (table, index, delivery) => ContentOf(tableDataMap, table, index, delivery));
+
         if (fillFailed.Count > 0) TakeBackAddedRows(context, [.. pass2Units.Where(u => IsInsertOnly(u.Delivery))], logError);
         else filled.ForEach(key => context.RecordDelivery?.Invoke(key));
 
@@ -482,9 +485,9 @@ public class DataDeliveryProcessor : IDataDelivery
         }
     }
 
-    // The tables a delivery deletes from while another one deletes from a table that references them.
-    private static HashSet<string> ReferencedByDeletes(IEnumerable<IDeliverableTable> deleting, Func<string, string> tableNamed, string platform) =>
-        [.. deleting.SelectMany(t => t.DeliverableForeignKeys.Select(fk => DataDeliveryHelper.ReferencedTable(fk, tableNamed, platform))
+    // The tables that a table this run updates or deletes from references: until it is delivered, a row to delete can still be referenced.
+    private static HashSet<string> ReferencedByChanges(IEnumerable<IDeliverableTable> changed, Func<string, string> tableNamed, string platform) =>
+        [.. changed.SelectMany(t => t.DeliverableForeignKeys.Select(fk => DataDeliveryHelper.ReferencedTable(fk, tableNamed, platform))
             .Where(r => r != null && r != DataDeliveryHelper.GetTableKey(t, platform)))];
 
     // The deletes run in rounds, for as long as one of them succeeds: a chain of references is undone from its end.
@@ -537,9 +540,9 @@ public class DataDeliveryProcessor : IDataDelivery
 
     private static readonly Regex PostGisType = new(@"\b(geometry|geography)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
-    private static bool Updates(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase);
+    internal static bool Updates(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Update", StringComparison.OrdinalIgnoreCase);
 
-    private static bool Deletes(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase);
+    internal static bool Deletes(DataDelivery delivery) => (delivery.MergeType ?? "").Contains("Delete", StringComparison.OrdinalIgnoreCase);
 
     private static string MatchProblem(DataDeliveryContext context, IDeliverableTable table, DataDelivery delivery, bool onServer)
     {
@@ -630,7 +633,8 @@ public class DataDeliveryProcessor : IDataDelivery
         List<(IDeliverableTable Table, int Index, DataDelivery Delivery, List<string> DeferredColumns)> pass2Units,
         bool isCircularFallback, Dictionary<string, string> pendingArtifacts, HashSet<string> deliverySucceeded,
         List<(int Index, DataDelivery Delivery)> appliedDeliveries, Dictionary<string, LastDelivery> lastDeliveries,
-        Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey> sharedKeys, List<(IDeliverableTable Table, int Index, DataDelivery Delivery)> deletesLeft)
+        Dictionary<(IDeliverableTable Table, int Index), RowsBySharedKey> sharedKeys, HashSet<(IDeliverableTable Table, int Index)> addedInPass1,
+        List<(IDeliverableTable Table, int Index, DataDelivery Delivery)> deletesLeft)
     {
         var platform = context.Platform;
         var helper = context.ScriptHelper;
@@ -676,6 +680,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 var mergeScript = BuildDeferredMergeScript(context, schemaOrDb, table, delivery, content, keyColumns, deferredColumns, addedRows,
                     rows == null ? DeferredMergeBuilder.Step.Add : DeferredMergeBuilder.Step.NoteKeys);
 
+                var before = addedRows == null ? RowsIn(context, schemaOrDb, table.Name) : null;
                 try
                 {
                     if (addedRows != null && string.Equals(platform, "SqlServer", StringComparison.OrdinalIgnoreCase))
@@ -695,6 +700,7 @@ public class DataDeliveryProcessor : IDataDelivery
                 }
 
                 pendingArtifacts.Remove(artifactKey);   // pass-1 succeeded — clear any earlier deferred artifact
+                if (before < RowsIn(context, schemaOrDb, table.Name)) addedInPass1.Add((table, index));
                 pass2Units.Add((table, index, delivery, deferredColumns));
                 deliverySucceeded.Add(deliveryKey);
             }
@@ -792,7 +798,7 @@ public class DataDeliveryProcessor : IDataDelivery
 
     // A delivery that records the zone its data was extracted in runs in that zone, so its TIMESTAMP values arrive as
     // they were read. MySQL family only: the other engines' zone-aware types carry their offset in the value.
-    private static bool PinsTimeZone(DataDeliveryContext context, DataDelivery delivery) =>
+    internal static bool PinsTimeZone(DataDeliveryContext context, DataDelivery delivery) =>
         !string.IsNullOrEmpty(delivery.TimeZone) && string.Equals(context.Platform, "MySQL", StringComparison.OrdinalIgnoreCase);
 
     // One delivery is one transaction: a refused row leaves none of the delivery's rows behind. SQL Server's MERGE and
@@ -856,6 +862,21 @@ public class DataDeliveryProcessor : IDataDelivery
         try { Run(context, sql); }
         catch (System.Data.Common.DbException) { /* the delivery's own error follows */ }
         catch (InvalidOperationException) { /* the delivery's own error follows */ }
+    }
+
+    // Only for what a failure says, so a count that is refused is no failure of its own.
+    private static long? RowsIn(DataDeliveryContext context, string schemaOrDb, string tableName)
+    {
+        if (context.Command == null) return null;
+        var platform = Enum.Parse<Platform>(context.Platform, ignoreCase: true);
+        string Name(string name) => RowNeeds.Quoted(platform, Identifier.Unwrap(name.Trim(), platform));
+        try
+        {
+            context.Command.Parameters?.Clear();
+            context.Command.CommandText = $"SELECT COUNT(*) FROM {Name(schemaOrDb)}.{Name(tableName)}";
+            return Convert.ToInt64(context.Command.ExecuteScalar(), CultureInfo.InvariantCulture);
+        }
+        catch (System.Data.Common.DbException) { return null; }
     }
 
     private sealed record LastDelivery(DataDelivery Delivery, string SchemaOrDb, string TableName, DeliveryContent Content, string KeyColumns);

@@ -732,6 +732,7 @@ ELSE SELECT COUNT(*) FROM #DroppedComputedColumns
             RecordDelivery = RecordDataDelivery,
             WarningLog = WarnOfDelivery,
             RecordWouldFail = (table, why) => ChangeAudit?.Record("dataDelivery", table, WouldRefuseException.FailsAction, target: AuditTarget, detail: why),
+            WouldBeDropped = () => [.. (ChangeAudit?.Snapshot() ?? []).Where(r => r.Target == AuditTarget && r.Action == "wouldDrop" && r.ObjectType is "table" or "foreignKey").Select(r => r.ObjectName)],
             WhatIf = true
         });
     }

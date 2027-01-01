@@ -2,6 +2,7 @@
 
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using NUnit.Framework;
@@ -81,7 +82,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         using var cmd = Connection.CreateCommand();
         key ??= MergeScriptHelper.GetKeyColumns(Platform, cmd, SchemaOrDb, Prefix + "t");
         var script = MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", rows, key,
-            mergeUpdate: true, mergeDelete: mergeType.EndsWith("Delete", StringComparison.Ordinal), disableTriggers: disableTriggers, tokenizeScripts: false, mergeFilter: null,
+            mergeUpdate: mergeType.Contains("Update", StringComparison.Ordinal), mergeDelete: mergeType.EndsWith("Delete", StringComparison.Ordinal), disableTriggers: disableTriggers, tokenizeScripts: false, mergeFilter: null,
             pgServerVersionNum: Platform.GetBasePlatform() == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0,
             mySqlServerVersionNum: Platform.GetBasePlatform() == Platform.MySQL ? (int)Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1)") : 0,
             contentFileToken: _asDataTongsWritesIt ? "t.tabledata" : null);
@@ -649,6 +650,25 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id = 5"), Is.EqualTo(3));
     }
 
+    // A script that only adds and deletes compares a key that can be NULL in a spelling of its own.
+    [Test]
+    public void AScriptThatDoesNotUpdate_WarnsOfTheRowsItKeeps([Values("id", "id,w")] string key, [Values] bool deletes, [Values] bool indexed)
+    {
+        _uniqueW = false;
+        _asDataTongsWritesIt = true;
+        DeployTheTable(indexed ? IndexOnTheKey : "");
+        Exec($"INSERT INTO {Table("t")} (id, w, x) VALUES (5, 50, 1), (5, 50, 2)");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            var warned = Deliver(byScript: true, deletes ? "Insert/Delete" : "Insert", key, "[{\"id\":5,\"w\":50,\"x\":1}]", whatIf: whatIf, index: indexed ? IndexOnTheKey : "")
+                .Log.Where(l => l != null && l.Contains("so it keeps them all", StringComparison.Ordinal)).ToList();
+            if (deletes) Assert.That(warned, Has.Count.EqualTo(1).And.All.Match("has 1 row where .*id = 5.*and the table has 2"), $"preview: {whatIf}");
+            else Assert.That(warned, Is.Empty, $"preview: {whatIf}");
+        }
+        Assert.That(new[] { "id = 5 AND w = 50", "1 = 1" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { 2, deletes ? 2 : 6 }));
+    }
+
     // A chain a <- b <- c whose rows leave the files together. By name each table comes before or after the one it references, and that is the order of the deletes.
     [Test]
     public void RowsThatReferenceEachOther_GoneFromTheFiles_AreDeletedInOneDeploy([Values] bool required, [Values] bool parentsFirst)
@@ -672,6 +692,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
             Files(1, 2);
             Deploy(deliverData: true);
             Files(2, 3);
+            Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Is.Empty, "the preview");
             Deploy(deliverData: true);
 
             foreach (var name in names)
@@ -729,11 +750,271 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
 
         WriteFile("", "t.tabledata", "[{\"id\":2},{\"id\":3}]");
         WriteFile("", "kid.tabledata", "[]");
+        Assert.That(Deploy(whatIf: true, deliverData: true).WouldFail(), Does.Match("dataDelivery .*nkd_t: .*still references"), "a table the package does not have references it");
         var log = Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null).ToList();
 
         Assert.That(log, Has.Some.Match("(?s)Error deleting from .*nkd_t: .*[^.]\\. The rows of t\\.tabledata are stored; none that the file does not have was deleted\\."));
         Assert.That(new[] { "id = 1", "id = 3", "1 = 1" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { 1, 1, 3 }));
         Assert.That(Kids("1 = 1"), Is.Zero);
+    }
+
+    // t holds (1, 1), (2, 2) and (3, 3); kid holds (1, up 1), (2, up 2) and (3, no reference). The file of t then lacks row 1.
+    // The deploy is the judge of every case: the preview has to say that it fails where it does, and nothing where it does not.
+    [TestCase("the referencing row stays as it is", "{\"id\":1,\"up\":1},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", true)]
+    [TestCase("the referencing row leaves with it", "{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false)]
+    [TestCase("the reference moves to another row", "{\"id\":1,\"up\":2},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false)]
+    [TestCase("the reference is taken off", "{\"id\":1,\"up\":null},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false)]
+    [TestCase("another row takes the reference", "{\"id\":1,\"up\":2},{\"id\":2,\"up\":1},{\"id\":3,\"up\":null}", true)]
+    [TestCase("a new row has the reference", "{\"id\":2,\"up\":2},{\"id\":3,\"up\":null},{\"id\":4,\"up\":1}", true)]
+    [TestCase("the file does not deliver the reference", "{\"id\":1},{\"id\":2},{\"id\":3}", true)]
+    [TestCase("only inserted: the stored reference stays", "{\"id\":1,\"up\":2},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", true, "Insert")]
+    [TestCase("updated and not deleted: the row that left the file stays", "{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", true, "Insert/Update")]
+    [TestCase("updated and not deleted: the reference moves to another row", "{\"id\":1,\"up\":2},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false, "Insert/Update")]
+    [TestCase("updated and not deleted: the reference is taken off", "{\"id\":1,\"up\":null},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false, "Insert/Update")]
+    [TestCase("the filter keeps the referenced row", "{\"id\":1,\"up\":1},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", false, "Insert/Update/Delete", "n > 1")]
+    [TestCase("the filter keeps the referencing row", "{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}", true, "Insert/Update/Delete", null, "id > 1")]
+    public void ThePreviewSays_ThatAReferencingRowStopsADelete(string what, string kids, bool stops, string kidMergeType = "Insert/Update/Delete", string filter = null, string kidFilter = null)
+    {
+        WritePackage("");
+        foreach (var (name, other, mergeType, kept) in new[] { ("t", "n", "Insert/Update/Delete", filter), ("kid", "up", kidMergeType, kidFilter) })
+            WriteFile("Tables", $"{name}.json", $$"""
+                { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "{{other}}", "DataType": "INT", "Nullable": true } ],
+                  "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+                  "ForeignKeys": [ {{(name == "t" ? "" : $$"""{ "Name": "fk_nkd_up", "Columns": "up", {{Related}}, "RelatedColumns": "id" }""")}} ],
+                  "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "id"{{(kept == null ? "" : $", \"MergeFilter\": \"{kept}\"")}} } }
+                """);
+        WriteFile("", "t.tabledata", "[{\"id\":1,\"n\":1},{\"id\":2,\"n\":2},{\"id\":3,\"n\":3}]");
+        WriteFile("", "kid.tabledata", "[{\"id\":1,\"up\":1},{\"id\":2,\"up\":2},{\"id\":3,\"up\":null}]");
+        Deploy(deliverData: true);
+        WriteFile("", "t.tabledata", "[{\"id\":2,\"n\":2},{\"id\":3,\"n\":3}]");
+        WriteFile("", "kid.tabledata", $"[{kids}]");
+
+        AssertThePreviewSaysWhatTheDeployDoes(what, stops);
+    }
+
+    // The tables of a run in the order of their names, which decides which of them is delivered first.
+    private void WriteReferencing(string name, string up, bool nullable, string mergeType, string references = "t") =>
+        WriteFile("Tables", $"{name}.json", $$"""
+            { {{Identity(name)}}, "Columns": [ { "Name": "id", "DataType": "INT", "Nullable": false }, { "Name": "{{up}}", "DataType": "INT", "Nullable": {{(nullable ? "true" : "false")}} } ],
+              "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "id" } ],
+              "ForeignKeys": [ {{(references == null ? "" : $$"""{ "Name": "fk_nkd_{{name}}", "Columns": "{{up}}", {{Related.Replace("nkd_t", $"nkd_{references}")}}, "RelatedColumns": "id" }""")}} ],
+              "DataDelivery": { "ContentFile": "{{name}}.tabledata", "MergeType": "{{mergeType}}", "MatchColumns": "id" } }
+            """);
+
+    private static string FileOf(params (int Id, int? Value)[] rows) => $"[{string.Join(",", rows.Select(r => $"{{\"id\":{r.Id},\"n\":{r.Value?.ToString(CultureInfo.InvariantCulture) ?? "null"}}}"))}]";
+
+    [Test]
+    public void ARowIsDeleted_WhereARequiredReferenceMovesOffIt([Values("Insert/Update", "Insert/Update/Delete")] string mergeType, [Values] bool moves)
+    {
+        WritePackage("");
+        WriteReferencing("t", "n", true, "Insert/Update/Delete", references: null);
+        WriteReferencing("kid", "n", false, "Insert/Update");
+        WriteFile("", "t.tabledata", FileOf((1, 1), (2, 2)));
+        WriteFile("", "kid.tabledata", FileOf((1, 1), (2, 2)));
+        Deploy(deliverData: true);
+        WriteReferencing("kid", "n", false, mergeType);
+        WriteFile("", "t.tabledata", FileOf((2, 2)));
+        WriteFile("", "kid.tabledata", FileOf((1, moves ? 2 : 1), (2, 2)));
+
+        AssertThePreviewSaysWhatTheDeployDoes(mergeType, stops: !moves);
+
+        Assert.That(new[] { "id = 1", "id = 2" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { moves ? 0 : 1, 1 }));
+        Assert.That(Kids("id = 1 AND n = " + (moves ? 2 : 1)), Is.EqualTo(1));
+    }
+
+    [Test]
+    public void ARowIsDeleted_WhereARowOfItsOwnTableMovesItsReferenceOffIt([Values("moves", "is taken off", "stays")] string reference)
+    {
+        WritePackage("");
+        WriteReferencing("t", "n", true, "Insert/Update/Delete");
+        WriteFile("", "t.tabledata", FileOf((1, null), (2, null), (3, 1)));
+        Deploy(deliverData: true);
+        WriteFile("", "t.tabledata", FileOf((2, null), (3, reference switch { "moves" => 2, "stays" => 1, _ => null })));
+
+        AssertThePreviewSaysWhatTheDeployDoes(reference, stops: reference == "stays");
+
+        Assert.That(new[] { "id = 1", "id = 3 AND n = 2", "id = 3 AND n IS NULL" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { reference == "stays" ? 1 : 0, reference == "moves" ? 1 : 0, reference == "is taken off" ? 1 : 0 }));
+    }
+
+    // The rows of t that leave reference each other, and nothing else does. What each row's triggers see is what the other engines do:
+    // one delete. Only a row that references itself, or one of a cycle, has to let go first on MySQL and MariaDB.
+    [TestCase("a chain, parents first", "1-,2-1,3-2,4-", 0)]
+    [TestCase("a chain, children first", "3-,2-3,1-2,4-", 0)]
+    [TestCase("a tree", "1-,2-1,3-1,5-2,6-2,7-5,4-", 0)]
+    [TestCase("under a row that stays", "4-,1-4,2-1,3-2", 0)]
+    [TestCase("a row that references itself", "1-1,2-1,4-", 1)]
+    [TestCase("a cycle", "1-2,2-1,4-", 2)]
+    public void RowsOfOneTableThatReferenceEachOther_AreDeletedTogether(string what, string rows, int letGo)
+    {
+        var stored = rows.Split(',').Select(r => r.Split('-')).Select(r => (Id: int.Parse(r[0], CultureInfo.InvariantCulture), Value: r[1] == "" ? (int?)null : int.Parse(r[1], CultureInfo.InvariantCulture))).ToArray();
+        WritePackage("");
+        WriteReferencing("t", "n", true, "Insert/Update/Delete");
+        WriteFile("", "t.tabledata", FileOf(stored));
+        Deploy(deliverData: true);
+        LogWhatTriggersSee();
+        WriteFile("", "t.tabledata", FileOf((4, null)));
+
+        AssertThePreviewSaysWhatTheDeployDoes(what, stops: false);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(1));
+        Assert.That(new[] { "D", "U" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("log")} WHERE what = '{w}'")),
+            Is.EqualTo(new long[] { stored.Length - 1, Platform.GetBasePlatform() == Platform.MySQL ? letGo : 0 }), "deletes and updates the triggers saw");
+    }
+
+    // The first pass leaves the reference NULL and the second writes it. Only a row that is new has it NULL when the second fails.
+    [Test]
+    public void AReferenceToNoRow_SaysThatRowsAreStoredWithoutIt_OnlyWhereOneWasAdded([Values] bool adds)
+    {
+        WritePackage("");
+        WriteReferencing("t", "n", true, "Insert/Update", references: "kid");
+        WriteReferencing("kid", "n", true, "Insert/Update");
+        WriteFile("", "kid.tabledata", FileOf((1, 1)));
+        WriteFile("", "t.tabledata", FileOf((1, null), (2, 1)));
+        try
+        {
+            Deploy(deliverData: true);
+            WriteFile("", "t.tabledata", adds ? FileOf((1, null), (2, 1), (3, 99)) : FileOf((1, null), (2, 99)));
+
+            var said = Deploy(expectSuccess: false, deliverData: true).Log.Where(l => l != null && l.Contains("Error in pass 2 for", StringComparison.Ordinal)).ToList();
+
+            Assert.That(said, Is.Not.Empty);
+            Assert.That(said, adds ? Has.All.Contains("The rows pass 1 added are in the table, with n still NULL.") : Has.None.Contains("still NULL"));
+            Assert.That(new[] { "id = 2 AND n = 1", "id = 3 AND n IS NULL" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("t")} WHERE {w}")), Is.EqualTo(new long[] { 1, adds ? 1 : 0 }));
+        }
+        finally
+        {
+            // Two tables that reference each other are dropped only without one of the references.
+            Exec($"ALTER TABLE {Table("t")} DROP {(Platform.GetBasePlatform() == Platform.MySQL ? "FOREIGN KEY" : "CONSTRAINT")} fk_nkd_t");
+        }
+    }
+
+    // A script deletes them in the same order.
+    [Test]
+    public void AScript_DeletesRowsOfOneTableThatReferenceEachOther([Values] bool asDataTongsWritesIt)
+    {
+        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteReferencing("t", "n", true, "Insert/Update/Delete");
+        WriteFile("", "t.tabledata", FileOf((1, null), (2, 1), (3, 2), (5, 1), (4, null)));
+        Deploy(deliverData: true);
+        LogWhatTriggersSee();
+        WriteFile("", "t.tabledata", FileOf((4, null)));
+        WriteReferencing("t", "n", true, "None");
+        _asDataTongsWritesIt = asDataTongsWritesIt;
+
+        Deliver(byScript: true, "Insert/Update/Delete", "id", FileOf((4, null)));
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(1));
+        Assert.That(new[] { "D", "U" }.Select(w => Count($"SELECT COUNT(*) FROM {Table("log")} WHERE what = '{w}'")), Is.EqualTo(new long[] { 4, 0 }));
+    }
+
+    // Where the reference cannot be taken off, MySQL and MariaDB keep a row that references itself.
+    [Test]
+    public void ARowWithARequiredReferenceToItself_IsDeleted_WhereTheServerCan()
+    {
+        WritePackage("");
+        WriteReferencing("t", "n", false, "Insert/Update/Delete");
+        WriteFile("", "t.tabledata", FileOf((1, 1), (2, 1), (4, 4), (5, 4)));
+        Deploy(deliverData: true);
+        WriteFile("", "t.tabledata", FileOf((1, 1), (4, 4)));
+        AssertThePreviewSaysWhatTheDeployDoes("the rows under it leave", stops: false);
+        WriteFile("", "t.tabledata", FileOf((4, 4)));
+        AssertThePreviewSaysWhatTheDeployDoes("it leaves", stops: Platform.GetBasePlatform() == Platform.MySQL);
+    }
+
+    // A key of a number and a text, delivered as Json and as Xml, among enough rows for a file to be read in parts.
+    [TestCase("stays", "1", "b1", true)]
+    [TestCase("the text changes", "1", "b2", false)]
+    [TestCase("half of it is NULL", "1", null, false)]
+    [TestCase("the row is new", "1", "b1", true, 7)]
+    public void ThePreviewReadsAReferenceOfTwoColumns(string what, string number, string text, bool stops, int id = 1)
+    {
+        foreach (var encoding in new[] { "Json", "Xml" })
+        {
+            DropTables();
+            var isXml = encoding == "Xml";
+            var type = Platform.GetBasePlatform() == Platform.SqlServer ? "NVARCHAR(20)" : "VARCHAR(20)";
+            WritePackage("");
+            foreach (var (name, nullable, references) in new[] { ("t", "false", ""), ("kid", "true", $$"""{ "Name": "fk_nkd_two", "Columns": "a,b", {{Related}}, "RelatedColumns": "a,b" }""") })
+                WriteFile("Tables", $"{name}.json", $$"""
+                    { {{Identity(name)}}, "Columns": [ {{(name == "t" ? "" : """{ "Name": "id", "DataType": "INT", "Nullable": false }, """)}}{ "Name": "a", "DataType": "INT", "Nullable": {{nullable}} }, { "Name": "b", "DataType": "{{type}}", "Nullable": {{nullable}} } ],
+                      "Indexes": [ { "Name": "{{PrimaryKey(name)}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "{{(name == "t" ? "a,b" : "id")}}" } ],
+                      "ForeignKeys": [ {{references}} ],
+                      "DataDelivery": { "ContentFile": "{{name}}.tabledata", "ContentEncoding": "{{encoding}}", "MergeType": "Insert/Update/Delete" } }
+                    """);
+            string Row(int? key, string a, string b)
+            {
+                var values = new[] { ("id", key?.ToString(CultureInfo.InvariantCulture)), ("a", a), ("b", b) }.Where(v => v.Item2 != null);
+                return isXml ? $"<row>{string.Concat(values.Select(v => $"<c n=\"{v.Item1}\">{v.Item2}</c>"))}</row>" : $"{{{string.Join(",", values.Select(v => $"\"{v.Item1}\":{(v.Item1 == "b" ? $"\"{v.Item2}\"" : v.Item2)}"))}}}";
+            }
+            string Content(IEnumerable<string> rows) => isXml ? $"<rows>{string.Concat(rows)}</rows>" : $"[{string.Join(",", rows)}]";
+            var others = Enumerable.Range(1000, 130).Select(n => n.ToString(CultureInfo.InvariantCulture)).ToList();
+            string[] First(bool all) => all ? [Row(null, "1", "b1"), Row(null, "1", "b2")] : [Row(null, "1", "b2")];
+            WriteFile("", "t.tabledata", Content(First(true).Concat(others.Select(n => Row(null, n, "b")))));
+            WriteFile("", "kid.tabledata", Content(others.Select(n => Row(int.Parse(n, CultureInfo.InvariantCulture), n, "b")).Prepend(Row(1, "1", "b1"))));
+            Deploy(deliverData: true);
+            WriteFile("", "t.tabledata", Content(First(false).Concat(others.Select(n => Row(null, n, "b")))));
+            WriteFile("", "kid.tabledata", Content(others.Select(n => Row(int.Parse(n, CultureInfo.InvariantCulture), n, "b")).Append(Row(id, number, text))));
+
+            AssertThePreviewSaysWhatTheDeployDoes($"{what}, {encoding}", stops);
+        }
+    }
+
+    private void LogWhatTriggersSee()
+    {
+        Exec($"CREATE TABLE {Table("log")} (what CHAR(1), id INT)");
+        switch (Platform.GetBasePlatform())
+        {
+            case Platform.SqlServer:
+                Exec($"EXEC('CREATE TRIGGER nkd_seen ON {Table("t")} AFTER UPDATE, DELETE AS INSERT INTO {Table("log")} SELECT CASE WHEN EXISTS (SELECT 1 FROM inserted) THEN ''U'' ELSE ''D'' END, id FROM deleted')");
+                break;
+            case Platform.PostgreSQL:
+                Exec($"CREATE OR REPLACE FUNCTION nkd_seen() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO {Table("log")} VALUES (LEFT(TG_OP, 1), OLD.id); RETURN NULL; END'");
+                Exec($"CREATE TRIGGER nkd_seen AFTER UPDATE OR DELETE ON {Table("t")} FOR EACH ROW EXECUTE PROCEDURE nkd_seen()");
+                break;
+            default:
+                foreach (var (name, what) in new[] { ("UPDATE", "U"), ("DELETE", "D") })
+                    Exec($"CREATE TRIGGER nkd_seen_{what} AFTER {name} ON {Table("t")} FOR EACH ROW INSERT INTO {Table("log")} VALUES ('{what}', OLD.id)");
+                break;
+        }
+    }
+
+    // One child lets go of the row by a delete, the other by an update.
+    [Test]
+    public void ARowIsDeleted_WhereOneTableDeletesItsReferenceAndAnotherMovesIt([Values] bool bothLetGo)
+    {
+        WritePackage("");
+        WriteReferencing("t", "n", true, "Insert/Update/Delete", references: null);
+        WriteReferencing("kid", "n", true, "Insert/Update/Delete");
+        WriteReferencing("leaf", "n", true, "Insert/Update");
+        WriteFile("", "t.tabledata", FileOf((1, 1), (2, 2)));
+        WriteFile("", "kid.tabledata", FileOf((1, 1), (2, 2)));
+        WriteFile("", "leaf.tabledata", FileOf((1, 1), (2, 2)));
+        Deploy(deliverData: true);
+        WriteFile("", "t.tabledata", FileOf((2, 2)));
+        WriteFile("", "kid.tabledata", FileOf((2, 2)));
+        WriteFile("", "leaf.tabledata", FileOf((1, bothLetGo ? 2 : 1), (2, 2)));
+
+        AssertThePreviewSaysWhatTheDeployDoes("both let go: " + bothLetGo, stops: !bothLetGo);
+
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE id = 1"), Is.EqualTo(bothLetGo ? 0 : 1));
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("leaf")} WHERE id = 1 AND n = {(bothLetGo ? 2 : 1)}"), Is.EqualTo(1));
+    }
+
+    private void AssertThePreviewSaysWhatTheDeployDoes(string what, bool stops)
+    {
+        var rows = Count($"SELECT COUNT(*) FROM {Table("t")}");
+        var preview = Deploy(whatIf: true, deliverData: true);
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(rows), "a preview changes nothing");
+
+        Deploy(expectSuccess: !stops, deliverData: true);
+
+        Assert.That(preview.Log.Where(l => l != null), Has.None.Contains("not checked whether"), what);
+        if (stops)
+        {
+            Assert.That(preview.Log.Where(l => l != null), Has.Some.Match("^WARN .*nkd_t: The deploy would fail\\. .*still references"), what);
+            Assert.That(preview.WouldFail(), Does.Match("dataDelivery .*nkd_t: .*still references"), what);
+        }
+        else Assert.That(preview.WouldFail(), Is.Empty, what);
     }
 
     private void AssertTheAlikeRows() =>

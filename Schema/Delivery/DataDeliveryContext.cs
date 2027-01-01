@@ -40,6 +40,9 @@ public class DataDeliveryContext
 
     /// <summary>Records a delivery, by its table, that the stored rows would make the deploy refuse, and why. A preview calls it beside the warning.</summary>
     public Action<string, string> RecordWouldFail { get; set; }
+
+    /// <summary>What a preview has found this run would drop before the data is delivered, tables and foreign keys, each by its name with those of its table and schema before it.</summary>
+    public Func<IReadOnlyCollection<string>> WouldBeDropped { get; set; }
     public bool WhatIf { get; set; }
 
     /// <summary>

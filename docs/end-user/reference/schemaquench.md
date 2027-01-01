@@ -2102,6 +2102,12 @@ A circular dependency among NOT NULL foreign keys fails the dependency sort -- S
 
 `MergeType` has no default: a delivery that omits it, or sets `None`, is not run.
 
+**A row that is still referenced is not deleted.** A delete that a foreign key refuses is tried again after the other tables are delivered, so a row can leave its file in the same deploy as the rows that reference it, or as the change that gives those rows another reference. What still references it then, such as a row of a table the package does not deliver, makes the deploy exit `2`. The rows of the file are stored, and none of that table's rows is deleted.
+
+Rows of one table that reference each other can leave together too. MySQL and MariaDB check each row as it is deleted, so there the delivery deletes children before their parents. A row in a cycle, a row that references itself, and a table with a second foreign key to itself have no such order: the reference is set to `NULL` first, which fires an update trigger. Where such a column cannot be `NULL`, these servers can refuse the delete.
+
+A `--WhatIf` run warns `The deploy would fail` for a row that would still be referenced, and names the referencing table, its foreign key and the value. It compares the files with the tables as they are now. Where it cannot tell, for example when more than one delivery of the run fills the referencing table, it says that the reference is not checked.
+
 The chosen idiom varies per platform -- `MERGE` on SQL Server and on PostgreSQL 15 and later (an `UPDATE` plus an `INSERT ... WHERE NOT EXISTS` on an older PostgreSQL target), an `UPDATE`, an `INSERT ... WHERE NOT EXISTS` and a `DELETE` on MySQL and MariaDB -- but the `MergeType` you declare is the same contract everywhere.
 
 ### Refused rows

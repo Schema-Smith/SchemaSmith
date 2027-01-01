@@ -2482,7 +2482,8 @@ END {tag} LANGUAGE plpgsql;
             portableCollation: tokenizeScripts, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, heldAsText,
             IndexesOnMySql(cmd, databaseName, tableName, keysInData, columns, mySqlServerVersionNum, forAnotherServer: tokenizeScripts || contentFileToken != null),
             sendsNullKeys: tokenizeScripts || contentFileToken != null || LacksAKey(tableData, keysInData),
-            wholeNumbers: chunked ? WholeNumbersMySql(tableData, columns) : null);
+            wholeNumbers: chunked ? WholeNumbersMySql(tableData, columns) : null)
+            { OwnReferences = mergeDelete ? OwnReferencesMySql(cmd, databaseName, tableName, keysInData, allColumns) : [] };
         if (mergeDelete && !merge.HasKey)
             throw new InvalidOperationException($"The rows of {MyObjectName(databaseName, tableName)} that the data does not hold cannot be deleted: neither the table nor " +
                                                 "the data has a key to match them by. Set MatchColumns (KeyColumns in DataTongs), or leave Delete out.");
@@ -2494,6 +2495,97 @@ END {tag} LANGUAGE plpgsql;
 
         var statements = (mergeUpdate ? merge.Update() : "") + merge.Insert() + (mergeDelete ? "\n" + merge.Delete(mergeFilter) : "");
         return start + begin + BuildWithJsonVariableMySql(tableName, tableData, statements, tokenizeScripts, contentFileToken, mark) + end;
+    }
+
+    /// <summary>The rows of a content file for a query that compares them with the table, which it names Target.</summary>
+    /// <param name="Before">What runs before the query.</param>
+    /// <param name="Hint">Follows SELECT where <paramref name="Rows"/> is joined.</param>
+    /// <param name="Rows">The rows; <see cref="IsDelivered"/> is 1 in each.</param>
+    /// <param name="Match">Finds a row of the table among them.</param>
+    /// <param name="New">The rows whose key the table does not hold, from FROM on.</param>
+    /// <param name="Columns">The columns the file delivers, of those asked for.</param>
+    /// <param name="Value">A delivered value, by its column.</param>
+    internal sealed record DeliveredRows(string Before, string Hint, string Rows, string Match, string New, HashSet<string> Columns, Func<string, string> Value)
+    {
+        internal const string IsDelivered = "_ss_delivered";
+    }
+
+    /// <summary>Reads the match columns of a content file and those of <paramref name="columnNames"/> it has, as its delivery does.</summary>
+    /// <param name="number">Tells the files of one query apart.</param>
+    internal static DeliveredRows RowsToCompare(Platform platform, IDbCommand cmd, string schemaOrDb, string tableName, string tableData, string keyColumns,
+        IReadOnlyCollection<string> columnNames, string contentEncoding, string declaredColumns, bool updateDescendents, int mySqlServerVersionNum, int number)
+    {
+        var isXml = string.Equals(contentEncoding, "Xml", StringComparison.OrdinalIgnoreCase);
+        if (!isXml) tableData = JsonText.Minify(tableData);
+        schemaOrDb = Identifier.Unwrap(schemaOrDb.Trim(), platform);
+        tableName = Identifier.Unwrap(tableName.Trim(), platform);
+        if (platform.GetBasePlatform() == Platform.MySQL) return RowsToCompareMySql(cmd, schemaOrDb, tableName, tableData, keyColumns, columnNames, isXml, declaredColumns, mySqlServerVersionNum, number);
+
+        var isSqlServer = platform.GetBasePlatform() == Platform.SqlServer;
+        var columns = isSqlServer ? ReadTableShapeSqlServer(cmd, schemaOrDb, tableName, null).Columns : ReadTableShapePostgreSql(cmd, schemaOrDb, tableName, null).Columns;
+        (tableData, var dataKeys) = AlignContent(tableData, isXml, false, declaredColumns, false, platform, tableName, columns.Select(c => c.Name).ToList());
+        keyColumns = MarkNullableKeys(platform, keyColumns, columns);
+        AddNullKeys(platform, dataKeys, keyColumns, columns);
+        var read = NamesIn(platform, RowNeeds.Columns(keyColumns, platform).Concat(columnNames));
+        columns.RemoveAll(c => !read.Contains(c.Name) || (dataKeys != null && !dataKeys.Contains(c.Name)));
+        var delivered = NamesIn(platform, columns.Select(c => c.Name));
+        if (isSqlServer)
+        {
+            var (variable, literal) = ($"@v_rows{number}", $"N'{SqlServerDataLiteralBody(tableData, isXml)}'");
+            var rows = isXml
+                ? $"SELECT {XmlShredSelectColumnsSqlServer(columns)} FROM {variable}.nodes('/rows/row') AS Src(n)"
+                : $"SELECT {JsonSelectColumnsSqlServer(columns)} FROM OPENJSON({variable}) WITH (\r\n{JsonColumnDefinitionsSqlServer(columns)}\r\n)";
+            var match = BuildSqlServerMatchColumns(keyColumns, columns);
+            return new DeliveredRows(isXml ? $"DECLARE {variable} XML = {XmlLiteralSqlServer(literal)};\r\n" : $"DECLARE {variable} NVARCHAR(MAX) = {literal};\r\n", "",
+                $"(SELECT r.*, 1 AS [{DeliveredRows.IsDelivered}] FROM ({rows}) AS r) AS Source", match,
+                $"({rows}) AS Source\r\n WHERE NOT EXISTS (SELECT 1 FROM {SqlServerObjectName(schemaOrDb, tableName)} AS Target WHERE {match})", delivered, c => $"Source.{SqlServerBracket(c)}");
+        }
+        var text = $"'{tableData.Replace("'", "''")}'";
+        var source = isXml
+            ? $"SELECT {BuildXmlColumnExpressionsPostgreSql(columns)} FROM xmltable('/rows/row' PASSING XMLPARSE(DOCUMENT {text}) COLUMNS {BuildXmlColumnsPostgreSql(columns)}) AS \"x\""
+            : $"SELECT {JsonColumnDefinitionsPostgreSql(columns)} FROM JSON_ARRAY_ELEMENTS({text}::JSON) AS elem";
+        var matched = BuildPostgreSqlMatchColumns(keyColumns, columns);
+        return new DeliveredRows("", "", $"(SELECT r.*, 1 AS \"{DeliveredRows.IsDelivered}\" FROM ({source}) AS r) AS \"Source\"", matched,
+            $"({source}) AS \"Source\"\n WHERE NOT EXISTS (SELECT 1 FROM {(updateDescendents ? "" : "ONLY ")}{PgObjectName(schemaOrDb, tableName)} AS \"Target\" WHERE {matched})", delivered, c => $"\"Source\".{PgQuote(c)}");
+    }
+
+    private static DeliveredRows RowsToCompareMySql(IDbCommand cmd, string databaseName, string tableName, string tableData, string keyColumns,
+        IReadOnlyCollection<string> columnNames, bool isXml, string declaredColumns, int serverVersionNum, int number)
+    {
+        if (isXml) tableData = XmlPayloadToJson(tableData, JsonColumnNames(Platform.MySQL, cmd, databaseName, tableName));
+        var all = GetColumnInfoMySql(cmd, databaseName, tableName, excludeAutoIncrement: false);
+        (tableData, var dataKeys) = AlignContent(tableData, false, false, declaredColumns, false, Platform.MySQL, tableName, all.Select(c => c.Name).ToList());
+        if (isXml) AddNullKeysMySql(dataKeys, keyColumns, all);
+        all.RemoveAll(c => dataKeys != null && !dataKeys.Contains(c.Name));
+        var keys = KeysInDataMySql(cmd, databaseName, tableName, keyColumns, all);
+        if (string.IsNullOrEmpty(keys)) throw new InvalidOperationException($"The data has no key to match the rows of {MyObjectName(databaseName, tableName)} by.");
+        var read = NamesIn(Platform.MySQL, ParseKeyColumnsMySql(keys).Concat(columnNames));
+        var columns = all.Where(c => read.Contains(c.Name)).ToList();
+        var delivered = NamesIn(Platform.MySQL, columns.Select(c => c.Name));
+        var rowSourceVersion = RowSourceVersionNumMySql(cmd, serverVersionNum);
+        (tableData, columns) = TimesInUtcMySql(tableData, columns, () => ServerVersionMySql(cmd));
+        tableData = DecodeSurrogateEscapesMySql(QuoteInexactNumbersMySql(StringifyStructuredTextValuesMySql(tableData, columns), serverVersionNum, columns), serverVersionNum);
+        var isMariaDb = IsMariaDbVersionNum(serverVersionNum);
+        var hasJsonTable = MySqlFamilyHasJsonTable(rowSourceVersion);
+        // Each file of a query is in a variable of its own.
+        var variable = $"@_ss_rows{number}";
+        var source = BuildJsonRowSourceMySql(columns, rowSourceVersion, JsonTableMisreadsScalarsMySql(cmd, rowSourceVersion)).Replace("@json_data", variable, StringComparison.Ordinal);
+        var nullKeys = LacksAKey(tableData, keys);
+        RowMergeMySql Merge(string from) => new(databaseName, tableName, columns, from, keys, portableCollation: false, hasTextTwins: hasJsonTable && isMariaDb, isMariaDb, indexes: "", sendsNullKeys: nullKeys);
+
+        var before = new StringBuilder();
+        if (TryChunkMySqlPayload(hasJsonTable, false, tableData, out var payloadRows))
+        {
+            var copy = $"SchemaSmith_RowsToCompare{number}";
+            before.Append(RowMergeMySql.CreateCopy(copy, columns));
+            for (var offset = 0; offset < payloadRows.Count; offset += MariaDbShredChunkRows)
+                before.Append(CultureInfo.InvariantCulture, $"SET {variable} = '{EscapeMySqlPayload(JsonArrayOf(payloadRows.Skip(offset).Take(MariaDbShredChunkRows)))}';\n").Append(Merge(source).CopyPart(copy));
+            source = $"`{copy}` AS jt";
+        }
+        else before.Append(CultureInfo.InvariantCulture, $"SET {variable} = '{EscapeMySqlPayload(tableData)}';\n");
+        var merge = Merge(source);
+        var (hint, rows, match, added) = merge.ToCompare;
+        return new DeliveredRows(before.ToString(), hint, rows, match, added, delivered, merge.Compared);
     }
 
     /// <summary>Opens the transaction of a MySQL or MariaDB merge script, whose update, insert and delete are statements of their own. SchemaQuench rolls it back when the script fails.</summary>
@@ -2541,6 +2633,32 @@ SELECT s.INDEX_NAME, s.COLUMN_NAME, s.NULLABLE, s.SUB_PART
                 parts.Add((reader.GetString(0), reader.IsDBNull(1) ? null : reader.GetString(1), !reader.IsDBNull(2) && reader.GetString(2) == "YES", !reader.IsDBNull(3)));
         var index = parts.GroupBy(p => p.Index).FirstOrDefault(g => g.All(p => p.Column != null && !p.Prefix && InData(p.Column)));
         return index == null ? "" : string.Join(",", index.Select(p => (p.Nullable ? "*" : "") + MyQuote(p.Column)));
+    }
+
+    /// <param name="Columns">The columns of the reference.</param>
+    /// <param name="Referenced">The columns it references, in the same order.</param>
+    /// <param name="Nullable">A column that can be NULL: without its value the reference is none. Null where there is none.</param>
+    internal sealed record OwnReferenceMySql(List<string> Columns, List<string> Referenced, string Nullable);
+
+    private static List<OwnReferenceMySql> OwnReferencesMySql(IDbCommand cmd, string databaseName, string tableName, string keyColumns, List<MySqlColumnInfo> columns)
+    {
+        BindIdentifierParameters(cmd, ("@db", databaseName), ("@table", tableName));
+        cmd.CommandText = $"""
+SELECT k.CONSTRAINT_NAME, k.COLUMN_NAME, k.REFERENCED_COLUMN_NAME
+  FROM INFORMATION_SCHEMA.KEY_COLUMN_USAGE k
+ WHERE {MySqlNameMatch.Folded("k.TABLE_SCHEMA", "@db")} AND {MySqlNameMatch.Folded("k.TABLE_NAME", "@table")}
+   AND {MySqlNameMatch.Folded("k.REFERENCED_TABLE_SCHEMA", "@db")} AND {MySqlNameMatch.Folded("k.REFERENCED_TABLE_NAME", "@table")}
+ ORDER BY k.CONSTRAINT_NAME, k.ORDINAL_POSITION;
+""";
+        var parts = new List<(string Key, string Column, string Referenced)>();
+        using (var reader = cmd.ExecuteReader())
+            while (reader.Read()) parts.Add((reader.GetString(0), reader.GetString(1), reader.GetString(2)));
+        cmd.Parameters.Clear();
+        // A column of the match key keeps its value: without it the delete that follows would not know the row.
+        var kept = ParseKeyColumnsMySql(keyColumns);
+        bool CanBeNull(string name) => !kept.Contains(name, StringComparer.OrdinalIgnoreCase) && columns.Exists(c => c.IsNullable && string.Equals(c.Name, name, StringComparison.OrdinalIgnoreCase));
+        return parts.GroupBy(p => p.Key, StringComparer.OrdinalIgnoreCase)
+            .Select(g => new OwnReferenceMySql(g.Select(p => p.Column).ToList(), g.Select(p => p.Referenced).ToList(), g.Select(p => p.Column).FirstOrDefault(CanBeNull))).ToList();
     }
 
     // The integer columns whose every value, NULL apart, CAST AS SIGNED reads as the comparison with the column does: not 10e1, nor 1.5.
@@ -2847,14 +2965,47 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         public string Delete(string mergeFilter) =>
             Delete(_source, "jt", readByMariaDb: _hasTextTwins, mergeFilter);
 
-        // In two statements, for the reason given at MatchWithoutNulls. Where no delivered row has a NULL, neither is one compared.
-        private string Delete(string source, string alias, bool readByMariaDb, string mergeFilter)
+        /// <summary>The foreign keys by which a row references one of its own table.</summary>
+        public IReadOnlyList<OwnReferenceMySql> OwnReferences { get; init; } = [];
+
+        // InnoDB checks a reference at each row it deletes, so a row that leaves together with the ones that reference it was
+        // refused when its turn came first. Those go before it, from the end of each chain. A row that references itself, a
+        // cycle, and a second reference to the table have no such order: there the reference is taken off first.
+        private string DeleteFromTheEnds(string source, string alias, bool readByMariaDb, string mergeFilter)
         {
-            var delete = $"DELETE Target FROM {_table} Target\nWHERE ";
-            if (NullableKeys.Count == 0) return $"{delete}{NotIn(source, alias, readByMariaDb)}{Filter(mergeFilter)}";
+            if (OwnReferences.Count == 0) return "";
+            var gone = string.Join("\n  UNION ALL\n  ", RowsToDelete(source, alias, readByMariaDb).Select(rows =>
+                $"SELECT {string.Join(", ", OwnReferences[0].Referenced.Select((c, i) => $"Target.{MyQuote(c)} AS k{i}"))} FROM {_table} Target\n  WHERE {rows}{Condition(mergeFilter)}"));
+            string Own(IEnumerable<string> columns, string table = null) => string.Join(", ", columns.Select(c => $"{table ?? _table}.{MyQuote(c)}"));
+            var (first, sb) = (OwnReferences[0], new StringBuilder());
+            var places = string.Join(", ", first.Referenced.Select((_, i) => $"k{i}"));
+            var leaves = $"({Own(first.Referenced)}) IN (SELECT {places} FROM (\n  {gone}\n  LIMIT 18446744073709551615) AS g)";
+            string IsSet(OwnReferenceMySql key, string table = null) => string.Join(" AND ", key.Columns.Select(c => $"{table ?? _table}.{MyQuote(c)} IS NOT NULL"));
+            string Joined(string child) => string.Join(" AND ", first.Columns.Select((c, i) => $"{child}.{MyQuote(c)} = w.k{i}"));
+            string Itself(string table) => string.Join(" AND ", first.Columns.Zip(first.Referenced, (c, r) => $"{table}.{MyQuote(c)} = {table}.{MyQuote(r)}"));
+            // MySQL stops with an error at 1000 steps, and a chain as long as that is taken apart instead.
+            var chains = $"WITH RECURSIVE w ({places}, d) AS (\n    SELECT {Own(first.Referenced, "r")}, 0 FROM {_table} r WHERE NOT ({IsSet(first, "r")}) OR ({Itself("r")})\n" +
+                         $"    UNION ALL SELECT {Own(first.Referenced, "c")}, w.d + 1 FROM w JOIN {_table} c ON {Joined("c")} AND NOT ({Itself("c")}) WHERE w.d < 900\n  ) SELECT {places}, d FROM w";
+            foreach (var other in OwnReferences.Skip(1).Where(o => o.Nullable != null))
+                sb.Append(CultureInfo.InvariantCulture, $"UPDATE {_table} SET {_table}.{MyQuote(other.Nullable)} = NULL\n WHERE {IsSet(other)} AND {leaves};\n");
+            if (first.Nullable != null)
+                sb.Append(CultureInfo.InvariantCulture, $"UPDATE {_table} SET {_table}.{MyQuote(first.Nullable)} = NULL\n WHERE {IsSet(first)} AND {leaves}\n")
+                    .Append(CultureInfo.InvariantCulture, $"   AND (({Itself(_table)}) OR ({Own(first.Referenced)}) NOT IN (SELECT {places} FROM (\n  {chains}) AS o));\n");
+            return sb.Append(CultureInfo.InvariantCulture, $"DELETE FROM {_table}\n WHERE {IsSet(first)} AND {leaves}\n")
+                .Append(CultureInfo.InvariantCulture, $" ORDER BY (SELECT o.d FROM (\n  {chains}) AS o WHERE {string.Join(" AND ", first.Referenced.Select((c, i) => $"o.k{i} = {_table}.{MyQuote(c)}"))}) DESC;\n").ToString();
+        }
+
+        private string Delete(string source, string alias, bool readByMariaDb, string mergeFilter) =>
+            DeleteFromTheEnds(source, alias, readByMariaDb, mergeFilter) +
+            string.Concat(RowsToDelete(source, alias, readByMariaDb).Select(rows => $"DELETE Target FROM {_table} Target\nWHERE {rows}{Condition(mergeFilter)};\n"));
+
+        // In two statements, for the reason given at MatchWithoutNulls. Where no delivered row has a NULL, neither is one compared.
+        private IEnumerable<string> RowsToDelete(string source, string alias, bool readByMariaDb)
+        {
+            if (NullableKeys.Count == 0) return [NotIn(source, alias, readByMariaDb)];
             var noKey = HasNoKey(k => KeyPartOf(k, alias).Target);
-            return $"{delete}{string.Join(" AND ", NullableKeys.Select(k => $"{KeyPartOf(k, alias).Target} IS NOT NULL"))} AND {NotIn(source, alias, readByMariaDb)}{Filter(mergeFilter)}" +
-                   $"{delete}{noKey}" + (!LooksForNulls ? "" : $" AND NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {HasNoKey(k => KeyPartOf(k, alias).Delivered)} AND {Match(alias, readsWholeTable: true)})") + Filter(mergeFilter);
+            return [$"{string.Join(" AND ", NullableKeys.Select(k => $"{KeyPartOf(k, alias).Target} IS NOT NULL"))} AND {NotIn(source, alias, readByMariaDb)}",
+                noKey + (!LooksForNulls ? "" : $" AND NOT EXISTS (\n  SELECT 1 FROM {source}\n  WHERE {HasNoKey(k => KeyPartOf(k, alias).Delivered)} AND {Match(alias, readsWholeTable: true)})")];
         }
 
         // MariaDB reads the whole source again for each row of the table under NOT EXISTS (5,000 text keys took 45 seconds), and
@@ -2873,6 +3024,19 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
             $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n" + BuildDeleteKeyTableDdlMySql(name, _keys.Select(Column).ToList(), withState) + "\n";
 
         public bool HasKey => _keys.Count > 0;
+
+        /// <summary>The delivered rows for a query that reads the table first, the condition that finds a row of the table among them, and the rows whose key it does not hold.</summary>
+        public (string Hint, string Rows, string Match, string New) ToCompare =>
+            (Hint, $"(\n  SELECT jt.*{DeliveredKeys}, 1 AS `{DeliveredRows.IsDelivered}` FROM {_source}\n  LIMIT 18446744073709551615) AS jt", MatchTableFirst, NewRows);
+
+        /// <summary>A delivered value as a comparison with its column reads it.</summary>
+        public string Compared(string column) => KeyPartOf(column, "jt").Delivered;
+
+        /// <summary>Copies a part of the file to a temporary table of the columns.</summary>
+        public string CopyPart(string name) =>
+            $"INSERT INTO `{name}` ({string.Join(", ", _columns.Select(c => MyQuote(c.Name)))})\n SELECT {string.Join(", ", _columns.Select(c => $"jt.{MyQuote(c.Name)}"))} FROM {_source};\n";
+
+        public static string CreateCopy(string name, List<MySqlColumnInfo> columns) => $"DROP TEMPORARY TABLE IF EXISTS `{name}`;\n{BuildDeleteKeyTableDdlMySql(name, columns, withState: false)}\n";
 
         // An insert-only delivery's two passes (DeferredMergeBuilder): the keys the first is about to add, then those rows only.
         public string KeepNewKeys(string name) =>
@@ -2935,8 +3099,7 @@ SELECT IFNULL(SUBSTRING_INDEX(GROUP_CONCAT(CONCAT('`', REPLACE(s.INDEX_NAME, '`'
         public string DeleteByKeyTable(string mergeFilter) =>
             Delete($"`{MySqlDeleteKeyTable}` K", "K", readByMariaDb: true, mergeFilter);
 
-        private static string Filter(string mergeFilter) =>
-            (string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"\nAND ({mergeFilter})") + ";\n";
+        private static string Condition(string mergeFilter) => string.IsNullOrWhiteSpace(mergeFilter) ? "" : $"\nAND ({mergeFilter})";
 
         // The value a delivered column is assigned. MySQL's row source refuses a value its type cannot hold (ERROR ON ERROR);
         // MariaDB's reads 70000 into a SMALLINT as 32767, so there the assignment takes the value's own text, which the table

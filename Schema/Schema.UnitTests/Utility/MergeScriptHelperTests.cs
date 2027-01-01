@@ -2562,8 +2562,9 @@ public class MergeScriptHelperTests
         // that each query independently all get the full column set. The MariaDB JSON-column
         // detection issues a CHECK_CONSTRAINTS lookup before the column read; feed it an empty
         // reader so the mock's column defs (which set DATA_TYPE='json' directly) drive JSON-ness.
+        // The table has no foreign key to itself either.
         cmd.ExecuteReader().Returns(ci =>
-            cmd.CommandText != null && cmd.CommandText.Contains("CHECK_CONSTRAINTS")
+            cmd.CommandText != null && (cmd.CommandText.Contains("CHECK_CONSTRAINTS") || cmd.CommandText.Contains("KEY_COLUMN_USAGE"))
                 ? CreateEmptyMockReader()
                 : CreateMySqlMockReader(columns));
         return cmd;
