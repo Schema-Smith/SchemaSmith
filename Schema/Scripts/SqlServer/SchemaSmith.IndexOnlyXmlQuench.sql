@@ -45,7 +45,8 @@ BEGIN TRY
   END
 
   IF OBJECT_ID('tempdb..#TableDefinitions') IS NOT NULL DROP TABLE #TableDefinitions
-  SELECT [Schema] = SchemaSmith.fn_SafeBracketWrap(t.value('(Schema/text())[1]', 'NVARCHAR(500)')), [Name] = SchemaSmith.fn_SafeBracketWrap(t.value('(Name/text())[1]', 'NVARCHAR(500)')), [CompressionType] = ISNULL(t.value('(CompressionType/text())[1]', 'NVARCHAR(100)'), 'NONE'),
+  SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)), [ShouldApplyExpression] = t.value('(ShouldApplyExpression/text())[1]', 'NVARCHAR(MAX)'),
+         [Schema] = SchemaSmith.fn_SafeBracketWrap(t.value('(Schema/text())[1]', 'NVARCHAR(500)')), [Name] = SchemaSmith.fn_SafeBracketWrap(t.value('(Name/text())[1]', 'NVARCHAR(500)')), [CompressionType] = ISNULL(t.value('(CompressionType/text())[1]', 'NVARCHAR(100)'), 'NONE'),
          [UpdateFillFactor] = ISNULL(CONVERT(BIT, CASE LOWER(t.value('(UpdateFillFactor/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END), 0), [TableXml] = t.query('.'),
          [DropIndexesRemovedFromProduct] = CONVERT(BIT, CASE LOWER(t.value('(DropIndexesRemovedFromProduct/text())[1]', 'VARCHAR(8)') COLLATE Latin1_General_BIN2) WHEN 'true' THEN 1 WHEN 'false' THEN 0 END),
          [OnlineApply] = CONVERT(VARCHAR(10), NULLIF(LTRIM(RTRIM(t.value('(OnlineApply/text())[1]', 'NVARCHAR(20)'))), '')),
@@ -56,6 +57,13 @@ BEGIN TRY
   -- Upper-cased in an UPDATE, after the column has the database's collation: SQL Server before 2016 refuses a COLLATE
   -- around an expression that has another (Msg 445), which a fold in the SELECT ... INTO above would need.
   UPDATE #TableDefinitions SET [OnlineApply] = UPPER([OnlineApply] COLLATE Latin1_General_BIN2)
+
+  -- Identify Tables to skip based on ShouldApply expression (scoped by [_RowId])
+  SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('DELETE FROM #TableDefinitions WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX))
+                           FROM #TableDefinitions WITH (NOLOCK)
+                           WHERE RTRIM(ISNULL([ShouldApplyExpression], '')) <> ''
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  EXEC(@v_SQL)
   
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
   SELECT [Schema], [Name], [CompressionType], [UpdateFillFactor], [DropIndexesRemovedFromProduct], [OnlineApply], [XmlCompression],

@@ -89,6 +89,7 @@ public abstract class RenameOrderSharedTests : ObjectScriptDeployFixture
             Assert.That(state(), Is.EqualTo(expected), "every value is under its new name");
             Assert.That(deploy.Audit.Where(r => r.Action == "destructive").Select(r => r.ObjectName), Is.Empty, "nothing is dropped");
             Assert.That(Plan(preview, true), Is.EqualTo(Plan(deploy, false)), "the preview lists what the deploy does");
+            Assert.That(preview.Log, Has.None.Contains("new:"), "the log has the declared names");
         });
         var again = Deploy(dropRemovedTables: true);
         Assert.Multiple(() =>

@@ -38,7 +38,8 @@ BEGIN TRY
   END
 
   DROP TABLE IF EXISTS #TableDefinitions
-  SELECT [Schema] = SchemaSmith.fn_SafeBracketWrap([Schema]), [Name] = SchemaSmith.fn_SafeBracketWrap([Name]), [CompressionType] = ISNULL([CompressionType], 'NONE'),
+  SELECT [_RowId] = ROW_NUMBER() OVER (ORDER BY (SELECT NULL)),
+         [Schema] = SchemaSmith.fn_SafeBracketWrap([Schema]), [Name] = SchemaSmith.fn_SafeBracketWrap([Name]), [ShouldApplyExpression], [CompressionType] = ISNULL([CompressionType], 'NONE'),
          [UpdateFillFactor] = ISNULL([UpdateFillFactor], 0), [Indexes], [XmlIndexes], [SpatialIndexes], [JsonIndexes], [Statistics], [FullTextIndex], [DropIndexesRemovedFromProduct],
          [OnlineApply] = CONVERT(VARCHAR(10), UPPER(NULLIF(LTRIM(RTRIM([OnlineApply])), '') COLLATE Latin1_General_BIN2) COLLATE DATABASE_DEFAULT), [XmlCompression] = ISNULL([XmlCompression], 0)
     INTO #TableDefinitions
@@ -55,8 +56,15 @@ BEGIN TRY
 	  [Statistics] NVARCHAR(MAX) '$.Statistics' AS JSON,
 	  [FullTextIndex] NVARCHAR(MAX) '$.FullTextIndex' AS JSON,
 	  [DropIndexesRemovedFromProduct] BIT '$.DropIndexesRemovedFromProduct',
-	  [OnlineApply] NVARCHAR(20) '$.OnlineApply'
+	  [OnlineApply] NVARCHAR(20) '$.OnlineApply',
+	  [ShouldApplyExpression] NVARCHAR(MAX) '$.ShouldApplyExpression'
       ) t;
+
+  -- Identify Tables to skip based on ShouldApply expression (scoped by [_RowId])
+  SELECT @v_SQL = STRING_AGG(CAST('DELETE FROM #TableDefinitions WHERE [_RowId] = ' + CAST([_RowId] AS NVARCHAR(20)) + ' AND NOT (' + SchemaSmith.fn_StripLeadingSelect([ShouldApplyExpression]) + ');' AS NVARCHAR(MAX)), CHAR(13) + CHAR(10))
+    FROM #TableDefinitions WITH (NOLOCK)
+    WHERE RTRIM(ISNULL([ShouldApplyExpression], '')) <> ''
+  EXEC(@v_SQL)
   
   DROP TABLE IF EXISTS #Tables
   SELECT [Schema], [Name], [CompressionType], [UpdateFillFactor], [DropIndexesRemovedFromProduct], [OnlineApply], [XmlCompression],

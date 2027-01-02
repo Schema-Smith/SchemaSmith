@@ -58,6 +58,78 @@ namespace SchemaQuench.IntegrationTests.SqlServer
             }
         }
 
+        private static string Gated(string table, string gate, string indexes) =>
+            @"{""Schema"":""dbo"",""Name"":""" + table + @""",""ShouldApplyExpression"":""" + gate + @""",""Indexes"":[" + indexes + "]}";
+
+        private static void IndexOnly(IDbConnection conn, bool xml, params string[] tables)
+        {
+            var json = "[" + string.Join(",", tables) + "]";
+            Exec(conn, $"EXEC SchemaSmith.{(xml ? "IndexOnlyQuenchXmlTest" : "IndexOnlyQuench")} @ProductName = 'Gate', @TableDefinitions = @p",
+                ("@p", xml ? ModelXmlSerializer.ToIngestXml(json, "Tables", "Table") : json));
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void IndexOnly_ATableWhoseGateIsFalse_IsLeftAlone_AndOneThatIsMissing_IsPassedOver(bool xml)
+        {
+            var gated = xml ? "IdxOnlyGateXml" : "IdxOnlyGateJson";
+            var other = gated + "Other";
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            Cleanup(conn, gated, other);
+            try
+            {
+                Exec(conn, $"CREATE TABLE dbo.{gated} (Id INT NOT NULL, Label NVARCHAR(100) NULL); CREATE TABLE dbo.{other} (Id INT NOT NULL);");
+                if (xml) foreach (var b in SqlServerBatchSplitter.Split(XmlTierIndexOnlyQuench())) Exec(conn, b);
+                const string asDeployed = @"{""Name"":""IX_Changed"",""IndexColumns"":""Id""},{""Name"":""IX_Removed"",""IndexColumns"":""Label""}";
+                IndexOnly(conn, xml, Gated(gated, "1 = 1", asDeployed));
+                var before = Indexes(conn, gated);
+                Assert.That(before, Has.Count.EqualTo(2), "a true gate lets the table through");
+
+                IndexOnly(conn, xml,
+                    Gated(gated, "1 = 0", @"{""Name"":""IX_Changed"",""IndexColumns"":""Id,Label""},{""Name"":""IX_New"",""IndexColumns"":""Label""}"),
+                    Gated(gated + "Missing", $"OBJECT_ID('dbo.{gated}Missing') IS NOT NULL", @"{""Name"":""IX_Missing"",""IndexColumns"":""Id""}"),
+                    Gated(other, "", @"{""Name"":""IX_Other"",""IndexColumns"":""Id""}"));
+
+                Assert.Multiple(() =>
+                {
+                    Assert.That(Indexes(conn, gated), Is.EquivalentTo(before), "nothing was changed, dropped or created");
+                    Assert.That(Indexes(conn, other), Has.Count.EqualTo(1), "the table without a gate was still processed");
+                });
+            }
+            finally
+            {
+                Cleanup(conn, gated, other);
+            }
+        }
+
+        [TestCase(false)]
+        [TestCase(true)]
+        public void IndexOnly_OfTwoDeclarationsOfATable_TheOneWhoseGateIsTrueCounts(bool xml)
+        {
+            var table = xml ? "IdxOnlyVariantXml" : "IdxOnlyVariantJson";
+            using var conn = DbConnectionFactory.ForPlatform(Platform.SqlServer).GetDbConnection(_connectionString);
+            conn.Open();
+            conn.ChangeDatabase(_mainDb);
+            Cleanup(conn, table, table);
+            try
+            {
+                Exec(conn, $"CREATE TABLE dbo.{table} (Id INT NOT NULL, Label NVARCHAR(100) NULL);");
+                if (xml) foreach (var b in SqlServerBatchSplitter.Split(XmlTierIndexOnlyQuench())) Exec(conn, b);
+
+                IndexOnly(conn, xml,
+                    Gated(table, "1 = 0", @"{""Name"":""IX_Variant"",""IndexColumns"":""Id""}"),
+                    Gated(table, "1 = 1", @"{""Name"":""IX_Variant"",""IndexColumns"":""Label""}"));
+
+                Assert.That(Indexes(conn, table), Has.Count.EqualTo(1).And.Some.Contains("Label"));
+            }
+            finally
+            {
+                Cleanup(conn, table, table);
+            }
+        }
+
         [Test]
         public void XmlIndexOnly_AnEmptyDescription_RemovesTheIndexDescription()
         {

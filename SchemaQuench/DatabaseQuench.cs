@@ -259,6 +259,7 @@ public partial class DatabaseQuench
     private IDbCommand _driftKindleCommand;
     // Kindling's messages are not the deploy's; a tier-1 drift check kindles on the shared connection with them muted.
     private bool _muteServerMessages;
+    private List<string> _reusedNames;
     // A drift check whose change audit could not be read cannot say "no drift" (H1).
     private bool _auditUnread;
     private bool _modifiedTablesUnfinished;
@@ -5592,8 +5593,25 @@ ORDER BY po.ObjectName"
     internal static bool IsServerWarning(string message) =>
         message != null && message.TrimStart().StartsWith("WARNING:", StringComparison.Ordinal);
 
+    // A preview's working name for an object declared under a name that a rename frees; the log shows the declared one.
+    private string WithDeclaredNames(string msg)
+    {
+        if (!_whatIfOnly || msg == null || !msg.Contains(ObjectNameSpelling.ReusedMark, StringComparison.Ordinal)) return msg;
+        _reusedNames ??= NamesDeclaredAgain();
+        return ObjectNameSpelling.WithoutReusedMark(msg, _reusedNames);
+    }
+
+    private List<string> NamesDeclaredAgain()
+    {
+        var names = _template.Tables.Select(t => (t.Name, t.OldName)).Concat(_template.Tables.SelectMany(t => t.Columns).Select(c => (c.Name, c.OldName)))
+            .Select(n => (Name: StringHelper.StripIdentifierWrapper(n.Name), OldName: StringHelper.StripIdentifierWrapper(n.OldName))).ToList();
+        var old = names.Where(n => n.OldName != "").Select(n => n.OldName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        return names.Select(n => n.Name).Where(old.Contains).Distinct(StringComparer.Ordinal).ToList();
+    }
+
     internal void LogServerMessage(string msg)
     {
+        msg = WithDeclaredNames(msg);
         if (!IsServerWarning(msg))
         {
             SafeProgressLog(msg);

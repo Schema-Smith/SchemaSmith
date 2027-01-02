@@ -85,9 +85,9 @@ internal static class ObjectNameSpelling
 
     // A name a rename frees and the package declares again is two objects to a preview, so the engines' scripts put this in
     // front of the new one's.
-    private const string ReusedMark = "new:";
+    internal const string ReusedMark = "new:";
 
-    private static string WithoutReusedMark(string text, List<string> freed) =>
+    internal static string WithoutReusedMark(string text, List<string> freed) =>
         string.IsNullOrEmpty(text) ? text : freed.Aggregate(text, (t, name) => t.Replace(ReusedMark + name, name));
 
     private static readonly HashSet<string> IndexKinds = new(StringComparer.Ordinal) { "index", "constraint", "xmlIndex", "fullTextIndex" };
