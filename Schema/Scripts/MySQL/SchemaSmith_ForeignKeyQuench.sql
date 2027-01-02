@@ -74,6 +74,8 @@ BEGIN
         -- The live key as it stands, put back if the index swap it waits for is refused.
         OldKeySql TEXT,
         Refused TINYINT NOT NULL DEFAULT 0,
+        -- A key the package removes, dropped here because a declared key of another table takes its name.
+        NameWanted TINYINT NOT NULL DEFAULT 0,
         -- The swap of the referenced table's index that the index step held back for a foreign key on its old columns.
         HeldTableKey VARCHAR(260) COLLATE utf8mb4_bin,
         HeldIndexKey VARCHAR(260) COLLATE utf8mb4_bin,
@@ -349,6 +351,19 @@ BEGIN
         -- A refused key is neither dropped nor counted as changed.
         DELETE FROM _SchemaSmith_ModifiedFKs WHERE Refused = 1;
     END IF;
+    -- A foreign key's name is one to a database before MariaDB 12.1, so a key the package removes goes before the creates,
+    -- not after them (STEP 4), where a key on another table is declared under its name.
+    IF p_DropForeignKeysRemovedFromProduct = 1 THEN
+        INSERT IGNORE INTO _SchemaSmith_ModifiedFKs (TableName, ConstraintName, AuditName, NameWanted)
+        SELECT e.TableName, e.ConstraintName, CONCAT(e.TableName, '.', e.ConstraintName), 1
+          FROM _SchemaSmith_ExistingFKs e
+          JOIN _SchemaSmith_ForeignKeys f ON f.KeyNameKey = e.ConstraintKey AND f.TableKey <> e.TableKey
+          JOIN _SchemaSmith_Tables t ON t.TableKey = e.TableKey AND COALESCE(t.DropForeignKeysRemovedFromProduct, 1) = 1;
+        DELETE m FROM _SchemaSmith_ModifiedFKs m
+         WHERE m.NameWanted = 1
+           AND EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
+                        WHERE f.TableKey = SchemaSmith_IdentifierKey(m.TableName) AND f.KeyNameKey = SchemaSmith_NameKeyCI(m.ConstraintName));
+    END IF;
 
     -- Drop modified FKs. A key ModifiedTableQuench already previewed as dropped is not counted twice.
     -- A table step names the key by the catalog's spellings, its table in lowercase on a server that folds names, and the
@@ -370,7 +385,7 @@ BEGIN
         -- Per-FK progress messages, set-based (preserves the per-FK log lines).
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'Drop and recreate modified foreign keys');
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
-        SELECT CONNECTION_ID(), CONCAT('  Drop modified FK: ', TableName, '.', ConstraintName)
+        SELECT CONNECTION_ID(), CONCAT(IF(NameWanted = 1, '  Drop unknown FK: ', '  Drop modified FK: '), TableName, '.', ConstraintName)
         FROM _SchemaSmith_ModifiedFKs;
 
         -- Snapshot the folded drop statements once: each table's FK drops (Ord 0) then its
@@ -455,7 +470,8 @@ BEGIN
                 -- here when the changed key has no other index, or the add below could not make one.
                 SET v_FkTableName = (SELECT TableName FROM _SchemaSmith_FKModStmts WHERE RowId = @v_fkmod_id);
                 SET v_FkConstraintName = (SELECT KeyName FROM _SchemaSmith_FKModStmts WHERE RowId = @v_fkmod_id);
-                IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
+                IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_ModifiedFKs m WHERE m.TableName = v_FkTableName AND m.ConstraintName = v_FkConstraintName AND m.NameWanted = 1)
+                   AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_Indexes i
                                 WHERE i.TableKey = SchemaSmith_IdentifierKey(v_FkTableName) AND i.IndexKey = SchemaSmith_NameKeyCI(v_FkConstraintName))
                    AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_ForeignKeys f
                                      JOIN _SchemaSmith_FKModIndexes x ON x.TableKey = f.TableKey

@@ -75,6 +75,8 @@ BEGIN
         -- with the catalog goes through these; DDL keeps the declared spelling in TableName.
         TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         OldNameKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
+        -- The name the table has on the server now: OldName's where a rename is still to come, '' where a rename frees the name.
+        LiveTableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         -- NULL when omitted: a new table is created InnoDB, an existing one keeps its engine (as Partitioning,
         -- RowFormat and Tablespace treat an omitted value). Defaulted here, ALTER ... ENGINE = InnoDB converted a
         -- MEMORY, Aria or MyISAM table nobody asked to convert.
@@ -253,6 +255,11 @@ BEGIN
     -- The optimizer can cache/materialize INFORMATION_SCHEMA results incorrectly
     -- when used in correlated subqueries (both in JSON_TABLE and UPDATE contexts).
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
+    CALL SchemaSmith_PlanTableRenames();
+    UPDATE _SchemaSmith_Tables t
+      LEFT JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+      LEFT JOIN _SchemaSmith_TableNamesReused u ON u.RowId = t.RowId
+       SET t.LiveTableKey = CASE WHEN r.RowId IS NOT NULL THEN t.OldNameKey WHEN u.RowId IS NOT NULL THEN '' ELSE t.TableKey END;
 
     -- A table the package leaves Encrypted out of keeps its encryption and its key; false takes the encryption off.
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
@@ -263,11 +270,11 @@ BEGIN
                 ELSE CONCAT('  WARNING: Switching encryption off on ', SchemaSmith_StripBacktickWrapping(t.TableName),
                             ', as the package declares: its data is written unencrypted') END
       FROM _SchemaSmith_Tables t
-      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.TableKey OR ct.TableKey = t.OldNameKey
+      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.LiveTableKey
      WHERE COALESCE(t.Encrypted, 0) = 0 AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')) AS BINARY) = CAST('YES' AS BINARY)
        AND VERSION() LIKE '%MariaDB%';
     UPDATE _SchemaSmith_Tables t
-      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.TableKey OR ct.TableKey = t.OldNameKey
+      JOIN _SchemaSmith_CatTables ct ON ct.TableKey = t.LiveTableKey
        SET t.Encrypted = 1, t.EncryptionKeyId = COALESCE(t.EncryptionKeyId, SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTION_KEY_ID'))
      WHERE t.Encrypted IS NULL AND CAST(UPPER(COALESCE(SchemaSmith_CreateOption(ct.CREATE_OPTIONS, 'ENCRYPTED'), 'NO')) AS BINARY) = CAST('YES' AS BINARY);
     UPDATE _SchemaSmith_Tables SET Encrypted = 0 WHERE Encrypted IS NULL;
@@ -312,6 +319,9 @@ BEGIN
         TableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         ColumnKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         OldNameKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
+        -- Where the column is on the server now, as for the table's.
+        LiveTableKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
+        LiveColumnKey VARCHAR(260) COLLATE utf8mb4_bin DEFAULT NULL,
         OrdinalPosition INT NOT NULL DEFAULT 0,
         DataType VARCHAR(100) NOT NULL,
         IsNullable TINYINT DEFAULT 1,
@@ -624,14 +634,33 @@ BEGIN
         )
     );
 
+    UPDATE _SchemaSmith_Columns c
+      JOIN _SchemaSmith_Tables t ON t.TableKey = c.TableKey
+       SET c.LiveTableKey = t.LiveTableKey, c.LiveColumnKey = c.ColumnKey;
+    IF EXISTS (SELECT 1 FROM _SchemaSmith_Columns WHERE OldName IS NOT NULL) THEN
+        CALL SchemaSmith_StartRenamePlan();
+        INSERT INTO _SchemaSmith_RenamePlan (RowId, ScopeKey, OldKey, NewKey, Pass)
+        SELECT c.RowId, c.LiveTableKey, c.OldNameKey, c.ColumnKey, 1 FROM _SchemaSmith_Columns c
+         WHERE c.OldName IS NOT NULL
+           AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ec WHERE ec.TableKey = c.LiveTableKey AND ec.ColumnKey = c.OldNameKey);
+        UPDATE _SchemaSmith_RenamePlan p
+          JOIN _SchemaSmith_CatColumns ec ON ec.TableKey = p.ScopeKey AND ec.ColumnKey = p.NewKey
+           SET p.Pass = NULL;
+        CALL SchemaSmith_OrderRenames();
+        UPDATE _SchemaSmith_Columns c
+          LEFT JOIN _SchemaSmith_RenamePlan p ON p.RowId = c.RowId
+          LEFT JOIN _SchemaSmith_RenameFreed f ON f.ScopeKey = c.LiveTableKey AND f.OldKey = c.ColumnKey
+           SET c.LiveColumnKey = CASE WHEN p.RowId IS NOT NULL THEN c.OldNameKey WHEN f.OldKey IS NOT NULL THEN '' ELSE c.ColumnKey END;
+    END IF;
+
     -- A generated column's nullability is the engine's unless the package states one, as on SQL Server. Taking
     -- the live value (nullable for a new column) makes every comparison below agree without touching any of
     -- them. MariaDB cannot declare it at all -- NOT NULL on a generated column is a syntax error there -- so it
     -- is always the engine's. Reading an omission as NOT NULL rewrote such a column on every deploy.
     UPDATE _SchemaSmith_Columns c
       LEFT JOIN _SchemaSmith_CatColumns isc
-             ON isc.TableKey = c.TableKey
-            AND isc.ColumnKey = c.ColumnKey
+             ON isc.TableKey = c.LiveTableKey
+            AND isc.ColumnKey = c.LiveColumnKey
        SET c.IsNullable = CASE WHEN isc.COLUMN_NAME IS NULL OR isc.IS_NULLABLE = 'YES'
                                     -- Only a column that is ALREADY generated has a nullability to keep; a plain column
                                     -- being converted keeps nothing of its old NOT NULL.
@@ -678,10 +707,9 @@ BEGIN
     -- default -- a silent conversion of its data. Only for a character type: the live values must not be pinned on
     -- a column whose declared type no longer takes them.
     UPDATE _SchemaSmith_Columns c
-      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
+      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.LiveTableKey AND isc.ColumnKey = c.LiveColumnKey
        SET c.CharacterSet = isc.CHARACTER_SET_NAME, c.Collation = isc.COLLATION_NAME
-     WHERE c.NewColumn = 0
-       AND (c.CharacterSet IS NULL OR TRIM(c.CharacterSet) = '')
+     WHERE (c.CharacterSet IS NULL OR TRIM(c.CharacterSet) = '')
        AND (c.Collation IS NULL OR TRIM(c.Collation) = '')
        AND (c.GeneratedExpression IS NULL OR TRIM(c.GeneratedExpression) = '')
        AND isc.CHARACTER_SET_NAME IS NOT NULL

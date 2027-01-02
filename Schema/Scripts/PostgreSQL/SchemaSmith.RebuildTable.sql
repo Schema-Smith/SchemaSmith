@@ -146,6 +146,8 @@ BEGIN
                WHERE t."Schema" = v_SchemaRaw
                  AND t."Name" = v_TableRaw
                  AND COALESCE(t."OldName", '') <> ''
+                 -- Declared again, the old name is another table's now.
+                 AND NOT EXISTS (SELECT 1 FROM temp_tables o WHERE o."Schema" = t."Schema" AND o."Name" = t."OldName")
                  AND EXISTS (SELECT 1
                                FROM pg_catalog.pg_class oc
                                JOIN pg_catalog.pg_namespace onsp ON onsp.oid = oc.relnamespace

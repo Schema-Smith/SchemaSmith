@@ -14,13 +14,16 @@ AS $$
 DECLARE
   v_Line RECORD;
 BEGIN
+  CALL "SchemaSmith"."PlanTableRenames"();
   DROP TABLE IF EXISTS temp_live_protections;
   CREATE TEMPORARY TABLE temp_live_protections AS
     SELECT t."_RowId", t."Schema", t."Name", c.relname AS "LiveName", c.relrowsecurity, c.relforcerowsecurity
       FROM temp_tables t
-      JOIN pg_catalog.pg_class c ON c.oid = COALESCE(to_regclass(QUOTE_IDENT(t."Schema") || '.' || QUOTE_IDENT(t."Name")),
-                                                     to_regclass(QUOTE_IDENT(t."Schema") || '.' || QUOTE_IDENT(NULLIF(t."OldName", ''))))
-     WHERE c.relkind IN ('r', 'p');
+      LEFT JOIN temp_rename_plan r ON r."Schema" = t."Schema" AND r."Name" = t."Name"
+      JOIN pg_catalog.pg_class c ON c.oid = to_regclass(QUOTE_IDENT(t."Schema") || '.' || QUOTE_IDENT(COALESCE(r."OldName", t."Name")))
+     WHERE c.relkind IN ('r', 'p')
+       -- A name a rename frees is not this table's yet.
+       AND (r."Name" IS NOT NULL OR NOT EXISTS (SELECT 1 FROM temp_rename_plan f WHERE f."Schema" = t."Schema" AND f."OldName" = t."Name"));
 
   FOR v_Line IN
     SELECT CASE WHEN s."Declared" IS NULL

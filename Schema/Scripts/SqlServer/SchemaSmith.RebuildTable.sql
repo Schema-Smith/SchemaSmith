@@ -100,7 +100,9 @@ BEGIN
   IF EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK)
                WHERE t.[Schema] = @v_SchemaBr AND t.[Name] = @v_TableBr
                  AND RTRIM(ISNULL(t.[OldName], '')) NOT IN ('', '[]')
-                 AND OBJECT_ID(@v_SchemaBr + '.' + t.[OldName], 'U') IS NOT NULL)
+                 AND OBJECT_ID(@v_SchemaBr + '.' + t.[OldName], 'U') IS NOT NULL
+                 -- Declared again, the old name is another table's now.
+                 AND NOT EXISTS (SELECT 1 FROM #Tables o WITH (NOLOCK) WHERE o.[Schema] = t.[Schema] AND o.[Name] = t.[OldName]))
   BEGIN
     RAISERROR('Table rebuild refused for %s: the package declares an OldName that still resolves to a live table, so a table rename is pending. Let the rename land first -- rebuilding now would copy from the wrong table.', 16, 1, @v_Qualified)
     RETURN

@@ -142,6 +142,8 @@ The same pattern works at the table level. In the table's JSON file:
 
 Quench, verify, remove `OldName`. The workflow is identical.
 
+Several renames can go in one deploy, also when one takes the name another gives up (`Orders` becomes `OrdersArchive` while `CustomerOrders` becomes `Orders`). SchemaSmith works out the order.
+
 The mechanics behind this -- what happens when both names are present, how a rename is ordered against drop-by-absence, what is taken down and restored around the renamed object, and case-only renames -- are in [Renames with OldName](../reference/table-json.md#renames-with-oldname). For the full table and column JSON schema, see the [Schema Packages Reference](../reference/schema-packages.md).
 
 ## RunScriptsTwice -- idempotency testing

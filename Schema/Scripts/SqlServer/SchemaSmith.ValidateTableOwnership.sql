@@ -17,15 +17,19 @@ BEGIN
   DECLARE @v_SQL NVARCHAR(MAX) = ''
 
   RAISERROR('Validate Table Ownership', 10, 100) WITH NOWAIT
+  CREATE TABLE #RenamePlan ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                            [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldLive] BIT NOT NULL, [NameLive] BIT NOT NULL, [Pass] INT NULL)
+  INSERT #RenamePlan ([Schema], [TableName], [OldName], [Name], [OldLive], [NameLive])
+    SELECT t.[Schema], '', t.[OldName], t.[Name], 1, CASE WHEN OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL THEN 0 ELSE 1 END
+      FROM #Tables t WITH (NOLOCK)
+      WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
+  IF EXISTS (SELECT 1 FROM #RenamePlan) EXEC SchemaSmith.OrderRenames
   IF OBJECT_ID('tempdb..#ForeignOwners') IS NOT NULL DROP TABLE #ForeignOwners
   SELECT t.[Schema], tgt.[Name], o.[Owner]
     INTO #ForeignOwners
     FROM #Tables t WITH (NOLOCK)
-    -- A table declared under a new name is still the old one until the rename, which runs only when the old name exists
-    -- and the new one does not.
-    CROSS APPLY (SELECT [Name] = CASE WHEN OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL AND ISNULL(t.[OldName], '') <> ''
-                                           AND OBJECT_ID(t.[Schema] + '.' + t.[OldName]) IS NOT NULL
-                                      THEN t.[OldName] ELSE t.[Name] END) tgt
+    -- A table declared under a new name is still the old one until the rename.
+    CROSS APPLY (SELECT [Name] = ISNULL((SELECT TOP 1 r.[OldName] FROM #RenamePlan r WHERE r.[Schema] = t.[Schema] AND r.[Name] = t.[Name]), t.[Name])) tgt
     CROSS APPLY (SELECT CONVERT(NVARCHAR(200), ep.[value]) COLLATE DATABASE_DEFAULT AS [Owner]
                    FROM sys.extended_properties ep
                    WHERE ep.class = 1

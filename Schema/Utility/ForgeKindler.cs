@@ -984,6 +984,8 @@ public static class ForgeKindler
                 // Must follow fn_RebuildBlockedReason (it calls it to refuse) and PrintWithNoWait (its
                 // WhatIf output), and precede the quench procedures that will elect a rebuild.
                 new("SchemaSmith.RebuildTable.sql"),
+                // Called by the parse, the ownership check and the rename step.
+                new("SchemaSmith.OrderRenames.sql"),
                 new("SchemaSmith.ValidateTableOwnership.sql"),
                 // Called by the parse.
                 new("SchemaSmith.KeepUndeclaredProtections.sql"),
@@ -1128,6 +1130,8 @@ public static class ForgeKindler
                 // Must follow RebuildBlockedReason (it calls it to refuse) and ExecuteOrDebug (its
                 // execute/preview path), and precede the quench procedures that will elect a rebuild.
                 new("SchemaSmith.RebuildTable.sql"),
+                // Called by the parse, the ownership check and the rename step.
+                new("SchemaSmith.OrderRenames.sql"),
                 new("SchemaSmith.ValidateTableOwnership.sql"),
                 new("SchemaSmith.FixupTableOwnership.sql"),
                 new("SchemaSmith.FixupIndexOwnership.sql"),

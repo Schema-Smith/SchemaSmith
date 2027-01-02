@@ -15,12 +15,12 @@ CREATE PROCEDURE SchemaSmith_ValidateTableOwnership(
 )
 SQL SECURITY INVOKER
 BEGIN
-    DECLARE v_DbCi VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_general_ci DEFAULT p_DatabaseName;
     DECLARE v_ConflictingTable VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_ConflictingOwner VARCHAR(100) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
     DECLARE v_Id INT;
     DECLARE v_Exists TINYINT;
 
+    CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ForeignOwners;
     CREATE TEMPORARY TABLE _SchemaSmith_ForeignOwners (
         RowId INT AUTO_INCREMENT PRIMARY KEY,
@@ -39,15 +39,11 @@ BEGIN
     INSERT INTO _SchemaSmith_ForeignOwners (TableName, ProductName, IsOldName)
     SELECT po.ObjectName, po.ProductName, SchemaSmith_IdentifierKey(po.ObjectName) <> SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))
     FROM _SchemaSmith_Tables t
+    LEFT JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
     INNER JOIN SchemaSmith_ProductOwnership po
-        ON (SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))
-            -- A table declared under a new name is still the old one until the rename, which runs only when the old name
-            -- exists and the new one does not.
-            OR (COALESCE(t.OldName, '') <> ''
-                AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.OldName))
-                AND NOT EXISTS (SELECT 1 FROM INFORMATION_SCHEMA.TABLES it
-                                 WHERE it.TABLE_SCHEMA = v_DbCi AND (@ss_exempt_held IS NULL OR it.TABLE_SCHEMA <> @ss_skip_scope_db OR FIND_IN_SET(CAST(it.TABLE_NAME AS BINARY), @ss_exempt_held) = 0) AND SchemaSmith_IdentifierKey(it.TABLE_SCHEMA) = SchemaSmith_IdentifierKey(p_DatabaseName) /*M! AND (@@lower_case_table_names = 2 OR it.TABLE_SCHEMA = CONVERT(IF(@@lower_case_table_names = 0, p_DatabaseName, LOWER(p_DatabaseName)) USING utf8mb3)) */
-                                   AND SchemaSmith_IdentifierKey(it.TABLE_NAME) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))))
+        -- A table declared under a new name is still the old one until the rename, and another one may have the new name till then.
+        ON ((COALESCE(r.Pass, 1) = 1 AND SchemaSmith_IdentifierKey(po.ObjectName) = t.TableKey)
+            OR (r.RowId IS NOT NULL AND SchemaSmith_IdentifierKey(po.ObjectName) = t.OldNameKey))
         AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
         AND po.ObjectType = 'TABLE'
     WHERE CONVERT(po.ProductName USING utf8mb4) != CONVERT(p_ProductName USING utf8mb4);

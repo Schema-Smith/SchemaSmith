@@ -145,6 +145,35 @@ public class ObjectNameSpellingTests
             Is.EqualTo(new[] { "public.t2", "public.t2.a", "public.T.a" }));
     }
 
+    // In a chain one rename's new name is another's old one, and each row takes one rename, not both.
+    [Test]
+    public void APreviewOfRenamesInAChain_MovesEachNameOnce()
+    {
+        var rows = new List<ChangeAuditRow>
+        {
+            new("table", "public.b", "wouldRename", Detail: "public.a"),
+            new("table", "public.c", "wouldRename", Detail: "public.b"),
+            new("index", "public.a.ix", "wouldModify"),
+            new("index", "public.b.ix", "wouldDrop"),
+            new("column", "public.a.y", "wouldRename", Detail: "public.a.x"),
+            new("column", "public.a.z", "wouldRename", Detail: "public.a.y"),
+            new("column", "public.a.x", "wouldModify"),
+        };
+        var result = ObjectNameSpelling.WithPreviewRenames(Platform.PostgreSQL, rows).Select(r => r.ObjectName);
+        Assert.That(result, Is.EqualTo(new[] { "public.b", "public.c", "public.b.ix", "public.c.ix", "public.b.y", "public.b.z", "public.b.y" }));
+    }
+
+    // The engines' previews put new: before a name that a rename frees and the package declares again.
+    [TestCase(Platform.PostgreSQL, "public.new:a", "public.a", "public.b", "public.a")]
+    [TestCase(Platform.SqlServer, "[dbo].[new:a]", "[dbo].[a]", "[dbo].[b]", "[dbo].[a]")]
+    [TestCase(Platform.MySQL, "new:a", "a", "b", "a")]
+    public void APreviewOfAFreedNameDeclaredAgain_ShowsTheNameAsDeclared(Platform platform, string marked, string expected, string renamed, string old)
+    {
+        var rows = new List<ChangeAuditRow> { new("table", renamed, "wouldRename", Detail: old), new("table", marked, "wouldCreate"), new("table", "new:other", "wouldModify") };
+        var result = ObjectNameSpelling.WithPreviewRenames(platform, rows);
+        Assert.That(result.Select(r => r.ObjectName), Is.EqualTo(new[] { renamed, expected, "new:other" }), "only a freed name carries the mark");
+    }
+
     [Test]
     public void ARunWithNoRename_IsUnchanged()
     {

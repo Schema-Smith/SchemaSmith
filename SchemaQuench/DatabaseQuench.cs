@@ -1040,7 +1040,7 @@ public partial class DatabaseQuench
             if (refusedChanges is { Count: > 0 })
             {
                 var refusal = "Destructive change refused (DestructiveChangePolicy is fail): " + string.Join("; ", refusedChanges.Select(DestructiveLog.Describe))
-                              + ". Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, "
+                              + ". Nothing in this step was dropped or altered; tables and columns already added or renamed stay. Name each one in AcceptDestructive to proceed, "
                               + DestructiveLog.OtherWaysOut(refusedChanges);
                 _errorLog.Error(refusal, e);
                 SafeProgressLogError(refusal);

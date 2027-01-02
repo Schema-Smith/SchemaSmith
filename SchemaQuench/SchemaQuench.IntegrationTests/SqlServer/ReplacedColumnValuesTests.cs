@@ -231,6 +231,27 @@ public class ReplacedColumnValuesTests : ObjectScriptDeployFixture
         }
     }
 
+    // The way out the refusal names: the refused deploy has added the sparse column by then.
+    [Test]
+    public void AColumnSetRefusedBesideANewSparseColumn_DeploysUnderANewNameOnceThatColumnIsDropped()
+    {
+        WritePackage("");
+        WriteColumns(Xml);
+        Deploy();
+        Exec($"INSERT dbo.{Parent} (n, v) VALUES (2, '<a>2</a>'), (7, '<a>7</a>')");
+        WriteColumns($"{ColumnSet}, {Sparse}");
+        var refused = Deploy(expectSuccess: false);
+        Assert.That(refused.Failure?.Error ?? "not refused", Does.Contain("one this deploy just added included, has to be dropped first"));
+
+        Exec($"ALTER TABLE dbo.{Parent} DROP COLUMN a");
+        WriteColumns($"{Xml}, {Sparse}, {ColumnSet.Replace("[v]", "[v2]")}");
+        Deploy();
+        Exec($"UPDATE dbo.{Parent} SET a = n * 10");
+
+        Assert.That(XmlValues(), Is.EqualTo("2=<a>2</a>,7=<a>7</a>"));
+        Assert.That(Scalar($"SELECT CONVERT(NVARCHAR(100), v2) FROM dbo.{Parent} WHERE n = 2"), Is.EqualTo("<a>20</a>"));
+    }
+
     private void AssertRefusedUnderFail_AndListedUnderWarn(string change, string values)
     {
         var refused = Deploy(expectSuccess: false, settings: Policy("fail"));

@@ -684,6 +684,82 @@ END //
 -- Marks the declared renames that are ready to run: the old name is in the catalog and the new one is not. Split into
 -- an insert and a delete because a statement may not read the same temporary table twice.
 
+-- Which declared renames run, and in which order. SchemaSmith_StartRenamePlan makes the list; the caller adds a row for each
+-- rename whose old name is in use, with Pass 1 where the new name is free and NULL where it is not. SchemaSmith_OrderRenames
+-- gives each rename onto a name the pass before freed the next pass, and removes what is left: both names in use, or names
+-- that exchange. _SchemaSmith_RenameFreed then holds the names the renames free.
+DROP PROCEDURE IF EXISTS SchemaSmith_StartRenamePlan//
+
+CREATE PROCEDURE SchemaSmith_StartRenamePlan()
+SQL SECURITY DEFINER
+BEGIN
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenamePlan;
+    CREATE TEMPORARY TABLE _SchemaSmith_RenamePlan (
+        RowId INT NOT NULL PRIMARY KEY,
+        ScopeKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        NewKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        Pass INT DEFAULT NULL
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameFreed;
+    CREATE TEMPORARY TABLE _SchemaSmith_RenameFreed (
+        ScopeKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        Pass INT NOT NULL,
+        PRIMARY KEY (ScopeKey, OldKey)
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+END //
+
+DROP PROCEDURE IF EXISTS SchemaSmith_OrderRenames//
+
+CREATE PROCEDURE SchemaSmith_OrderRenames()
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE v_Pass INT DEFAULT 1;
+    WHILE EXISTS (SELECT 1 FROM _SchemaSmith_RenamePlan WHERE Pass = v_Pass) DO
+        INSERT IGNORE INTO _SchemaSmith_RenameFreed (ScopeKey, OldKey, Pass)
+        SELECT ScopeKey, OldKey, Pass FROM _SchemaSmith_RenamePlan WHERE Pass = v_Pass;
+        DELETE p FROM _SchemaSmith_RenamePlan p
+          JOIN _SchemaSmith_RenameFreed f ON f.ScopeKey = p.ScopeKey AND f.OldKey = p.OldKey
+         WHERE p.Pass IS NULL;
+        UPDATE _SchemaSmith_RenamePlan p
+          JOIN _SchemaSmith_RenameFreed f ON f.ScopeKey = p.ScopeKey AND f.OldKey = p.NewKey AND f.Pass = v_Pass
+           SET p.Pass = v_Pass + 1
+         WHERE p.Pass IS NULL;
+        SET v_Pass = v_Pass + 1;
+    END WHILE;
+    DELETE FROM _SchemaSmith_RenamePlan WHERE Pass IS NULL;
+END //
+
+-- The table renames still to come, from the tables in _SchemaSmith_CatTables: in _SchemaSmith_TableRenameReady with their
+-- order, and in _SchemaSmith_TableNamesReused each table declared under a name they free.
+DROP PROCEDURE IF EXISTS SchemaSmith_PlanTableRenames//
+
+CREATE PROCEDURE SchemaSmith_PlanTableRenames()
+SQL SECURITY DEFINER
+BEGIN
+    CALL SchemaSmith_StartRenamePlan();
+    INSERT INTO _SchemaSmith_RenamePlan (RowId, ScopeKey, OldKey, NewKey, Pass)
+    SELECT t.RowId, '', t.OldNameKey, t.TableKey, 1 FROM _SchemaSmith_Tables t
+     WHERE t.OldName IS NOT NULL AND t.NewTable = 0
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_CatTables ist WHERE ist.TableKey = t.OldNameKey);
+    UPDATE _SchemaSmith_RenamePlan p
+      JOIN _SchemaSmith_CatTables ist ON ist.TableKey = p.NewKey
+       SET p.Pass = NULL;
+    CALL SchemaSmith_OrderRenames();
+
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameReady;
+    CREATE TEMPORARY TABLE _SchemaSmith_TableRenameReady (RowId INT NOT NULL PRIMARY KEY, Pass INT NOT NULL) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+    INSERT INTO _SchemaSmith_TableRenameReady (RowId, Pass) SELECT RowId, Pass FROM _SchemaSmith_RenamePlan;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableNamesReused;
+    CREATE TEMPORARY TABLE _SchemaSmith_TableNamesReused (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+    INSERT INTO _SchemaSmith_TableNamesReused (RowId)
+    SELECT t.RowId FROM _SchemaSmith_Tables t
+      JOIN _SchemaSmith_RenameFreed f ON f.ScopeKey = '' AND f.OldKey = t.TableKey
+      LEFT JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+     WHERE r.RowId IS NULL;
+END //
+
 DROP PROCEDURE IF EXISTS SchemaSmith_MarkTableRenames//
 
 CREATE PROCEDURE SchemaSmith_MarkTableRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
@@ -691,24 +767,15 @@ SQL SECURITY DEFINER
 BEGIN
     CALL SchemaSmith_RequireOwnDatabase(p_DatabaseName);
     CALL SchemaSmith_SnapshotCatalogTables(p_DatabaseName);
-    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameReady;
-    CREATE TEMPORARY TABLE _SchemaSmith_TableRenameReady (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
-
-    INSERT INTO _SchemaSmith_TableRenameReady (RowId)
-    SELECT t.RowId FROM _SchemaSmith_Tables t
-     WHERE t.OldName IS NOT NULL AND t.NewTable = 0
-       AND EXISTS (SELECT 1 FROM _SchemaSmith_CatTables ist WHERE ist.TableKey = t.OldNameKey);
-
-    DELETE r FROM _SchemaSmith_TableRenameReady r
-      JOIN _SchemaSmith_Tables t ON t.RowId = r.RowId
-      JOIN _SchemaSmith_CatTables ist ON ist.TableKey = t.TableKey;
+    CALL SchemaSmith_PlanTableRenames();
 END //
 
 DROP PROCEDURE IF EXISTS SchemaSmith_MarkColumnRenames//
 
 -- Column renames also cover a column the server holds under a spelling that differs from the package's only in
 -- case: the engine treats it as the same column, so it is renamed to the package's spelling rather than left
--- alone, and extraction then round-trips the package. LiveName is the catalog's spelling of the column to rename.
+-- alone, and extraction then round-trips the package. LiveName is the catalog's spelling of the column to rename, Pass its
+-- place in the order; _SchemaSmith_ColNamesReused holds each column declared under a name the renames free.
 CREATE PROCEDURE SchemaSmith_MarkColumnRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)
 SQL SECURITY DEFINER
 BEGIN
@@ -717,22 +784,61 @@ BEGIN
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColRenameReady;
     CREATE TEMPORARY TABLE _SchemaSmith_ColRenameReady (
         RowId INT NOT NULL PRIMARY KEY,
-        LiveName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL
+        LiveName VARCHAR(128) COLLATE utf8mb4_bin NOT NULL,
+        Pass INT NOT NULL
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
 
-    INSERT IGNORE INTO _SchemaSmith_ColRenameReady (RowId, LiveName)
-    SELECT c.RowId, isc.COLUMN_NAME FROM _SchemaSmith_Columns c
-      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.OldNameKey
-     WHERE c.OldName IS NOT NULL;
+    CALL SchemaSmith_StartRenamePlan();
+    INSERT INTO _SchemaSmith_RenamePlan (RowId, ScopeKey, OldKey, NewKey, Pass)
+    SELECT c.RowId, c.TableKey, c.OldNameKey, c.ColumnKey, 1 FROM _SchemaSmith_Columns c
+     WHERE c.OldName IS NOT NULL
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns isc WHERE isc.TableKey = c.TableKey AND isc.ColumnKey = c.OldNameKey);
+    UPDATE _SchemaSmith_RenamePlan p
+      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = p.ScopeKey AND isc.ColumnKey = p.NewKey
+       SET p.Pass = NULL;
+    CALL SchemaSmith_OrderRenames();
 
-    DELETE r FROM _SchemaSmith_ColRenameReady r
-      JOIN _SchemaSmith_Columns c ON c.RowId = r.RowId
-      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey;
+    INSERT IGNORE INTO _SchemaSmith_ColRenameReady (RowId, LiveName, Pass)
+    SELECT p.RowId, isc.COLUMN_NAME, p.Pass FROM _SchemaSmith_RenamePlan p
+      JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = p.ScopeKey AND isc.ColumnKey = p.OldKey;
 
-    INSERT IGNORE INTO _SchemaSmith_ColRenameReady (RowId, LiveName)
-    SELECT c.RowId, isc.COLUMN_NAME FROM _SchemaSmith_Columns c
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_ColNamesReused;
+    CREATE TEMPORARY TABLE _SchemaSmith_ColNamesReused (RowId INT NOT NULL PRIMARY KEY) ENGINE=InnoDB ROW_FORMAT=DYNAMIC;
+    INSERT INTO _SchemaSmith_ColNamesReused (RowId)
+    SELECT c.RowId FROM _SchemaSmith_Columns c
+      JOIN _SchemaSmith_RenameFreed f ON f.ScopeKey = c.TableKey AND f.OldKey = c.ColumnKey
+      LEFT JOIN _SchemaSmith_RenamePlan p ON p.RowId = c.RowId
+     WHERE p.RowId IS NULL;
+
+    INSERT IGNORE INTO _SchemaSmith_ColRenameReady (RowId, LiveName, Pass)
+    SELECT c.RowId, isc.COLUMN_NAME, 1 FROM _SchemaSmith_Columns c
       JOIN _SchemaSmith_CatColumns isc ON isc.TableKey = c.TableKey AND isc.ColumnKey = c.ColumnKey
-     WHERE CAST(isc.COLUMN_NAME AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(c.ColumnName) AS BINARY);
+      LEFT JOIN _SchemaSmith_ColNamesReused u ON u.RowId = c.RowId
+     WHERE u.RowId IS NULL AND CAST(isc.COLUMN_NAME AS BINARY) <> CAST(SchemaSmith_StripBacktickWrapping(c.ColumnName) AS BINARY);
+END //
+
+-- Parse looked for a renamed table's columns under the name another table still had, and for a column whose name a rename has
+-- since freed. Asked again, from a new _SchemaSmith_CatColumns, for the tables the renames touched only.
+DROP PROCEDURE IF EXISTS SchemaSmith_FlagColumnsRenamesLeftNew//
+
+CREATE PROCEDURE SchemaSmith_FlagColumnsRenamesLeftNew()
+SQL SECURITY DEFINER
+BEGIN
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameTouched;
+    CREATE TEMPORARY TABLE _SchemaSmith_RenameTouched (TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY)
+        ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+    INSERT IGNORE INTO _SchemaSmith_RenameTouched (TableKey)
+    SELECT t.TableKey FROM _SchemaSmith_Tables t JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId;
+    INSERT IGNORE INTO _SchemaSmith_RenameTouched (TableKey)
+    SELECT t.TableKey FROM _SchemaSmith_Tables t JOIN _SchemaSmith_TableNamesReused u ON u.RowId = t.RowId;
+    INSERT IGNORE INTO _SchemaSmith_RenameTouched (TableKey)
+    SELECT c.TableKey FROM _SchemaSmith_Columns c JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+    UPDATE _SchemaSmith_Columns c
+       SET c.NewColumn = 1
+     WHERE c.NewColumn = 0
+       AND EXISTS (SELECT 1 FROM _SchemaSmith_RenameTouched k WHERE k.TableKey = c.TableKey)
+       AND NOT EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameTouched;
 END //
 
 -- #781: a column list with one column renamed, for a preview that reads the working set under the names the server still
@@ -779,12 +885,14 @@ END //
 -- #781: a preview only prints a rename, so every later step would find the table under its old name and nothing under the
 -- new one, and plan a create and a drop. Under WhatIf the working set names each table SchemaSmith_MarkTableRenames
 -- found as the server still does, so the preview plans what the deploy does after the rename; its audit rows are
--- respelled to the new name in SchemaQuench.
+-- respelled to the new name in SchemaQuench. A name declared again is previewed under a name no table has, which SchemaQuench
+-- takes back off. Those go first, then the last rename of a chain, so no two tables have one name at any point.
 DROP PROCEDURE IF EXISTS SchemaSmith_PreviewTableRenames//
 
 CREATE PROCEDURE SchemaSmith_PreviewTableRenames()
 SQL SECURITY DEFINER
 proc_body: BEGIN
+    DECLARE v_Pass INT;
     IF NOT EXISTS (SELECT 1 FROM _SchemaSmith_TableRenameReady) THEN
         LEAVE proc_body;
     END IF;
@@ -792,23 +900,33 @@ proc_body: BEGIN
     CREATE TEMPORARY TABLE _SchemaSmith_PreviewRenamedTables (
         NewKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
         OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
-        OldName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+        OldName VARCHAR(260) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
+        Pass INT NOT NULL
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
-    INSERT IGNORE INTO _SchemaSmith_PreviewRenamedTables (NewKey, OldKey, OldName)
-    SELECT t.TableKey, t.OldNameKey, SchemaSmith_SafeBacktickWrap(SchemaSmith_StripBacktickWrapping(t.OldName))
+    INSERT IGNORE INTO _SchemaSmith_PreviewRenamedTables (NewKey, OldKey, OldName, Pass)
+    SELECT t.TableKey, t.OldNameKey, SchemaSmith_SafeBacktickWrap(SchemaSmith_StripBacktickWrapping(t.OldName)), r.Pass
       FROM _SchemaSmith_Tables t
-     WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+      JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId;
+    SELECT MAX(Pass) + 1 INTO v_Pass FROM _SchemaSmith_TableRenameReady;
+    INSERT IGNORE INTO _SchemaSmith_PreviewRenamedTables (NewKey, OldKey, OldName, Pass)
+    SELECT t.TableKey, CONCAT('new:', t.TableKey), SchemaSmith_SafeBacktickWrap(CONCAT('new:', SchemaSmith_StripBacktickWrapping(t.TableName))), v_Pass
+      FROM _SchemaSmith_Tables t
+      JOIN _SchemaSmith_TableNamesReused u ON u.RowId = t.RowId;
+    UPDATE _SchemaSmith_Tables t SET t.NewTable = 1 WHERE EXISTS (SELECT 1 FROM _SchemaSmith_TableNamesReused u WHERE u.RowId = t.RowId);
 
-    UPDATE _SchemaSmith_Tables x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_Columns x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_Indexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_CheckConstraints x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_FullTextIndexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
-    UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = x.RelatedTableKey SET x.RelatedTable = p.OldName, x.RelatedTableKey = p.OldKey;
-    UPDATE _SchemaSmith_SystemPeriods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
-    UPDATE _SchemaSmith_Periods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
-    UPDATE _SchemaSmith_Partitions x JOIN _SchemaSmith_PreviewRenamedTables p ON p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+    WHILE v_Pass > 0 DO
+        UPDATE _SchemaSmith_Tables x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_Columns x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_Indexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_CheckConstraints x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_FullTextIndexes x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.TableKey SET x.TableName = p.OldName, x.TableKey = p.OldKey;
+        UPDATE _SchemaSmith_ForeignKeys x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = x.RelatedTableKey SET x.RelatedTable = p.OldName, x.RelatedTableKey = p.OldKey;
+        UPDATE _SchemaSmith_SystemPeriods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+        UPDATE _SchemaSmith_Periods x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+        UPDATE _SchemaSmith_Partitions x JOIN _SchemaSmith_PreviewRenamedTables p ON p.Pass = v_Pass AND p.NewKey = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(x.TableName)) SET x.TableName = p.OldName;
+        SET v_Pass = v_Pass - 1;
+    END WHILE;
     DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_PreviewRenamedTables;
 END //
 
@@ -833,12 +951,17 @@ BEGIN
         RowId INT NOT NULL,
         TableKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
         FromName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL,
-        ToName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
+        ToName VARCHAR(140) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci NOT NULL
     ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+    INSERT INTO _SchemaSmith_PreviewRenamedColumns (RowId, TableKey, FromName, ToName)
+    SELECT c.RowId, c.TableKey, SchemaSmith_StripBacktickWrapping(c.ColumnName), CONCAT('new:', SchemaSmith_StripBacktickWrapping(c.ColumnName))
+      FROM _SchemaSmith_Columns c
+      JOIN _SchemaSmith_ColNamesReused u ON u.RowId = c.RowId;
     INSERT INTO _SchemaSmith_PreviewRenamedColumns (RowId, TableKey, FromName, ToName)
     SELECT c.RowId, c.TableKey, SchemaSmith_StripBacktickWrapping(c.ColumnName), r.LiveName
       FROM _SchemaSmith_Columns c
-      JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+      JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+     ORDER BY r.Pass DESC, c.RowId;
 
     SELECT MIN(Id) INTO v_Id FROM _SchemaSmith_PreviewRenamedColumns;
     WHILE v_Id IS NOT NULL DO
@@ -862,4 +985,5 @@ BEGIN
        SET c.NewColumn = 0
      WHERE c.NewColumn = 1
        AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
+    CALL SchemaSmith_FlagColumnsRenamesLeftNew();
 END //

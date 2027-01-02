@@ -604,14 +604,16 @@ BEGIN
                       SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.OldName)), '` TO `',
                       SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.TableName)), '`')
         FROM _SchemaSmith_Tables t
-        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+        ORDER BY r.Pass, t.TableName;
 
         -- #781: the renames this run would make, recorded as a deploy records the ones it makes; then the working set
         -- names each renamed table as the server still does, so the column renames below are found in it.
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
         SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'wouldRename', SchemaSmith_StripBacktickWrapping(t.OldName)
         FROM _SchemaSmith_Tables t
-        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+        ORDER BY r.Pass, t.TableName;
         CALL SchemaSmith_PreviewTableRenames();
         CALL SchemaSmith_MarkColumnRenames(p_DatabaseName);
 
@@ -642,13 +644,15 @@ BEGIN
         SELECT CONNECTION_ID(), CONCAT('  Rename column `', SchemaSmith_EscapeBackticks(r.LiveName),
                       '` to `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '` on `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '`')
         FROM _SchemaSmith_Columns c
-        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+        ORDER BY r.Pass, c.TableName, c.ColumnName;
 
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
         SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'wouldRename',
                CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
         FROM _SchemaSmith_Columns c
-        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+        ORDER BY r.Pass, c.TableName, c.ColumnName;
         CALL SchemaSmith_PreviewColumnRenames(p_DatabaseName);
 
         IF @has_custom_restore = 1 THEN
@@ -843,33 +847,65 @@ BEGIN
         -- =======================
         -- Table + column renames execute here, ahead of add-columns, so a carried column (unchanged
         -- across the rename) or a newly-added column targets the post-rename table name — parity with
-        -- SQL Server / PostgreSQL, which rename before adding columns. ProductOwnership is reconciled
-        -- old->new later by ModifiedTableQuench (which has the product name). Names compare through their keys
+        -- SQL Server / PostgreSQL, which rename before adding columns. Names compare through their keys
         -- (see SchemaSmith_CatalogSnapshot).
         CALL SchemaSmith_MarkTableRenames(p_DatabaseName);
-        -- Ready means the new name is absent from a catalog read, which can miss a table another session is altering.
+        -- Pass 1 means the new name is absent from a catalog read, which can miss a table another session is altering.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_AbsentNames;
         CREATE TEMPORARY TABLE _SchemaSmith_AbsentNames (RowId INT AUTO_INCREMENT PRIMARY KEY, TABLE_NAME VARCHAR(128) COLLATE utf8mb4_bin NOT NULL)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
         INSERT INTO _SchemaSmith_AbsentNames (TABLE_NAME)
-        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        SELECT SchemaSmith_StripBacktickWrapping(t.TableName) FROM _SchemaSmith_Tables t WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = 1);
         CALL SchemaSmith_ConfirmAbsent(p_DatabaseName);
 
-        -- A rename is ready only where no table has the new name, so any ownership row under that name, whichever
-        -- product wrote it, describes a table that is gone (one dropped by hand). Cleared before the rename, it can
-        -- neither collide with the renamed table's rows when they move nor claim objects on the renamed table.
-        DELETE po FROM SchemaSmith_ProductOwnership po
-        INNER JOIN _SchemaSmith_Tables t
-            ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady)
-           AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
-                 AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
-                OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
-                    AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
-                    AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
-                        = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
-        WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+        -- A rename runs only onto a name no table has by then, so any ownership row under that name, whichever product
+        -- wrote it, describes a table that is gone (one dropped by hand) or one renamed just before. Cleared first, it can
+        -- neither collide with the renamed table's rows, which move next, nor claim objects on the renamed table.
+        SELECT (SELECT MIN(Pass) FROM _SchemaSmith_TableRenameReady) INTO @v_rename_pass;
+        WHILE @v_rename_pass IS NOT NULL DO
+            DELETE po FROM SchemaSmith_ProductOwnership po
+            INNER JOIN _SchemaSmith_Tables t
+                ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = @v_rename_pass)
+               AND ((po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci
+                     AND SchemaSmith_IdentifierKey(po.ObjectName) = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName)))
+                    OR (po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT')
+                        AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName)) + 1, 1) = '.'
+                        AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.TableName))))
+                            = SchemaSmith_IdentifierKey(SchemaSmith_StripBacktickWrapping(t.TableName))))
+            WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+            UPDATE SchemaSmith_ProductOwnership po
+            INNER JOIN _SchemaSmith_Tables t
+                ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = @v_rename_pass)
+               AND SchemaSmith_IdentifierKey(po.ObjectName) = t.OldNameKey
+            SET po.ObjectName = SchemaSmith_StripBacktickWrapping(t.TableName)
+            WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND po.ObjectType COLLATE utf8mb4_unicode_ci = _utf8mb4'TABLE' COLLATE utf8mb4_unicode_ci;
+            UPDATE SchemaSmith_ProductOwnership po
+            INNER JOIN _SchemaSmith_Tables t
+                ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = @v_rename_pass)
+               AND SUBSTRING(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.OldName)) + 1, 1) = '.'
+               AND SchemaSmith_IdentifierKey(LEFT(po.ObjectName, CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.OldName)))) = t.OldNameKey
+            SET po.ObjectName = CONCAT(SchemaSmith_StripBacktickWrapping(t.TableName), SUBSTRING(po.ObjectName FROM CHAR_LENGTH(SchemaSmith_StripBacktickWrapping(t.OldName)) + 1))
+            WHERE SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND po.ObjectType COLLATE utf8mb4_unicode_ci IN ('INDEX', 'FOREIGN KEY', 'CHECK CONSTRAINT');
+            -- What was recorded about its expressions follows too, or each would read as changed.
+            DELETE em FROM SchemaSmith_ExpressionMap em
+            INNER JOIN _SchemaSmith_Tables t
+                ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = @v_rename_pass)
+               AND SchemaSmith_IdentifierKey(em.ObjectTable) = t.TableKey
+            WHERE SchemaSmith_IdentifierKey(em.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+            UPDATE SchemaSmith_ExpressionMap em
+            INNER JOIN _SchemaSmith_Tables t
+                ON t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady WHERE Pass = @v_rename_pass)
+               AND SchemaSmith_IdentifierKey(em.ObjectTable) = t.OldNameKey
+            SET em.ObjectTable = SchemaSmith_StripBacktickWrapping(t.TableName)
+            WHERE SchemaSmith_IdentifierKey(em.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName);
+            SELECT (SELECT MIN(Pass) FROM _SchemaSmith_TableRenameReady WHERE Pass > @v_rename_pass) INTO @v_rename_pass;
+        END WHILE;
+        -- A name a rename frees and the package declares again is a new table; parse found the name still in use.
+        UPDATE _SchemaSmith_Tables t SET t.NewTable = 1 WHERE EXISTS (SELECT 1 FROM _SchemaSmith_TableNamesReused u WHERE u.RowId = t.RowId);
 
-        -- Table renames: fold all old->new pairs into one multi-target RENAME TABLE, then drain.
+        -- Table renames: fold all old->new pairs into one multi-target RENAME TABLE, which makes them left to right, then drain.
         DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_TableRenameStmts;
         CREATE TEMPORARY TABLE _SchemaSmith_TableRenameStmts (RowId INT AUTO_INCREMENT PRIMARY KEY, Stmt TEXT)
             ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -878,15 +914,16 @@ BEGIN
                       GROUP_CONCAT(
                           CONCAT('`', SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.OldName)), '` TO `',
                                  SchemaSmith_EscapeBackticks(CONVERT(p_DatabaseName USING utf8mb4)) COLLATE utf8mb4_unicode_ci, '`.`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.TableName)), '`')
-                          ORDER BY t.TableName SEPARATOR ', '))
+                          ORDER BY r.Pass, t.TableName SEPARATOR ', '))
         FROM _SchemaSmith_Tables t
-        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady)
+        JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
         HAVING COUNT(*) > 0;
 
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         SELECT CONNECTION_ID(), CONCAT('  Rename table `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.OldName)), '` to `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(t.TableName)), '`')
         FROM _SchemaSmith_Tables t
-        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+        ORDER BY r.Pass, t.TableName;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_TableRenameStmts) INTO @v_tablerename_id;
         WHILE @v_tablerename_id IS NOT NULL DO
@@ -901,7 +938,8 @@ BEGIN
         INSERT INTO SchemaSmith_ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
         SELECT CONNECTION_ID(), 'table', SchemaSmith_StripBacktickWrapping(t.TableName), 'renamed', SchemaSmith_StripBacktickWrapping(t.OldName)
         FROM _SchemaSmith_Tables t
-        WHERE t.RowId IN (SELECT RowId FROM _SchemaSmith_TableRenameReady);
+        JOIN _SchemaSmith_TableRenameReady r ON r.RowId = t.RowId
+        ORDER BY r.Pass, t.TableName;
 
         -- Column renames: fold each table's column renames into one multi-clause ALTER, then drain.
         -- Catalog-based predicate (old column present, new column absent) so a column rename that
@@ -1056,16 +1094,16 @@ BEGIN
               FROM _SchemaSmith_Columns c
               JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
             DELETE FROM _SchemaSmith_RenamedColumnChecks WHERE Clause IS NULL;
-            -- One rename at a time: a check can read several renamed columns of its table. The order does not matter, because a
-            -- column is not renamed to a name the table already has.
-            SELECT IF(EXISTS (SELECT 1 FROM _SchemaSmith_RenamedColumnChecks), (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameReady), NULL) INTO @v_checkrename_id;
+            -- One rename at a time, in their order: a check can read several renamed columns of its table, and in a chain one
+            -- column's new name is the next one's old name.
+            SELECT IF(EXISTS (SELECT 1 FROM _SchemaSmith_RenamedColumnChecks), (SELECT MIN(Pass * 1000000000 + RowId) FROM _SchemaSmith_ColRenameReady), NULL) INTO @v_checkrename_id;
             WHILE @v_checkrename_id IS NOT NULL DO
                 UPDATE _SchemaSmith_RenamedColumnChecks k
-                  JOIN _SchemaSmith_Columns c ON c.RowId = @v_checkrename_id AND c.TableKey = k.TableKey
+                  JOIN _SchemaSmith_Columns c ON c.RowId = MOD(@v_checkrename_id, 1000000000) AND c.TableKey = k.TableKey
                   JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
                    SET k.Clause = REPLACE(k.Clause COLLATE utf8mb4_bin, CONCAT('`', SchemaSmith_EscapeBackticks(r.LiveName), '`') COLLATE utf8mb4_bin,
                                           CONCAT('`', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '`') COLLATE utf8mb4_bin);
-                SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameReady WHERE RowId > @v_checkrename_id) INTO @v_checkrename_id;
+                SELECT (SELECT MIN(Pass * 1000000000 + RowId) FROM _SchemaSmith_ColRenameReady WHERE Pass * 1000000000 + RowId > @v_checkrename_id) INTO @v_checkrename_id;
             END WHILE;
         END IF;
 
@@ -1121,7 +1159,8 @@ BEGIN
         SELECT CONNECTION_ID(), CONCAT('  Rename column `', SchemaSmith_EscapeBackticks(r.LiveName),
                       '` to `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.ColumnName)), '` on `', SchemaSmith_EscapeBackticks(SchemaSmith_StripBacktickWrapping(c.TableName)), '`')
         FROM _SchemaSmith_Columns c
-        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+        ORDER BY r.Pass, c.TableName, c.ColumnName;
 
         SELECT (SELECT MIN(RowId) FROM _SchemaSmith_ColRenameStmts) INTO @v_colrename_id;
         WHILE @v_colrename_id IS NOT NULL DO
@@ -1136,7 +1175,25 @@ BEGIN
         SELECT CONNECTION_ID(), 'column', CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', SchemaSmith_StripBacktickWrapping(c.ColumnName)), 'renamed',
                CONCAT(SchemaSmith_StripBacktickWrapping(c.TableName), '.', r.LiveName)
         FROM _SchemaSmith_Columns c
-        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId;
+        JOIN _SchemaSmith_ColRenameReady r ON r.RowId = c.RowId
+        ORDER BY r.Pass, c.TableName, c.ColumnName;
+        SELECT (SELECT MIN(Pass) FROM _SchemaSmith_ColRenameReady) INTO @v_rename_pass;
+        WHILE @v_rename_pass IS NOT NULL DO
+            DELETE em FROM SchemaSmith_ExpressionMap em
+            INNER JOIN _SchemaSmith_Columns c
+                ON c.RowId IN (SELECT RowId FROM _SchemaSmith_ColRenameReady WHERE Pass = @v_rename_pass)
+               AND SchemaSmith_IdentifierKey(em.ObjectTable) = c.TableKey AND SchemaSmith_NameKeyCI(em.ObjectName) = c.ColumnKey
+            WHERE SchemaSmith_IdentifierKey(em.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND em.ObjectKind = 'COLUMN' AND SchemaSmith_NameKeyCI(em.ObjectName) <> c.OldNameKey;
+            UPDATE SchemaSmith_ExpressionMap em
+            INNER JOIN _SchemaSmith_Columns c
+                ON c.RowId IN (SELECT RowId FROM _SchemaSmith_ColRenameReady WHERE Pass = @v_rename_pass)
+               AND SchemaSmith_IdentifierKey(em.ObjectTable) = c.TableKey AND SchemaSmith_NameKeyCI(em.ObjectName) = c.OldNameKey
+            SET em.ObjectName = SchemaSmith_StripBacktickWrapping(c.ColumnName)
+            WHERE SchemaSmith_IdentifierKey(em.ObjectSchema) = SchemaSmith_IdentifierKey(p_DatabaseName)
+              AND em.ObjectKind = 'COLUMN';
+            SELECT (SELECT MIN(Pass) FROM _SchemaSmith_ColRenameReady WHERE Pass > @v_rename_pass) INTO @v_rename_pass;
+        END WHILE;
 
         -- After renames, clear NewColumn for any column now present under its (possibly renamed)
         -- table: parse flagged carried/renamed columns as new because it checked under the
@@ -1148,6 +1205,7 @@ BEGIN
         WHERE c.NewColumn = 1
           AND EXISTS (SELECT 1 FROM _SchemaSmith_CatColumns ic
                       WHERE ic.TableKey = c.TableKey AND ic.ColumnKey = c.ColumnKey);
+        CALL SchemaSmith_FlagColumnsRenamesLeftNew();
 
         -- CustomTableRestore hook: attempt to restore tables being added in case they were
         -- custom-dropped (recycled) previously, then mark any that now exist as not-new so the

@@ -280,6 +280,11 @@ BEGIN
                       AND SchemaSmith_IdentifierKey(o.TABLE_NAME) = t.OldNameKey
                       AND o.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED'));
 
+    -- Declared again, the old name is another table's now. Two statements: a temporary table is read once in each.
+    IF v_Count > 0 THEN
+        SELECT (SELECT MAX(t.OldNameKey) FROM _SchemaSmith_Tables t WHERE t.TableKey = v_TableKey) INTO @ss_rebuild_old_key;
+        SELECT IF(COUNT(*) > 0, 0, v_Count) INTO v_Count FROM _SchemaSmith_Tables t WHERE CAST(t.TableKey AS BINARY) = CAST(@ss_rebuild_old_key AS BINARY);
+    END IF;
     IF v_Count > 0 THEN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         VALUES (CONNECTION_ID(), CONCAT('  Table rebuild refused for ', v_Qualified,

@@ -129,7 +129,7 @@ BEGIN
       RAISERROR('  WARNING: Would refuse the column change: %s. Keep the column in the package, or change or remove the computed one', 10, 100, @v_List) WITH NOWAIT
     ELSE IF @v_List IS NOT NULL
     BEGIN
-      RAISERROR('Column change refused: %s. Keep the column in the package, or change or remove the computed one. Nothing in this step was dropped or altered.', 16, 1, @v_List)
+      RAISERROR('Column change refused: %s. Keep the column in the package, or change or remove the computed one. Nothing in this step was dropped or altered; tables and columns already added or renamed stay.', 16, 1, @v_List)
       RETURN
     END
   END
@@ -213,6 +213,6 @@ BEGIN
                            FROM @v_Changes WHERE Disposition = 'refused' ORDER BY ObjectName
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
     IF LEN(@v_List) > 1400 SET @v_List = LEFT(@v_List, 1400) + '...'
-    RAISERROR('Destructive change refused (DestructiveChangePolicy is fail): %s. Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.', 16, 1, @v_List)
+    RAISERROR('Destructive change refused (DestructiveChangePolicy is fail): %s. Nothing in this step was dropped or altered; tables and columns already added or renamed stay. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.', 16, 1, @v_List)
   END
 END

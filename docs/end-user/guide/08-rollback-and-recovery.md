@@ -109,10 +109,10 @@ A rollback is the deployment most likely to remove data: the prior package no lo
 **What a refusal says.** Under `fail`, the log and the failure report name every change the step would have made, with the catalog's estimate of the rows involved:
 
 ```
-Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.LegacyNote dropped (about 1,200 rows). Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.
+Destructive change refused (DestructiveChangePolicy is fail): column dbo.Orders.LegacyNote dropped (about 1,200 rows). Nothing in this step was dropped or altered; tables and columns already added or renamed stay. Name each one in AcceptDestructive to proceed, restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.
 ```
 
-The steps before the refused one have already run -- new tables and columns, `Before` scripts -- and a re-run converges from there.
+The steps before the refused one have already run -- new tables and columns, renames, `Before` scripts -- and a re-run converges from there.
 
 **Saying yes to one.** `Target:AcceptDestructive` names the changes you intend, as `schema.table` (every change to that table) or `schema.table.column`, separated by `;` or `,`. On MySQL and MariaDB the schema is the database. Copy each name as the refusal prints it: where the database keeps `Orders` and `orders` apart, so does this list. A named change goes ahead under any policy and is recorded as accepted; anything you did not name is still refused.
 

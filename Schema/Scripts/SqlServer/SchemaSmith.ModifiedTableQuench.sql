@@ -1185,7 +1185,7 @@ BEGIN TRY
   IF EXISTS (SELECT 1 FROM #SeedsThatDiffer)
   BEGIN
     SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: ' + REPLACE(REPLACE([Schema] + '.' + [TableName] + '.' + [ColumnName], '''', ''''''), '%', '%%') +
-                            ' stays IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + '; the package declares IDENTITY' + REPLACE(REPLACE([Declared], '''', ''''''), '%', '%%') + '. SQL Server changes the seed and increment of no existing column. Set RebuildPolicy ALWAYS in its table file for one deploy to build the table again with them, or declare IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                            ' stays IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + '; the package declares IDENTITY' + REPLACE(REPLACE([Declared], '''', ''''''), '%', '%%') + '. SQL Server changes the seed and increment of no existing column. Set RebuildPolicy ALWAYS in its table file for one deploy to build the table again with them (new rows are still numbered after the last value given out), or declare IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
                        FROM #SeedsThatDiffer ORDER BY [Schema], [TableName], [ColumnName]
                         FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
     EXEC(@v_SQL)
@@ -1208,7 +1208,7 @@ BEGIN TRY
   IF @v_SetBesideSparse IS NOT NULL
   BEGIN
     IF LEN(@v_SetBesideSparse) > 1000 SET @v_SetBesideSparse = LEFT(@v_SetBesideSparse, 1000) + '...'
-    RAISERROR('An existing column cannot become a column set while its table has a sparse column: %s. SQL Server refuses to add the column set. Nothing was dropped. Leave the column as it is. On a table without sparse columns yet, declare the column set under a new name, together with its sparse columns.', 16, 1, @v_SetBesideSparse)
+    RAISERROR('An existing column cannot become a column set while its table has a sparse column: %s. SQL Server refuses to add the column set. Nothing was dropped. Leave the column as it is. To have a column set, declare it under a new name, in the deploy that adds the first sparse column of the table. A sparse column the table already has, one this deploy just added included, has to be dropped first.', 16, 1, @v_SetBesideSparse)
   END
 
   -- A column that changes between ordinary and computed comes back with other values. In a key, or under another table's foreign
@@ -2608,6 +2608,17 @@ BEGIN TRY
     FROM #IndexRenames rn
     WHERE EXISTS (SELECT * FROM #IndexRenames o WHERE o.[Schema] = rn.[Schema] AND o.[TableName] = rn.[TableName] AND o.[OldName] = rn.[OldName] AND o.[NewName] < rn.[NewName])
 
+  -- Constraint names are one to a schema, so a renamed table's key can take the name its neighbour's key gives up. Any other
+  -- holder of the name keeps it: the key is then dropped, and added under its new name once the name is free.
+  IF OBJECT_ID('tempdb..#RenamePlan') IS NOT NULL DROP TABLE #RenamePlan
+  CREATE TABLE #RenamePlan ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                            [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldLive] BIT NOT NULL, [NameLive] BIT NOT NULL, [Pass] INT NULL)
+  INSERT #RenamePlan ([Schema], [TableName], [OldName], [Name], [OldLive], [NameLive])
+    SELECT ir.[Schema], '', QUOTENAME(ir.[OldName]), ir.[NewName], 1, CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL THEN 0 ELSE 1 END
+      FROM #IndexRenames ir WITH (NOLOCK)
+      WHERE ir.[IsConstraint] = 1
+  IF EXISTS (SELECT 1 FROM #RenamePlan) EXEC SchemaSmith.OrderRenames
+
   -- Every index rename and drop this run will make is known from here on, and none has run yet.
   IF EXISTS (SELECT 1 FROM sys.databases WHERE database_id = DB_ID() AND is_cdc_enabled = 1)
     IF EXISTS (SELECT 1 FROM #Tables t WITH (NOLOCK) JOIN sys.tables st ON st.[object_id] = OBJECT_ID(t.[Schema] + '.' + t.[Name]) WHERE st.is_tracked_by_cdc = 1)
@@ -2622,11 +2633,11 @@ BEGIN TRY
          [OldObjectName] = (ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT
     INTO #IndexRenameAudit
     FROM #IndexRenames ir WITH (NOLOCK)
-    WHERE CASE WHEN ir.IsConstraint = 1 THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL THEN 1 ELSE 0 END
+    WHERE CASE WHEN ir.IsConstraint = 1 THEN CASE WHEN EXISTS (SELECT 1 FROM #RenamePlan r WHERE r.[Schema] = ir.[Schema] AND r.[OldName] = QUOTENAME(ir.[OldName])) THEN 1 ELSE 0 END
                ELSE CASE WHEN INDEXPROPERTY(OBJECT_ID(ir.[Schema] + '.' + ir.[TableName]), SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), 'IndexID') IS NULL THEN 1 ELSE 0 END END = 1
   SELECT @v_SQL = STUFF((SELECT CHAR(13) + CHAR(10) + CAST('RAISERROR(''  Renaming ' + REPLACE(REPLACE([OldName], '''', ''''''), '%', '%%') + ' to ' + REPLACE(REPLACE([NewName], '''', ''''''), '%', '%%') + ' ON ' + REPLACE(REPLACE(ir.[Schema], '''', ''''''), '%', '%%') + '.' + REPLACE(REPLACE(ir.[TableName], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10) +
                                   CASE WHEN IsConstraint = 1
-                                       THEN CASE WHEN OBJECT_ID(ir.[Schema] + '.' + ir.[NewName]) IS NULL
+                                       THEN CASE WHEN r.[Pass] IS NOT NULL
                                                  THEN 'EXEC sp_rename N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', N''' + REPLACE(SchemaSmith.fn_StripBracketWrapping(ir.[NewName]), '''', '''''') + ''', N''OBJECT'';'
                                                  ELSE 'IF OBJECT_ID(N''' + REPLACE((ir.[Schema] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''') IS NOT NULL ALTER TABLE ' + ir.[Schema] + '.' + ir.[TableName] + ' DROP CONSTRAINT ' + QUOTENAME(ir.[OldName]) + ';' + CHAR(13) + CHAR(10) +
                                                       'INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, ''constraint'', N''' + REPLACE((ir.[Schema] + '.' + ir.[TableName] + '.' + QUOTENAME(ir.[OldName])) COLLATE DATABASE_DEFAULT, '''', '''''') + ''', ''dropped'');'
@@ -2638,6 +2649,8 @@ BEGIN TRY
                                                  END
                                        END AS NVARCHAR(MAX))
                            FROM #IndexRenames ir WITH (NOLOCK)
+                           OUTER APPLY (SELECT p.[Pass] FROM #RenamePlan p WHERE ir.[IsConstraint] = 1 AND p.[Schema] = ir.[Schema] AND p.[OldName] = QUOTENAME(ir.[OldName])) r
+                           ORDER BY r.[Pass], ir.[Schema], ir.[TableName], ir.[OldName]
                            FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
   IF @WhatIf = 1 BEGIN EXEC SchemaSmith.PrintWithNoWait @v_SQL; EXEC SchemaSmith.RecordWouldChanges @v_SQL END ELSE EXEC(@v_SQL)
   INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType, Detail)
@@ -2651,6 +2664,7 @@ BEGIN TRY
     UPDATE i SET [IndexName] = QUOTENAME(ir.[OldName])
       FROM #Indexes i
       JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = i.[Schema] AND ir.[TableName] = i.[TableName] AND ir.[NewName] = i.[IndexName]
+      WHERE ir.[IsConstraint] = 0 OR EXISTS (SELECT 1 FROM #RenamePlan r WHERE r.[Schema] = ir.[Schema] AND r.[OldName] = QUOTENAME(ir.[OldName]))
     DELETE x
       FROM #IndexesRemovedFromProduct x
       JOIN #IndexRenames ir WITH (NOLOCK) ON ir.[Schema] = x.[Schema] AND ir.[TableName] = x.[TableName] AND ir.[OldName] = SchemaSmith.fn_StripBracketWrapping(x.[IndexName])

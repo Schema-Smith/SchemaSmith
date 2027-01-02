@@ -79,7 +79,7 @@ BEGIN
         INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
         VALUES (CONNECTION_ID(), CONCAT('WARNING: The grants on ', p_Kind, ' ', p_Name, ' could not be read (',
                 IF(v_Errno IN (1044, 1045, 1142, 1143, 1227, 1370), 'SELECT on mysql.procs_priv is needed', v_Error),
-                '), so they are lost when its script drops it. The account that installed SchemaSmith''s helpers reads them.'));
+                '), so they are lost when its script drops it. The account that installed the SchemaSmith helpers reads them.'));
     END IF;
     SET v_Errno = 0;
 

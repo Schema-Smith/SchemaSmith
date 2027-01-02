@@ -394,7 +394,8 @@ public class ForgeKindlerTests
         // +4 on SQL Server = fn_ColumnOnlyWidens, ListWhatColumnChangesTakeOff, ScriptLiveIndexes and PutBackAfterColumnChanges (a key a column
         //   change takes off goes back in one transaction with it).
         // +1 on SQL Server = ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
-        Assert.That(sqlServer.Length, Is.EqualTo(110));
+        // +1 on SQL Server = OrderRenames (renames that touch each other, in the order that frees each name).
+        Assert.That(sqlServer.Length, Is.EqualTo(111));
         // PostgreSQL: 34 = 28 prior + Kindling_ChangeAudit_Table (#243 E5) + SchemaSmith.UnsupportedFeaturePolicy (version-adaptive
         // codegen policy helper) + SchemaSmith.IndexNullsNotDistinct (PG15-adaptive extraction read)
         // + SchemaSmith.ColumnCompression (PG14-adaptive attcompression read) + SchemaSmith.StatisticsExpressionColumns
@@ -461,7 +462,8 @@ public class ForgeKindlerTests
         // + ColumnTypeCast (the explicit cast a column type change needs, when it keeps every value or raises).
         // + ScriptKeysForRebuild (a rebuilt table gets the keys of the old one in the same transaction).
         // + ColumnSequence, StartSequenceAfterRows (the sequence in use behind a column; a new one goes on after the rows).
-        Assert.That(postgres.Length, Is.EqualTo(91));
+        // + OrderRenames (renames that touch each other, in the order that frees each name).
+        Assert.That(postgres.Length, Is.EqualTo(92));
         // MySQL: 36 = 27 prior (22 base + five MariaDB-compat helpers, all #351: SchemaSmith_IndexIsVisible
         // (IS_VISIBLE/IGNORED), SchemaSmith_StripIntDisplayWidth, SchemaSmith_NormalizeColumnDefault,
         // SchemaSmith_DropCheckClause, SchemaSmith_IndexInvisibleClause) + eight MySQL-5.7/MariaDB-10.2 floor

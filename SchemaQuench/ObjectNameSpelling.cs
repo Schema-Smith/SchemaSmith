@@ -59,6 +59,10 @@ internal static class ObjectNameSpelling
         if (!rows.Any(IsRename)) return rows;
         var comparer = platform.GetBasePlatform() == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
 
+        // Longest first: one freed name can start with another.
+        var freed = rows.Where(IsRename).Select(r => Identifier.SplitQualifiedParts(r.Detail, platform)[^1])
+            .SelectMany(n => new[] { n, Identifier.EscapeDelimited(n, platform) }).Distinct().OrderByDescending(n => n.Length).ToList();
+
         // A column renamed in a renamed table can be recorded under the table's old name, so it takes the table rename too.
         var tables = RenameMap(platform, rows.Where(r => IsRename(r) && r.ObjectType == "table"));
         rows = rows.Select(r => !IsPreviewChange(r) || (IsRename(r) && r.ObjectType == "table") ? r
@@ -68,14 +72,23 @@ internal static class ObjectNameSpelling
         // Below the table a name has no children, so a rename names one object: the same kind, exactly. An index can share
         // its column's name, and the column's own unnamed default and check carry its name with a suffix.
         var others = rows.Where(r => IsRename(r) && r.ObjectType != "table").ToList();
-        return rows.Select(r =>
+        rows = rows.Select(r =>
         {
             if (!IsPreviewChange(r) || IsRename(r)) return r;
             var applicable = RenameMap(platform, others.Where(o => SameKind(o.ObjectType, r)))
                 .Where(m => m.Old.Count == PartCount(platform, r.ObjectName)).ToList();
             return applicable.Count == 0 ? r : r with { ObjectName = Renamed(platform, r.ObjectType, r.ObjectName, applicable, comparer) };
         }).ToList();
+
+        return rows.Select(r => r with { ObjectName = WithoutReusedMark(r.ObjectName, freed), Detail = WithoutReusedMark(r.Detail, freed) }).ToList();
     }
+
+    // A name a rename frees and the package declares again is two objects to a preview, so the engines' scripts put this in
+    // front of the new one's.
+    private const string ReusedMark = "new:";
+
+    private static string WithoutReusedMark(string text, List<string> freed) =>
+        string.IsNullOrEmpty(text) ? text : freed.Aggregate(text, (t, name) => t.Replace(ReusedMark + name, name));
 
     private static readonly HashSet<string> IndexKinds = new(StringComparer.Ordinal) { "index", "constraint", "xmlIndex", "fullTextIndex" };
 
@@ -109,6 +122,8 @@ internal static class ObjectNameSpelling
             if (parts.Count < old.Count || !old.Select((p, i) => comparer.Equals(p, parts[i])).All(x => x)) continue;
             parts = @new.Concat(parts.Skip(old.Count)).ToList();
             changed = true;
+            // In a chain the new name is another rename's old one.
+            break;
         }
         return changed ? Spell(platform, objectType, parts, null) + suffix : objectName;
     }

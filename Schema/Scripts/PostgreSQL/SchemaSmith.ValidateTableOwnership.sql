@@ -37,16 +37,14 @@ BEGIN
     END IF;
 
     -- A row whose table is gone (dropped by hand) refuses nothing: MissingTableAndColumnQuench clears it ahead of the create.
+    CALL "SchemaSmith"."PlanTableRenames"();
     RAISE NOTICE 'Validate Table Ownership';
     SELECT STRING_AGG('RAISE NOTICE ''  Table %.% owned by different product. [%] <> [%]'', ''' || REPLACE((tp."Schema")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((tp."ProductName")::TEXT, '''', '''''') || ''', ''' || REPLACE((p_ProductName)::TEXT, '''', '''''') || ''';', CHR(10))
       INTO sql_script
       FROM temp_tables t
       JOIN "SchemaSmith"."ProductOwnership" tp ON tp."Schema" = t."Schema"
-                                              AND (tp."TableName" = t."Name"
-                                                   -- A table declared under a new name is still the old one until the rename, which runs
-                                                   -- only when the old name exists and the new one does not.
-                                                   OR (COALESCE(t."OldName", '') <> '' AND tp."TableName" = t."OldName"
-                                                       AND NOT EXISTS (SELECT 1 FROM information_schema.tables it WHERE it.table_schema = t."Schema" AND it.table_name = t."Name")))
+                                              -- A table declared under a new name is still the old one until the rename.
+                                              AND tp."TableName" = COALESCE((SELECT r."OldName" FROM temp_rename_plan r WHERE r."Schema" = t."Schema" AND r."Name" = t."Name" LIMIT 1), t."Name")
                                               AND tp."IndexName" IS NULL -- table level ownership
       WHERE tp."ProductName" <> p_ProductName
         AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
@@ -67,9 +65,7 @@ BEGIN
     IF EXISTS (SELECT 1
                  FROM temp_tables t
                  JOIN "SchemaSmith"."ProductOwnership" tp ON t."Schema" = tp."Schema" AND tp."IndexName" IS NULL -- table level ownership
-                                                  AND (tp."TableName" = t."Name"
-                                                   OR (COALESCE(t."OldName", '') <> '' AND tp."TableName" = t."OldName"
-                                                       AND NOT EXISTS (SELECT 1 FROM information_schema.tables it WHERE it.table_schema = t."Schema" AND it.table_name = t."Name")))
+                                                  AND tp."TableName" = COALESCE((SELECT r."OldName" FROM temp_rename_plan r WHERE r."Schema" = t."Schema" AND r."Name" = t."Name" LIMIT 1), t."Name")
                  WHERE tp."ProductName" <> p_ProductName
                    AND EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                                 WHERE n.nspname = tp."Schema" AND c.relname = tp."TableName" AND c.relkind IN ('r', 'p', 'v', 'm', 'f'))) THEN

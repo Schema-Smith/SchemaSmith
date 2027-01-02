@@ -654,7 +654,8 @@
   -- The masks the server has, for the columns that do not say. Filled, with what a table leaves out about versioning, here.
   IF OBJECT_ID('tempdb..#LiveMasks') IS NOT NULL DROP TABLE #LiveMasks
   CREATE TABLE #LiveMasks ([Schema] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [ColumnName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL,
-                           [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
+                           -- The column the package declares it as: its new name where a rename is still to come.
+                           [DeclaredAs] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [LiveId] INT NOT NULL, [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
   EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'tables'
   UPDATE #TableDefinitions SET [IsTemporal] = 0 WHERE [IsTemporal] IS NULL
 
@@ -724,17 +725,31 @@
   -- A column that does not set DataMaskFunction keeps the live mask; an empty string takes it off.
   IF EXISTS (SELECT 1 FROM #LiveMasks)
   BEGIN
+    CREATE TABLE #RenamePlan ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                            [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldLive] BIT NOT NULL, [NameLive] BIT NOT NULL, [Pass] INT NULL)
+    INSERT #RenamePlan ([Schema], [TableName], [OldName], [Name], [OldLive], [NameLive])
+      SELECT x.[Schema], x.[TableName], x.[OldName], x.[Name], 1, CASE WHEN COLUMNPROPERTY(x.[LiveId], x.[Name], 'ColumnId') IS NULL THEN 0 ELSE 1 END
+        FROM (SELECT DISTINCT l.[Schema], l.[TableName], l.[LiveId], [OldName] = SchemaSmith.fn_StripBracketWrapping(c.[OldName]), [Name] = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
+                FROM #LiveMasks l
+                JOIN #Columns c WITH (NOLOCK) ON SchemaSmith.fn_SafeBracketWrap(c.[Schema]) = l.[Schema] AND SchemaSmith.fn_SafeBracketWrap(c.[TableName]) = l.[TableName]
+                WHERE RTRIM(ISNULL(c.[OldName], '')) <> '') x
+        WHERE COLUMNPROPERTY(x.[LiveId], x.[OldName], 'ColumnId') IS NOT NULL
+    IF EXISTS (SELECT 1 FROM #RenamePlan) EXEC SchemaSmith.OrderRenames
+    UPDATE m SET [DeclaredAs] = r.[Name]
+      FROM #LiveMasks m
+      JOIN #RenamePlan r ON r.[Schema] = m.[Schema] AND r.[TableName] = m.[TableName] AND r.[OldName] = m.[ColumnName]
+    DROP TABLE #RenamePlan
     UPDATE m
       SET [Undeclared] = 1
       FROM #LiveMasks m
       JOIN #Columns c ON SchemaSmith.fn_SafeBracketWrap(c.[Schema]) = m.[Schema] AND SchemaSmith.fn_SafeBracketWrap(c.[TableName]) = m.[TableName]
-                     AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]))
+                     AND m.[DeclaredAs] = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
       WHERE c.[DataMaskFunction] IS NULL
     UPDATE c
       SET [DataMaskFunction] = m.[MaskFunction]
       FROM #Columns c
       JOIN #LiveMasks m ON SchemaSmith.fn_SafeBracketWrap(c.[Schema]) = m.[Schema] AND SchemaSmith.fn_SafeBracketWrap(c.[TableName]) = m.[TableName]
-                       AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]))
+                       AND m.[DeclaredAs] = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
       WHERE c.[DataMaskFunction] IS NULL AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND ISNULL(NULLIF(RTRIM(c.[EncryptionType]), ''), 'NONE') = 'NONE'
   END
 

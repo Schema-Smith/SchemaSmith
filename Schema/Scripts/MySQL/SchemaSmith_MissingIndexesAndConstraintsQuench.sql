@@ -893,7 +893,12 @@ WHERE (CAST(SchemaSmith_NormalizeCheckExpression(CONVERT(cc.CHECK_CLAUSE USING u
         SELECT DISTINCT CONCAT('  CHECK constraint ', SchemaSmith_StripBacktickWrapping(c.ConstraintName), ' declared on ',
                                SchemaSmith_StripBacktickWrapping(c.TableName), ' is already the name of a check on ', e.TableName)
           FROM _SchemaSmith_CheckConstraints c
-          JOIN _SchemaSmith_ChkExist e ON e.ConstraintKey = c.ConstraintKey AND e.TableKey <> c.TableKey;
+          JOIN _SchemaSmith_ChkExist e ON e.ConstraintKey = c.ConstraintKey AND e.TableKey <> c.TableKey
+         -- A preview dropped nothing, so a check it would have dropped by now still has the name.
+         WHERE p_WhatIf = 0
+            OR NOT EXISTS (SELECT 1 FROM SchemaSmith_ChangeAudit a
+                            WHERE a.SessionId = CONNECTION_ID() AND a.ObjectType = 'constraint' AND a.ActionType = 'wouldDrop'
+                              AND CONVERT(a.ObjectName USING utf8mb4) COLLATE utf8mb4_bin = CONVERT(CONCAT(e.TableName, '.', e.ConstraintName) USING utf8mb4) COLLATE utf8mb4_bin);
         INSERT INTO _SchemaSmith_ChkCollisions (Message)
         SELECT DISTINCT CONCAT('  CHECK constraint ', SchemaSmith_StripBacktickWrapping(c.ConstraintName), ' is declared on both ',
                                SchemaSmith_StripBacktickWrapping(c.TableName), ' and ', SchemaSmith_StripBacktickWrapping(d.TableName))

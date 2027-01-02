@@ -77,7 +77,9 @@ BEGIN
         AND EXISTS (SELECT 1
                       FROM temp_tables t2
                       WHERE t2."Schema" = tp."Schema"
-                        AND NULLIF(t2."OldName", '') = tp."TableName");
+                        AND NULLIF(t2."OldName", '') = tp."TableName")
+        -- Declared again, the name is a table of the product's own, with its own rows.
+        AND NOT EXISTS (SELECT 1 FROM temp_tables t3 WHERE t3."Schema" = tp."Schema" AND t3."Name" = tp."TableName");
 
     -- OldName constraint-rename parity: index/constraint ownership rows (IndexName NOT NULL) still
     -- carry the PRE-rename table name after MissingTableAndColumnQuench renamed the table. Unlike SQL
@@ -94,7 +96,8 @@ BEGIN
       FROM temp_tables t2
      WHERE tp."IndexName" IS NOT NULL
        AND t2."Schema" = tp."Schema"
-       AND NULLIF(t2."OldName", '') = tp."TableName";
+       AND NULLIF(t2."OldName", '') = tp."TableName"
+       AND NOT EXISTS (SELECT 1 FROM temp_tables t3 WHERE t3."Schema" = tp."Schema" AND t3."Name" = tp."TableName");
 
     -- #613: ValidateTableOwnership pruned the rows whose name is no longer a table, but before the Before slot ran. A
     -- Before script that turns an owned table into a same-named view (a table split) leaves a row that would drop the
@@ -1480,10 +1483,18 @@ BEGIN
     DELETE FROM temp_index_renames rn
       USING temp_index_renames o
      WHERE o."TableSchema" = rn."TableSchema" AND o."TableName" = rn."TableName" AND o."OldName" = rn."OldName" AND o."NewName" < rn."NewName";
+    -- Index names are one to a schema, so a renamed table's index can take the name its neighbour's index gives up.
+    DROP TABLE IF EXISTS temp_rename_plan;
+    CREATE TEMPORARY TABLE temp_rename_plan AS
+      SELECT rn."TableSchema"::TEXT AS "Schema", ''::TEXT AS "TableName", rn."OldName"::TEXT AS "OldName", rn."NewName"::TEXT AS "Name",
+             to_regclass("SchemaSmith"."QuoteName"(rn."TableSchema") || '.' || "SchemaSmith"."QuoteName"(rn."NewName")) IS NOT NULL AS "NameLive", NULL::INT AS "Pass"
+        FROM temp_index_renames rn;
+    CALL "SchemaSmith"."OrderRenames"();
     SELECT STRING_AGG('RAISE NOTICE ''  Renaming % %.%.% to %'', ''' || REPLACE((CASE WHEN rn."PrimaryKey" OR rn."UniqueConstraint" THEN 'Constraint' ELSE 'Index' END)::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."TableSchema")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."TableName")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."OldName")::TEXT, '''', '''''') || ''', ''' || REPLACE((rn."NewName")::TEXT, '''', '''''') || ''';' || CHR(10) ||
                       CASE WHEN NOT (rn."PrimaryKey" OR rn."UniqueConstraint")
                            THEN 'ALTER INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(rn."TableSchema") || '.' || "SchemaSmith"."QuoteName"(rn."OldName") || ' RENAME TO ' || "SchemaSmith"."QuoteName"(rn."NewName") || ';'
-                           ELSE 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(rn."TableSchema") || '.' || "SchemaSmith"."QuoteName"(rn."TableName") || ' RENAME CONSTRAINT ' || "SchemaSmith"."QuoteName"(rn."OldName") || ' TO ' || "SchemaSmith"."QuoteName"(rn."NewName") || ';' END, CHR(10))
+                           ELSE 'ALTER TABLE ' || "SchemaSmith"."QuoteName"(rn."TableSchema") || '.' || "SchemaSmith"."QuoteName"(rn."TableName") || ' RENAME CONSTRAINT ' || "SchemaSmith"."QuoteName"(rn."OldName") || ' TO ' || "SchemaSmith"."QuoteName"(rn."NewName") || ';' END, CHR(10)
+                      ORDER BY (SELECT r."Pass" FROM temp_rename_plan r WHERE r."Schema" = rn."TableSchema" AND r."OldName" = rn."OldName"), rn."TableSchema", rn."TableName", rn."OldName")
       INTO sql_script
       FROM temp_index_renames rn;
     CALL "SchemaSmith"."ExecuteOrDebug"(sql_script, p_WhatIf);

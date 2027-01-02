@@ -19,10 +19,20 @@ BEGIN
   IF @Step = 'tables'
   BEGIN
     CREATE TABLE #LiveTables ([_RowId] INT NOT NULL, [object_id] INT NOT NULL)
+    CREATE TABLE #RenamePlan ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                            [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldLive] BIT NOT NULL, [NameLive] BIT NOT NULL, [Pass] INT NULL)
+    INSERT #RenamePlan ([Schema], [TableName], [OldName], [Name], [OldLive], [NameLive])
+      SELECT t.[Schema], '', t.[OldName], t.[Name], 1, CASE WHEN OBJECT_ID(t.[Schema] + '.' + t.[Name]) IS NULL THEN 0 ELSE 1 END
+        FROM #TableDefinitions t WITH (NOLOCK)
+        WHERE OBJECT_ID(t.[Schema] + '.' + t.[OldName], 'U') IS NOT NULL
+    IF EXISTS (SELECT 1 FROM #RenamePlan) EXEC SchemaSmith.OrderRenames
     INSERT #LiveTables ([_RowId], [object_id])
-      SELECT d.[_RowId], COALESCE(OBJECT_ID(d.[Schema] + '.' + d.[Name], 'U'), OBJECT_ID(d.[Schema] + '.' + d.[OldName], 'U'))
+      SELECT d.[_RowId], OBJECT_ID(d.[Schema] + '.' + ISNULL(r.[OldName], d.[Name]), 'U')
         FROM #TableDefinitions d WITH (NOLOCK)
-        WHERE COALESCE(OBJECT_ID(d.[Schema] + '.' + d.[Name], 'U'), OBJECT_ID(d.[Schema] + '.' + d.[OldName], 'U')) IS NOT NULL
+        LEFT JOIN #RenamePlan r ON r.[Schema] = d.[Schema] AND r.[Name] = d.[Name]
+        WHERE OBJECT_ID(d.[Schema] + '.' + ISNULL(r.[OldName], d.[Name]), 'U') IS NOT NULL
+          -- A name a rename frees is not this table's yet.
+          AND (r.[Name] IS NOT NULL OR NOT EXISTS (SELECT 1 FROM #RenamePlan f WHERE f.[Schema] = d.[Schema] AND f.[OldName] = d.[Name]))
 
     -- A stopped deploy leaves versioning off with the history table's name on the table: that table is versioned too.
     CREATE TABLE #LiveVersioning ([_RowId] INT NOT NULL, [HistorySchema] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL, [HistoryName] NVARCHAR(500) COLLATE DATABASE_DEFAULT NULL)
@@ -34,8 +44,8 @@ BEGIN
         LEFT JOIN sys.tables h ON h.[object_id] = st.history_table_id AND st.temporal_type = 2
         LEFT JOIN sys.extended_properties ep ON ep.class = 1 AND ep.major_id = st.[object_id] AND ep.minor_id = 0 AND ep.[name] = N''SchemaSmith_SuspendedHistory''
         WHERE st.temporal_type = 2 OR ep.[name] IS NOT NULL
-    INSERT #LiveMasks ([Schema], [TableName], [ColumnName], [MaskFunction], [Undeclared])
-      SELECT d.[Schema], d.[Name], mc.[name], mc.masking_function, 0
+    INSERT #LiveMasks ([Schema], [TableName], [ColumnName], [DeclaredAs], [LiveId], [MaskFunction], [Undeclared])
+      SELECT d.[Schema], d.[Name], mc.[name], mc.[name], l.[object_id], mc.masking_function, 0
         FROM #LiveTables l
         JOIN #TableDefinitions d ON d.[_RowId] = l.[_RowId]
         JOIN sys.masked_columns mc ON mc.[object_id] = l.[object_id] AND mc.is_masked = 1')
@@ -66,8 +76,7 @@ BEGIN
                                ELSE 'Taking the data mask off ' + c.[Schema] + '.' + c.[TableName] + '.' + c.[ColumnName] + ', as the package declares: every account that may read the column reads its values' END, '''', ''''''), '%', '%%') +
                           ''', 10, 100) WITH NOWAIT;' + CHAR(13) + CHAR(10)
                      FROM #Columns c WITH (NOLOCK)
-                     JOIN #LiveMasks m WITH (NOLOCK) ON m.[Schema] = c.[Schema] AND m.[TableName] = c.[TableName]
-                                                    AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(c.[ColumnName]), SchemaSmith.fn_StripBracketWrapping(c.[OldName]))
+                     JOIN #LiveMasks m WITH (NOLOCK) ON m.[Schema] = c.[Schema] AND m.[TableName] = c.[TableName] AND m.[DeclaredAs] = SchemaSmith.fn_StripBracketWrapping(c.[ColumnName])
                      WHERE RTRIM(ISNULL(c.[ComputedExpression], '')) = ''
                        AND ((m.[Undeclared] = 1 AND c.[DataMaskFunction] <> '') OR (m.[Undeclared] = 0 AND ISNULL(c.[DataMaskFunction], '') = ''))
                      ORDER BY c.[Schema], c.[TableName], c.[ColumnName]

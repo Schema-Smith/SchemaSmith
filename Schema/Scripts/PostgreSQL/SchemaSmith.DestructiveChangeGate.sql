@@ -143,7 +143,7 @@ BEGIN
   IF v_list IS NOT NULL AND p_WhatIf THEN
     RAISE NOTICE '  WARNING: Would refuse the column change: %. Keep the column in the package, or change or remove the generated one', v_list;
   ELSIF v_list IS NOT NULL THEN
-    RAISE EXCEPTION 'Column change refused: %. Keep the column in the package, or change or remove the generated one. Nothing in this step was dropped or altered.', v_list;
+    RAISE EXCEPTION 'Column change refused: %. Keep the column in the package, or change or remove the generated one. Nothing in this step was dropped or altered; tables and columns already added or renamed stay.', v_list;
   END IF;
 
   CREATE TEMP TABLE IF NOT EXISTS temp_table_drop_rows ("TableName" TEXT, "EstimatedRows" BIGINT);
@@ -172,7 +172,7 @@ BEGIN
            'SchemaSmith.Destructive:' || json_agg(json_build_object('kind', "Kind", 'name', "ObjectName", 'detail', "Detail", 'rows', "EstimatedRows", 'mode', "Disposition"))::TEXT
       INTO v_list, v_detail
       FROM temp_destructive;
-    RAISE EXCEPTION 'Destructive change refused (DestructiveChangePolicy is fail): %. Nothing in this step was dropped or altered. Name each one in AcceptDestructive to proceed, %', v_list,
+    RAISE EXCEPTION 'Destructive change refused (DestructiveChangePolicy is fail): %. Nothing in this step was dropped or altered; tables and columns already added or renamed stay. Name each one in AcceptDestructive to proceed, %', v_list,
       CASE WHEN EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused' AND "Kind" <> 'policy drop')
            THEN 'restore it to the package, or keep it with DropColumnsRemovedFromProduct or PreventDrop.'
                 || CASE WHEN EXISTS (SELECT 1 FROM temp_destructive WHERE "Disposition" = 'refused' AND "Kind" = 'policy drop') THEN ' Of the two, only PreventDrop keeps a policy.' ELSE '' END

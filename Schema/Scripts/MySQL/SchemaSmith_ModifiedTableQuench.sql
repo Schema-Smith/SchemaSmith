@@ -769,9 +769,9 @@ BEGIN
     -- The physical table + column renames now run in MissingTableAndColumnQuench, BEFORE the
     -- add-columns step, so a carried or newly-added column targets the post-rename table name
     -- (parity with SQL Server / PostgreSQL, which rename before adding columns). Only the
-    -- ProductOwnership reconciliation stays here, where the product name is in scope: rewrite the
-    -- owner row old->new for tables whose rename has taken effect (new name now present in the
-    -- catalog, old name gone). Read-only in WhatIf (nothing was renamed).
+    -- ProductOwnership reconciliation of a rename made outside the deploy stays here: rewrite the
+    -- owner row old->new where the new name is now present in the catalog and the old name gone (a
+    -- rename the deploy makes moves its rows with it). Read-only in WhatIf (nothing was renamed).
     -- Note: BINARY comparisons avoid collation clashes between INFORMATION_SCHEMA (utf8mb3),
     -- SchemaSmith functions (utf8mb4_unicode_ci), and connection params (utf8mb4_0900_ai_ci).
     IF p_WhatIf = 0 THEN

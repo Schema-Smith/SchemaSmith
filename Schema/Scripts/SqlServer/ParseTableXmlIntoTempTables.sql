@@ -130,18 +130,37 @@
   -- The masks the server has, for the columns that do not say. Filled, with what a table leaves out about versioning, here.
   IF OBJECT_ID('tempdb..#LiveMasks') IS NOT NULL DROP TABLE #LiveMasks
   CREATE TABLE #LiveMasks ([Schema] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [TableName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [ColumnName] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL,
-                           [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
+                           -- The column the package declares it as: its new name where a rename is still to come.
+                           [DeclaredAs] NVARCHAR(260) COLLATE DATABASE_DEFAULT NULL, [LiveId] INT NOT NULL, [MaskFunction] NVARCHAR(4000) COLLATE DATABASE_DEFAULT NULL, [Undeclared] BIT NOT NULL)
   EXEC SchemaSmith.KeepUndeclaredProtections @Step = 'tables'
   UPDATE #TableDefinitions SET [IsTemporal] = 0 WHERE [IsTemporal] IS NULL
 
   IF EXISTS (SELECT 1 FROM #LiveMasks)
+  BEGIN
+    CREATE TABLE #RenamePlan ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                            [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [OldLive] BIT NOT NULL, [NameLive] BIT NOT NULL, [Pass] INT NULL)
+    INSERT #RenamePlan ([Schema], [TableName], [OldName], [Name], [OldLive], [NameLive])
+      SELECT x.[Schema], x.[TableName], x.[OldName], x.[Name], 1, CASE WHEN COLUMNPROPERTY(x.[LiveId], x.[Name], 'ColumnId') IS NULL THEN 0 ELSE 1 END
+        FROM (SELECT DISTINCT l.[Schema], l.[TableName], l.[LiveId], [OldName] = SchemaSmith.fn_StripBracketWrapping(col.value('(OldName/text())[1]', 'NVARCHAR(500)')),
+                     [Name] = SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)'))
+                FROM #LiveMasks l
+                JOIN #TableDefinitions t ON t.[Schema] = l.[Schema] AND t.[Name] = l.[TableName]
+                CROSS APPLY t.[TableXml].nodes('/Table/Columns') AS Y(col)
+                WHERE col.exist('OldName/text()') = 1) x
+        WHERE COLUMNPROPERTY(x.[LiveId], x.[OldName], 'ColumnId') IS NOT NULL
+    IF EXISTS (SELECT 1 FROM #RenamePlan) EXEC SchemaSmith.OrderRenames
+    UPDATE m SET [DeclaredAs] = r.[Name]
+      FROM #LiveMasks m
+      JOIN #RenamePlan r ON r.[Schema] = m.[Schema] AND r.[TableName] = m.[TableName] AND r.[OldName] = m.[ColumnName]
+    DROP TABLE #RenamePlan
     UPDATE m
       SET [Undeclared] = 1
       FROM #LiveMasks m
       JOIN #TableDefinitions t ON t.[Schema] = m.[Schema] AND t.[Name] = m.[TableName]
       CROSS APPLY t.[TableXml].nodes('/Table/Columns') AS Y(col)
       WHERE col.exist('DataMaskFunction') = 0
-        AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)')), SchemaSmith.fn_StripBracketWrapping(col.value('(OldName/text())[1]', 'NVARCHAR(500)')))
+        AND m.[DeclaredAs] = SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)'))
+  END
 
   IF OBJECT_ID('tempdb..#Tables') IS NOT NULL DROP TABLE #Tables
   SELECT [Schema], [Name], [CompressionType], [XmlCompression], [IsTemporal], [PeriodStart] = CAST(NULL AS NVARCHAR(200)), [PeriodStartType] = CAST(NULL AS NVARCHAR(100)), [PeriodStartHidden] = CAST(NULL AS BIT), [PeriodEnd] = CAST(NULL AS NVARCHAR(200)), [PeriodEndType] = CAST(NULL AS NVARCHAR(100)), [PeriodEndHidden] = CAST(NULL AS BIT), [HistoryTableSchema], [HistoryTableName], [HistoryRetentionPeriod], [FileGroup], [PartitionScheme], [PartitionColumn], [FileStreamFileGroup], [TextImageFileGroup], [UpdateFillFactor], [EnableCDC], [CdcFilegroup], [CdcSupportsNetChanges], [CdcIndexName], [EnableChangeTracking], [TrackColumnsUpdated], [GraphType], [Ledger], [MemoryOptimized], [Durability], [OldName], [VariantName],
@@ -243,7 +262,7 @@
                                 THEN col.value('(DataMaskFunction/text())[1]', 'NVARCHAR(500)')
                                 ELSE (SELECT TOP 1 m.[MaskFunction] FROM #LiveMasks m
                                        WHERE m.[Schema] = t.[Schema] AND m.[TableName] = t.[Name]
-                                         AND m.[ColumnName] IN (SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)')), SchemaSmith.fn_StripBracketWrapping(col.value('(OldName/text())[1]', 'NVARCHAR(500)')))) END,
+                                         AND m.[DeclaredAs] = SchemaSmith.fn_StripBracketWrapping(col.value('(Name/text())[1]', 'NVARCHAR(500)'))) END,
       [EncryptionType] = col.value('(EncryptionType/text())[1]', 'NVARCHAR(100)'),
       [EncryptionKey] = col.value('(EncryptionKey/text())[1]', 'NVARCHAR(500)'),
       [EncryptionAlgorithm] = col.value('(EncryptionAlgorithm/text())[1]', 'NVARCHAR(500)'),
