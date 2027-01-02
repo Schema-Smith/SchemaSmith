@@ -145,7 +145,7 @@ One rule holds for every column type without a time zone, on every engine, in a 
 - **A time in UTC**, with a `Z` or a zero offset such as `+00:00`, is stored as the time it gives.
 - **Any other offset**, such as `2026-12-31T10:00:00+01:00`, is refused, because the column would hold `10:00` whatever the zone. The run ends with exit code `2` and changes no row, a preview too. DataTongs writes no offset for such a column, so this is a value somebody put in. Take the offset off.
 
-Two servers read the offset themselves, and there it is not refused. MySQL from 8.0.19 on stores the time in the session's zone, for every type but `TIME`, and for a `DATETIME` with a zero offset too. A merge script runs in a session in UTC. SQL Server stores the time in UTC when the data is `Xml`.
+Two servers read the offset themselves, and there it is not refused. MySQL from 8.0.19 on stores the time in the session's zone, for every type but `TIME`, and for a `DATETIME` with a zero offset too. A `DATE` with another offset is turned into the session's zone in the same way, so the date stored can be the day before or after. A merge script runs in a session in UTC. SQL Server stores the time in UTC when the data is `Xml`.
 
 A MySQL or MariaDB `TIMESTAMP` is a moment. A content file's delivery [stores it as one](table-json.md#datadelivery). In a merge script, a `TIMESTAMP` in UTC is stored as its moment too, and any other offset follows the rule above.
 
