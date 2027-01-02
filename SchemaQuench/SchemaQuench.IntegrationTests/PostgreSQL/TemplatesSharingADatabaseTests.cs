@@ -7,8 +7,9 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.PostgreSQL;
 
 [Category("PostgreSQL")]
-public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTests
+public class TemplatesSharingADatabaseTests : SchemaTemplateSharingADatabaseSharedTests
 {
+    protected override string OwnSchema => "public";
     protected override Platform Platform => Platform.PostgreSQL;
     protected override string ProductPlatform => "PostgreSQL";
     protected override string AdminDatabase => "postgres";
@@ -105,6 +106,7 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
 
     protected override void WriteMore(string template, string templateFolder)
     {
+        base.WriteMore(template, templateFolder);
         if (template == _inSchemaApart)
             System.IO.File.WriteAllText(System.IO.Path.Join(templateFolder, "Tables", "apart.p_z.json"), TableJson("p_z").Replace("\"public\"", "\"apart\""));
         if (!_views.TryGetValue(template, out var views)) return;

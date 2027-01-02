@@ -100,7 +100,7 @@ public class TablesDeclaredElsewhereTests
             probe.Units["Tenant"] = [Unit("Tenant", "D", name)];
             probe.MapTemplateDatabases([main, tenant]);
 
-            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { (name[..length], name[..length]) }));
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Does.Contain((name[..length], name[..length])));
         }, platform: platform);
     }
 
@@ -150,7 +150,7 @@ public class TablesDeclaredElsewhereTests
             probe.MapTemplateDatabases([main, tenant]);
 
             Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")),
-                Is.EquivalentTo(new[] { ("[acme]", "[orders]"), ("[beta]", "[orders]") }));
+                Is.EquivalentTo(new[] { ("[acme]", "[orders]"), ("[beta]", "[orders]"), ("[dbo]", "[orders]") }));
         });
     }
 
@@ -173,7 +173,7 @@ public class TablesDeclaredElsewhereTests
             {
                 Assert.That(unmatched, Is.Empty);
                 Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")),
-                    Is.EquivalentTo(new[] { ("[dbo]", "[p_c]"), ("[acme]", "[orders]"), ("[acme]", "[lines]") }));
+                    Is.EquivalentTo(new[] { ("[dbo]", "[p_c]"), ("[acme]", "[orders]"), ("[acme]", "[lines]"), ("[dbo]", "[orders]"), ("[dbo]", "[lines]") }));
                 Assert.That(probe.TablesDeclaredElsewhere(tenant, Unit("Tenant", "D", "[acme]")),
                     Is.EquivalentTo(new[] { ("[dbo]", "[p_a]"), ("[dbo]", "[p_c]"), ("[acme]", "[lines]") }));
             });
@@ -181,7 +181,7 @@ public class TablesDeclaredElsewhereTests
     }
 
     [Test]
-    public void ATemplateWhoseDatabasesCannotBeListed_HasItsTablesKeptEverywhere_ExceptPerSchemaOnes()
+    public void ATemplateWhoseDatabasesCannotBeListed_HasItsTablesKeptEverywhere_PerSchemaOnesWhereTheOtherDeclaresTables()
     {
         WithProbe(probe =>
         {
@@ -191,7 +191,7 @@ public class TablesDeclaredElsewhereTests
             probe.Failing.Add("Broken");
             probe.MapTemplateDatabases([main, broken]);
 
-            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]") }));
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]"), ("[dbo]", "[orders]") }));
         });
     }
 
@@ -310,8 +310,38 @@ public class TablesDeclaredElsewhereTests
             probe.MapTemplateDatabases([main, tenant, second]);
 
             Assert.That(probe.DeclaredByUnmatchedOnly(main, Unit("Main", "D")),
-                Is.EqualTo(new[] { new UnmatchedDeclaration("Second", "TABLE", "dbo", "p_b"), new UnmatchedDeclaration("Second", "EVENT", "", "ev_b") }));
+                Is.EqualTo(new[] { new UnmatchedDeclaration("Second", "TABLE", "dbo", "p_b"), new UnmatchedDeclaration("Second", "EVENT", "", "ev_b"), new UnmatchedDeclaration("Second", "TABLE", "dbo", "p_t") }));
         }, dropEvents: true);
+    }
+
+    // A drop pass reaches the schemas its own template declares tables in, so those are where a per-schema table could go.
+    [Test]
+    public void ATableOfASchemaTemplate_IsKeptInTheSchemasItNoLongerFinds_AndNamedAsSuch()
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[tn3]", "[p_t]"), ("[tn1]", "[p_m]"), ("[tn2]", "[p_m]"));
+            var other = Template("Other", ("{{SchemaName}}", "[p_o]"));
+            var tenant = Template("Tenant", ("{{SchemaName}}", "[p_t]"));
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Other"] = [Unit("Other", "D", "tn1")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D", "tn2")];
+            probe.MapTemplateDatabases([main, other, tenant]);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Does.Contain(("[tn1]", "[p_t]")));
+                Assert.That(probe.TablesDeclaredElsewhere(other, Unit("Other", "D", "tn1")), Does.Contain(("tn1", "[p_t]")), "another schema template's pass reaches the schema it deploys to");
+                Assert.That(probe.DeclaredByUnmatchedOnly(main, Unit("Main", "D")).Where(d => d.Template == "Tenant"),
+                    Is.EqualTo(new[] { new UnmatchedDeclaration("Tenant", "TABLE", "tn1", "p_t") }), "Tenant deploys to tn2 itself, and Main declares the one in tn3");
+            });
+
+            probe.FoundForUnmatched("Tenant", "table [tn1].[p_t] in database D");
+            probe.WarnOfTemplatesNeverMapped();
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                "Template Tenant: it did not match every schema the other templates deploy to, so they kept what it declares: table [tn1].[p_t] in database D. "
+                + "To have it dropped, drop it by hand."));
+        });
     }
 
     [Test]

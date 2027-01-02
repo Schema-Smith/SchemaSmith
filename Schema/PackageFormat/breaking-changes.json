@@ -53,8 +53,8 @@
       "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
       "where": "Template.json",
       "properties": ["DatabaseIdentificationScript", "RequireAtLeastOneTarget"],
-      "fingerprint": "A template with tables whose DatabaseIdentificationScript is missing or returns no database, beside another template with tables. Until 2027.1.0 the other template dropped its tables; from 2027.1.0 they are kept with a warning.",
-      "rewrite": "To have the tables dropped, take their files out of the template. Otherwise nothing needs to change."
+      "fingerprint": "A template with tables whose DatabaseIdentificationScript is missing or returns no database, beside another template with tables. Or a schema template with a table, beside a template that declares a table in a schema the schema template does not match. Until 2027.1.0 the other template dropped its tables; from 2027.1.0 they are kept with a warning.",
+      "rewrite": "To have the tables dropped, take their files out of the template; where a schema template still matches other schemas, drop the table by hand. Otherwise nothing needs to change."
     },
     {
       "release": "Unreleased",

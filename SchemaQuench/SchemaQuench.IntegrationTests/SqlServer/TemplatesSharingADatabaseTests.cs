@@ -7,8 +7,9 @@ using SchemaQuench.IntegrationTests.Shared;
 namespace SchemaQuench.IntegrationTests.SqlServer;
 
 [Category("SqlServer")]
-public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTests
+public class TemplatesSharingADatabaseTests : SchemaTemplateSharingADatabaseSharedTests
 {
+    protected override string OwnSchema => "[dbo]";
     protected override Platform Platform => Platform.SqlServer;
     protected override string ProductPlatform => "MSSQL";
     protected override string AdminDatabase => "master";

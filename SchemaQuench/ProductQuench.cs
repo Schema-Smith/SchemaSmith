@@ -1988,13 +1988,18 @@ public class ProductQuench
             if (kept.Count > 0)
                 _progressLog.Warn($"Template {name}: {reason}, so the other templates kept its {string.Join(kept.Count > 2 ? ", " : " and ", kept)} in every database they deployed to.");
         }
+        // The file also declares the table in the schemas the template does find, so taking it out would drop those too.
+        foreach (var (name, found) in _foundForUnmatched.Where(f => !_unmappedTemplates.ContainsKey(f.Key)).OrderBy(f => f.Key, StringComparer.Ordinal))
+            _progressLog.Warn($"Template {name}: it did not match every schema the other templates deploy to, so they kept what it declares: {string.Join(", ", found)}. "
+                              + $"To have {(found.Count == 1 ? "it dropped, drop it" : "them dropped, drop them")} by hand.");
     }
 
     // Such a template fails no run, and one whose tenants do not exist yet is there on every deploy.
     private bool MayMatchNothing(string name) =>
-        _unmappedTemplates.GetValueOrDefault(name) == MatchedNoDatabase && (!_templatesByName[name].RequireAtLeastOneTarget || !NamesDatabases(_templatesByName[name]));
+        _unmappedTemplates.GetValueOrDefault(name) is MatchedNoDatabase or MatchedNoSchema && (!_templatesByName[name].RequireAtLeastOneTarget || !NamesDatabases(_templatesByName[name]));
 
     private const string MatchedNoDatabase = "it matched no database";
+    private const string MatchedNoSchema = "it matched no schema";
 
     internal void FoundForUnmatched(string template, string what)
     {
@@ -2020,14 +2025,25 @@ public class ProductQuench
         {
             var unmatched = _templatesByName[name];
             if (DeclaresTables(template))
-                only.AddRange(unmatched.Tables.Where(t => !TableScope.SchemaOf(t).Contains(SchemaDefaultResolver.SchemaNameToken))
+                only.AddRange(unmatched.Tables.Where(t => !IsPerSchema(t))
                     .Select(t => new UnmatchedDeclaration(name, "TABLE", Bare(TableScope.SchemaOf(t)), Bare(t.Name)))
                     .Where(d => !tablesHere.Contains(d.Schema + "\n" + d.Name)));
             if (DropsRemovedEvents)
                 only.AddRange(unmatched.Events.Select(e => new UnmatchedDeclaration(name, "EVENT", "", Bare(e.Name))).Where(d => !eventsHere.Contains(d.Name)));
         }
+        // A schema template's table in a schema it does not match now, whether it matches others or none.
+        if (DeclaresTables(template))
+            only.AddRange(_templatesByName.Values.Where(t => t.Name != template.Name && (!_unmappedTemplates.ContainsKey(t.Name) || MayMatchNothing(t.Name)))
+                .SelectMany(t => t.Tables.Where(IsPerSchema).SelectMany(table => SchemasReachedBy(template, unit).Select(s => new UnmatchedDeclaration(t.Name, "TABLE", Bare(s), Bare(table.Name)))))
+                .Where(d => !tablesHere.Contains(d.Schema + "\n" + d.Name)).Distinct());
         return only;
     }
+
+    private static bool IsPerSchema(Table table) => TableScope.SchemaOf(table).Contains(SchemaDefaultResolver.SchemaNameToken);
+
+    // Where a template's drop pass looks: the schema it deploys to, or every schema it declares a table in.
+    private static IEnumerable<string> SchemasReachedBy(Template template, WorkUnit unit) =>
+        string.IsNullOrEmpty(unit.SchemaName) ? template.Tables.Where(t => !IsPerSchema(t)).Select(TableScope.SchemaOf).Distinct() : [unit.SchemaName];
 
     private void MapTemplate(Template template)
     {
@@ -2041,7 +2057,7 @@ public class ProductQuench
             _updateFailed = false;
             var units = NamesDatabases(template) ? EnumerateWorkUnitsForTemplate(template, previewOnly: true) : [];
             // The package still declares what a template that matches none deployed before, so the others do not drop it.
-            if (_updateFailed || units.Count == 0) _unmappedTemplates[template.Name] = _updateFailed ? "its databases could not be listed" : MatchedNoDatabase;
+            if (_updateFailed || units.Count == 0) _unmappedTemplates[template.Name] = _updateFailed ? "its databases could not be listed" : template.IsSchemaTemplate && NamesDatabases(template) ? MatchedNoSchema : MatchedNoDatabase;
             else _unmappedTemplates.Remove(template.Name);
             foreach (var unit in units)
             {
@@ -2081,6 +2097,11 @@ public class ProductQuench
             _tablesKeptForUnmapped.Add(name);
             Add(_templatesByName[name], "", skipIterationTables: true);
         }
+        // A schema template that no longer finds a schema still declares its tables there.
+        foreach (var sibling in _templatesByName.Values.Where(t => t.Name != template.Name))
+            foreach (var schema in SchemasReachedBy(template, unit))
+                declared.AddRange(sibling.Tables.Concat(TablesLeftOut.GetValueOrDefault(sibling.Name) ?? []).Where(IsPerSchema)
+                    .Select(t => (AsStored(TableScope.SchemaOf(t).Replace(SchemaDefaultResolver.SchemaNameToken, schema)), AsStored(t.Name))));
         // A table scope's left-out tables are this template's too: the deploy must neither change nor drop them.
         foreach (var table in TablesLeftOut.GetValueOrDefault(template.Name) ?? [])
             declared.Add((TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, unit.SchemaName ?? ""), table.Name));

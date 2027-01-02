@@ -410,6 +410,14 @@ public abstract class TemplatesSharingADatabaseSharedTests
 
     protected abstract string CurrentDatabaseScript { get; }
 
+    protected void ExpectExit(int code) => _expectedExit = code;
+
+    protected void SettingsOn(params string[] names)
+    {
+        _settingsOn.Clear();
+        _settingsOn.AddRange(names);
+    }
+
     protected void MayMatchNothing(string template) => (_matchesNothing, _mayMatchNothing) = (template, true);
 
     private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
