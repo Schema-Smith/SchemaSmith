@@ -422,7 +422,7 @@
     },
     {
       "release": "Unreleased",
-      "entry": "A `--WhatIf` run fails where the deploy it previews fails, in six more cases",
+      "entry": "A `--WhatIf` run fails where the deploy it previews fails, in seven more cases",
       "packageFormat": false
     },
     {

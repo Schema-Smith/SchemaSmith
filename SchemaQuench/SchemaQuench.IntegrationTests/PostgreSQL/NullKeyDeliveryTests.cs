@@ -148,6 +148,8 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Exec("CREATE TYPE public.nkd_mood AS ENUM ('sad', 'happy')");
         Exec("CREATE DOMAIN public.nkd_whole AS int");
         Exec("CREATE DOMAIN public.nkd_doc AS json");
+        Exec("CREATE DOMAIN public.nkd_at AS timestamp(0)");
+        Exec("CREATE DOMAIN public.nkd_atz AS timestamptz(0)");
         Exec("CREATE TYPE public.nkd_pt AS (x int, y int)");
         Exec("CREATE COLLATION public.nkd_ci (provider = icu, locale = 'und-u-ks-level2', deterministic = false)");
     }
@@ -156,7 +158,7 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
     public void DropTheTypes()
     {
         Exec("DROP TYPE IF EXISTS public.nkd_mood CASCADE");
-        Exec("DROP DOMAIN IF EXISTS public.nkd_whole, public.nkd_doc CASCADE");
+        Exec("DROP DOMAIN IF EXISTS public.nkd_whole, public.nkd_doc, public.nkd_at, public.nkd_atz CASCADE");
         Exec("DROP TYPE IF EXISTS public.nkd_pt CASCADE");
         Exec("DROP COLLATION IF EXISTS public.nkd_ci CASCADE");
     }
@@ -176,6 +178,67 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         foreach (var whatIf in new[] { true, false })
             Assert.That(RunTimes(script, encoding, "+01:00", expectSuccess: !refused, whatIf).Log, Has.Some.Contains($"has a time with a{(refused ? "n offset" : " time zone")} in column 'at', in row 1."), $"preview: {whatIf}");
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(refused ? 0 : 1));
+    }
+
+    // Each of them holds no zone, and PostgreSQL leaves the offset out without a word.
+    [Test]
+    public void AnOffset_IsRefused_ForEveryTypeWithoutAZone([Values("TIMESTAMP(0)[]", "TIME(0)", "TIME(0)[]", "public.nkd_at")] string type, [Values("Json script", "Xml script", "delivery")] string from)
+    {
+        var value = type.EndsWith("[]") ? "{10:00:00}" : "10:00:00";
+        if (!type.StartsWith("TIME(")) value = value.Replace("10:", "2026-12-31T10:");
+        WriteTimes(type);
+        Deploy();
+        var script = from == "delivery" ? null : ScriptOfTimes("Insert/Update", from.Split(' ')[0], value: value);
+        DeployResult Run(string zone, bool expectSuccess, bool whatIf)
+        {
+            if (script != null) return RunScript(script.Edited("10:00:00", "10:00:00" + zone), expectSuccess, whatIf);
+            WriteTimesToDeliver(type, value.Replace("10:00:00", "10:00:00" + zone));
+            return Deploy(expectSuccess: expectSuccess, whatIf: whatIf, deliverData: true);
+        }
+
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Run("+01:00", expectSuccess: false, whatIf).Log, Has.Some.Contains("has a time with an offset in column 'at', in row 1. ").And.Contains("this server would leave out the offset of "), $"preview: {whatIf}");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.Zero);
+
+        Run("+00:00", expectSuccess: true, whatIf: false);
+        Assert.That(Scalar($"SELECT at::text FROM {Table("t")}")?.ToString(), Does.Contain("10:00:00"));
+    }
+
+    [Test]
+    public void AScriptFromAColumnWithAZone_WarnsForEveryTypeWithoutOne([Values("TIMETZ(0)>TIME(0)", "public.nkd_atz>TIMESTAMP(0)", "TIMESTAMPTZ(0)>public.nkd_at", "TIMESTAMPTZ(0)[]>TIMESTAMP(0)[]", "TIMETZ(0)[]>TIME(0)[]")] string types, [Values("Json", "Xml")] string encoding)
+    {
+        var (from, to) = (types.Split('>')[0], types.Split('>')[1]);
+        var (isTime, isArray) = (from.StartsWith("TIMETZ"), from.EndsWith("[]"));
+        WriteTimes(from);
+        Deploy();
+        var value = isTime ? "10:00:00+01:00" : "2026-12-31T10:00:00+01:00";
+        // A script that updates compares the arrays, which PostgreSQL does not.
+        var script = ScriptOfTimes(isArray ? "Insert" : "Insert/Update", encoding, value: isArray ? $"{{{value}}}" : value);
+        WriteTimes(to);
+        DropTables();
+        Deploy();
+
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(RunScript(script, whatIf: whatIf).Log, Has.Some.StartWith("WARN ").And.Contains(isTime ? "has a time with an offset in column 'at', in row 1. The column is a time in \"public\".\"nkd_t\", which holds no time zone: the offset is left out"
+                : "has a time with a time zone in column 'at', in row 1. The column is a timestamp in \"public\".\"nkd_t\", which holds none"), $"preview: {whatIf}");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at::text LIKE '%' || " + (isTime ? "'10:00:00'" : "to_char(TIMESTAMPTZ '2026-12-31T10:00:00+01:00', 'HH24:MI:SS')") + " || '%'"), Is.EqualTo(1));
+    }
+
+    // PostgreSQL has no = for the two arrays, so the script would stop at its first comparison, whatever its rows.
+    [Test]
+    public void AScriptThatComparesArraysWithAndWithoutAZone_IsRefused_InThePreviewToo([Values("TIMESTAMPTZ(0)[]", "TIMETZ(0)[]")] string from, [Values("Json", "Xml")] string encoding, [Values] bool inThePackageOnly)
+    {
+        var to = from.Replace("TZ", "");
+        var of = from.StartsWith("TIMETZ") ? "time" : "timestamp";
+        WriteTimes(from);
+        Deploy();
+        var script = ScriptOfTimes("Insert/Update", encoding, value: from.StartsWith("TIMETZ") ? "{10:00:00}" : "{2026-12-31T10:00:00}");
+        WriteTimes(to);
+        DropTables();
+        if (!inThePackageOnly) Deploy();
+
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(RunScript(script, expectSuccess: false, whatIf).Log, Has.Some.Contains($"cannot be compared with column 'at': the script reads it as a {of} with time zone[], and the column is a {of}[] in \"public\".\"nkd_t\"."), $"preview: {whatIf}");
     }
 
     // DataTongs writes the offset for such a column, and the server turns the moment into the session's zone.

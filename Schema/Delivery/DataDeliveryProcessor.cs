@@ -237,6 +237,8 @@ public class DataDeliveryProcessor : IDataDelivery
                         contentFileErrors.Add($"{tableKey}: Content file '{contentPath}' {offset}");
                         continue;
                     }
+                    content = LostOffsets.WithoutZeroOffsets(gateTokenPlatform, context.Command, GetSchemaOrDb(table, context.DatabaseName, platform, context.SchemaName), table.Name,
+                        context.WhatIf ? table.DeliverableColumns : null, content, IsXml(delivery) || jsonAsXml);
                     var needs = NeedsOf(context, table, delivery, content);
                     if (MatchProblem(context, table, delivery, needs.Exists) is { } unmatchable)
                     {

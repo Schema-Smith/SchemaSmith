@@ -115,29 +115,67 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(1));
     }
 
-    // Such a column takes no offset, a zero one included: the preview has to end as the deploy does, whatever the value.
+    // The server refuses an offset for such a column. A zero one is UTC, as a Z is, and is taken off.
     [Test]
-    public void AnOffsetForADatetime_EndsThePreviewAsTheDeploy([Values("DATETIME", "SMALLDATETIME")] string type, [Values("delivery", "script", "script from DATETIMEOFFSET")] string from, [Values("+01:00", "+00:00", "Z", "")] string zone)
+    public void AnOffsetForADatetime_EndsThePreviewAsTheDeploy([Values("DATETIME", "SMALLDATETIME")] string type, [Values("delivery", "Json script", "Json script from DATETIMEOFFSET", "Xml script from DATETIMEOFFSET")] string from, [Values("+01:00", "+00:00", "-00:00", "Z", "")] string zone)
     {
         WriteTimes(from.EndsWith("OFFSET") ? "DATETIMEOFFSET(0)" : type);
         Deploy();
-        var script = from == "delivery" ? null : ScriptOfTimes("Insert/Update", "Json").Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone);
+        var script = from == "delivery" ? null : ScriptOfTimes("Insert/Update", from.Split(' ')[0]).Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone);
         WriteTimes(type);
-        if (script == null)
-        {
-            WriteFile("Tables", "t.json", $$"""
-                { {{Identity("t")}}, "Columns": [ { "Name": "code", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{type}}", "Nullable": true } ],
-                  "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "code" } ],
-                  "DataDelivery": { "ContentFile": "t.tabledata", "MergeType": "Insert/Update" } }
-                """);
-            WriteFile("", "t.tabledata", "[{\"code\":1,\"at\":\"2026-12-31T10:00:00" + zone + "\"}]");
-        }
-        var refused = zone.Length > 1;
+        if (script == null) WriteTimesToDeliver(type, "2026-12-31T10:00:00" + zone);
+        var refused = zone == "+01:00";
         foreach (var whatIf in new[] { true, false })
         {
             var run = script == null ? Deploy(expectSuccess: !refused, whatIf: whatIf, deliverData: true) : RunScript(script, expectSuccess: !refused, whatIf);
             if (refused) Assert.That(run.Log, Has.Some.Contains($"A {type} column holds no time zone, and SQL Server refuses '2026-12-31T10:00:00{zone}' for it. Take the offset off the value."), $"preview: {whatIf}");
         }
         Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T10:00:00'"), Is.EqualTo(refused ? 0 : 1));
+    }
+
+    // Neither holds a zone, and out of Json the server leaves the offset out without a word. Out of Xml it stores the time in UTC.
+    [Test]
+    public void AnOffset_IsRefused_ForATimeAndForAnAliasType([Values("TIME(0)", "dbo.nkd_at")] string type, [Values("Json script", "Xml script", "delivery")] string from)
+    {
+        var value = type == "TIME(0)" ? "10:00:00" : "2026-12-31T10:00:00";
+        MakeTheAliasTypes();
+        WriteTimes(type);
+        Deploy();
+        var script = from == "delivery" ? null : ScriptOfTimes("Insert/Update", from.Split(' ')[0], value: value);
+        DeployResult Run(string zone, bool expectSuccess, bool whatIf)
+        {
+            if (script != null) return RunScript(script.Edited(value, value + zone), expectSuccess, whatIf);
+            WriteTimesToDeliver(type, value + zone);
+            return Deploy(expectSuccess: expectSuccess, whatIf: whatIf, deliverData: true);
+        }
+
+        var refused = from != "Xml script";
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(Run("+01:00", expectSuccess: !refused, whatIf).Log, refused ? Has.Some.Contains("has a time with an offset in column 'at', in row 1. ").And.Contains($"would leave out the offset of '{value}+01:00'. Take the offset off the value.") : Has.None.Contains("has a time with an offset"), $"preview: {whatIf}");
+        if (refused) Run("+00:00", expectSuccess: true, whatIf: false);
+
+        Assert.That(Scalar($"SELECT CONVERT(NVARCHAR(40), at, 108) FROM {Table("t")}")?.ToString(), Is.EqualTo(refused ? "10:00:00" : "09:00:00"));
+    }
+
+    [Test]
+    public void AScriptFromAColumnWithAnOffset_WarnsForATimeAndForAnAliasType([Values("DATETIMEOFFSET(0)>TIME(0)", "dbo.nkd_ato>DATETIME2(0)", "DATETIMEOFFSET(0)>dbo.nkd_at")] string types, [Values("Json", "Xml")] string encoding)
+    {
+        MakeTheAliasTypes();
+        WriteTimes(types.Split('>')[0]);
+        Deploy();
+        var script = ScriptOfTimes("Insert/Update", encoding).Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00+01:00");
+        WriteTimes(types.Split('>')[1]);
+        DropTables();
+        Deploy();
+
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(RunScript(script, whatIf: whatIf).Log, Has.Some.StartWith("WARN ").And.Contains($"The column is a {(types.EndsWith("TIME(0)") ? "TIME" : "DATETIME2")} in [dbo].[nkd_t], which holds no time zone: the offset is left out"), $"preview: {whatIf}");
+        Assert.That(Scalar($"SELECT CONVERT(NVARCHAR(40), at, 108) FROM {Table("t")}")?.ToString(), Is.EqualTo("10:00:00"));
+    }
+
+    private void MakeTheAliasTypes()
+    {
+        foreach (var (name, type) in new[] { ("nkd_at", "DATETIME2(0)"), ("nkd_ato", "DATETIMEOFFSET(0)") })
+            Exec($"EXEC [{MainDb}].sys.sp_executesql N'IF TYPE_ID(N''dbo.{name}'') IS NULL CREATE TYPE dbo.{name} FROM {type} NULL'");
     }
 }

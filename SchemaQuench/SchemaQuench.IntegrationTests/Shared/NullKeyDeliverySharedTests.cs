@@ -951,12 +951,24 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     }
 
     /// <summary>As DataTongs writes it from the table as it is now.</summary>
-    protected string ScriptOfTimes(string mergeType, string encoding, bool asToken = false, bool disableRules = false)
+    protected string ScriptOfTimes(string mergeType, string encoding, bool asToken = false, bool disableRules = false, string value = "2026-12-31T10:00:00")
     {
         using var cmd = Connection.CreateCommand();
         var postgreSql = Platform.GetBasePlatform() == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0;
-        return MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", RowsOfTimes(encoding, "2026-12-31T10:00:00"),
+        return MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", RowsOfTimes(encoding, value),
             "code", mergeUpdate: mergeType != "Insert", mergeDelete: mergeType.EndsWith("Delete"), disableTriggers: false, tokenizeScripts: asToken, mergeFilter: null, disableRules: disableRules, pgServerVersionNum: postgreSql, mySqlServerVersionNum: Platform.GetBasePlatform() == Platform.MySQL ? ServerVersionNum : 0, contentEncoding: encoding, contentFileToken: "t.tabledata");
+    }
+
+    /// <summary>The same table, which the delivery of a content file fills.</summary>
+    protected void WriteTimesToDeliver(string type, string value)
+    {
+        WriteTimes(type);
+        WriteFile("Tables", "t.json", $$"""
+            { {{Identity("t")}}, "Columns": [ { "Name": "code", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{type}}", "Nullable": true } ],
+              "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "code" } ],
+              "DataDelivery": { "ContentFile": "t.tabledata", "MergeType": "Insert/Update" } }
+            """);
+        WriteFile("", "t.tabledata", RowsOfTimes("Json", value));
     }
 
     private static string RowsOfTimes(string encoding, string time) => encoding == "Json" ? $"[{{\"code\":1,\"at\":\"{time}\"}}]" : $"<rows><row><c n=\"code\">1</c><c n=\"at\">{time}</c></row></rows>";

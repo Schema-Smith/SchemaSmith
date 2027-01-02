@@ -193,30 +193,33 @@ internal static class GeneratedScriptContent
         return warnings;
     }
 
-    /// <summary>A batch of a merge script for MySQL with every value in UTC written without its zone, which the server would refuse in strict mode.</summary>
-    internal static string WithoutUtcMySql(IDbCommand command, string batch)
+    internal static bool Updates(string statements) => UpdatesRows.IsMatch(statements);
+
+    /// <summary>A batch of a merge script with the zone taken off a value in UTC where the server would refuse the value for it: on MySQL and MariaDB in strict mode, and for a DATETIME on SQL Server.</summary>
+    internal static string WithoutUtc(IDbCommand command, Platform platform, string batch)
     {
-        if (!LostOffsets.CanBeInUtc(batch)) return batch;
-        var literal = Released[Platform.MySQL] is var (data, rowSource) && rowSource.IsMatch(batch) ? data : MarkedLiteral;
+        var engine = platform.GetBasePlatform();
+        if (engine == Platform.PostgreSQL || !LostOffsets.CanBeInUtc(batch)) return batch;
+        var literal = Released[engine] is var (data, rowSource) && rowSource.IsMatch(batch) ? data : MarkedLiteral;
         var statements = new StringBuilder();
         var found = new List<(int From, int End, string Content)>();
         var from = 0;
         while (literal.Match(batch, from) is { Success: true } match)
         {
             statements.Append(batch, from, match.Index - from).Append('\n');
-            (var content, from) = Literal(batch, match.Index + match.Length, backslashEscapes: true);
+            (var content, from) = Literal(batch, match.Index + match.Length, engine == Platform.MySQL);
             found.Add((match.Index + match.Length, from, content));
         }
         statements.Append(batch, from, batch.Length - from);
         if (!found.Exists(f => LostOffsets.CanBeInUtc(f.Content))) return batch;
-        var (schema, table) = FilledTable(Platform.MySQL, statements.ToString());
+        var (schema, table) = FilledTable(platform, statements.ToString());
         var written = new StringBuilder(batch.Length);
         from = 0;
         foreach (var (start, end, content) in found)
         {
-            var kept = LostOffsets.WithoutUtcInScriptMySql(command, schema, table, statements.ToString(), content);
+            var kept = LostOffsets.WithoutUtcInScript(platform, command, schema, table, statements.ToString(), content, content.TrimStart('\uFEFF', ' ', '\t', '\r', '\n').StartsWith('<'));
             if (kept == content) continue;
-            written.Append(batch, from, start - from).Append(MergeScriptHelper.EscapeMySqlPayload(kept)).Append('\'');
+            written.Append(batch, from, start - from).Append(engine == Platform.MySQL ? MergeScriptHelper.EscapeMySqlPayload(kept) : kept.Replace("'", "''")).Append('\'');
             from = end;
         }
         return written.Append(batch, from, batch.Length - from).ToString();

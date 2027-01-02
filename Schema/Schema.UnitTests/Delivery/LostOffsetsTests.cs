@@ -82,6 +82,9 @@ public class LostOffsetsTests
     [TestCase(Platform.SqlServer, "FROM OPENJSON(@v_json) WITH ( [s] nvarchar(9), [a]]t] datetime2(0) )", "a]t")]
     [TestCase(Platform.SqlServer, "WITH ( [at] DATETIME2 '$.\"at\"')", "at")]
     [TestCase(Platform.PostgreSQL, "SELECT (elem ->> 'at')::timestamp(0) without time zone AS \"at\", (elem ->> 'z')::timestamp with time zone AS \"z\"", "at")]
+    [TestCase(Platform.SqlServer, "WITH ( [b] nvarchar(9), [at] time )", "at")]
+    [TestCase(Platform.PostgreSQL, "ELSE STRING_TO_ARRAY((elem ->> 'at'), ',')::timestamp(0) without time zone[] END AS \"at\"", "at")]
+    [TestCase(Platform.PostgreSQL, "COLUMNS \"at\" time(3) without time zone PATH 'c'", "at")]
     [TestCase(Platform.PostgreSQL, "COLUMNS \"at\" timestamp PATH 'c[@n=\"at\"]'", "at")]
     [TestCase(Platform.MySQL, "IF(JSON_TYPE(_ss_jt.`at`) = 'NULL', NULL, CAST(JSON_UNQUOTE(_ss_jt.`at`) AS DATETIME)) AS `at`", "at")]
     [TestCase(Platform.MySQL, "CAST(SchemaSmith_JsonScalarStr(_ss_jt.`at`) AS DATETIME(3)) AS `at`, CAST(x AS CHAR) AS `b`", "at")]
@@ -119,9 +122,21 @@ public class LostOffsetsTests
     public void MySql_ReadsAnOffsetFromARelease(string serverVersion, bool reads) => Assert.That(LostOffsets.ReadsOffsetsMySql(serverVersion), Is.EqualTo(reads));
 
     [Test]
-    public void AnyOffset_IsRefused_WhereSqlServerRefusesIt([Values("DATETIME", "[sys].[smalldatetime]")] string type, [Values("+01:00", "-05:30", "+00:00")] string offset) =>
+    public void AnyOffset_IsRefused_WhereSqlServerRefusesIt([Values("DATETIME", "[sys].[smalldatetime]")] string type, [Values("+01:00", "-05:30")] string offset) =>
         Assert.That(Problem(Platform.SqlServer, type, $$"""[{"at":"2026-12-31T10:00:00{{offset}}"}]"""), Is.EqualTo(
             $"has a time with an offset in column 'at', in row 1. A {(type == "DATETIME" ? type : "SMALLDATETIME")} column holds no time zone, and SQL Server refuses '2026-12-31T10:00:00{offset}' for it. Take the offset off the value."));
+
+    [TestCase("DATETIME", "2026-12-31T10:00:00+00:00", "2026-12-31T10:00:00")]
+    [TestCase("smalldatetime", "2026-12-31 10:00 -00:00", "2026-12-31 10:00")]
+    [TestCase("DATETIME", "2026-12-31T10:00:00Z", null)]
+    [TestCase("DATETIME", "2026-12-31T10:00:00+01:00", null)]
+    [TestCase("DATETIME2", "2026-12-31T10:00:00+00:00", null)]
+    public void AZeroOffset_IsTakenOff_WhereSqlServerWouldRefuseIt(string type, string value, string written)
+    {
+        string Rows(string at) => $$"""[ {"at": "{{at}}", "s": "{{value}}"} ]""";
+
+        Assert.That(LostOffsets.WithoutZeroOffsets(Platform.SqlServer, null, "s", "t", [new SqlServerColumn { Name = "at", DataType = type }, new SqlServerColumn { Name = "s", DataType = "NVARCHAR(40)" }], Rows(value), false), Is.EqualTo(Rows(written ?? value)));
+    }
 
     [TestCase(Platform.SqlServer, "[at] NVARCHAR(50)", "DATETIME2(3)", "the offset is left out, and '2026-12-31T10:00:00+01:00' is stored as '2026-12-31T10:00:00'")]
     [TestCase(Platform.SqlServer, "Src.n.value(N'(c)[1]','NVARCHAR(50)') AS [at]", "DATETIME2", "the offset is left out")]

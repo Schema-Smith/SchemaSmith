@@ -418,6 +418,23 @@ public class DataScriptTests
         Assert.That(Sent(version, OldScript(value), ("at", "varchar"), ("s", "text")), Is.EqualTo(OldScript(value)));
     }
 
+    [TestCase("N'[{\"at\":\"{0}\",\"s\":\"it''s\"}]'", "FROM OPENJSON(@v_json) WITH ( [at] datetime, [s] nvarchar(9) )")]
+    [TestCase("N'<rows><row><c n=\"at\">{0}</c><c n=\"s\">it''s</c></row></rows>'", "SELECT Src.n.value(N'(c[@n=\"at\"]/text())[1]','NVARCHAR(50)') AS [at]")]
+    public void AScriptForSqlServer_IsSentWithoutTheZeroOffsetOfADatetime(string data, string source)
+    {
+        string Script(string time) => $"DECLARE @v_data NVARCHAR(MAX) = {GeneratedScriptContent.MarkFor("t.tabledata", false, ["at", "s"], [])}{data.Replace("{0}", time)};\nINSERT INTO [dbo].[t] ([at]) {source};";
+        string SentAs(string time)
+        {
+            var columns = new DataTable { Columns = { "n", "t" }, Rows = { { "at", "datetime" }, { "s", "nvarchar" } } };
+            var command = On(null);
+            command.ExecuteReader().Returns(_ => columns.CreateDataReader());
+            return DataScript.BatchFor(command, Platform.SqlServer, Script(time));
+        }
+
+        Assert.That(SentAs("2026-12-31T10:00:00+00:00"), Is.EqualTo(Script("2026-12-31T10:00:00")));
+        Assert.That(SentAs("2026-12-31T10:00:00+01:00"), Is.EqualTo(Script("2026-12-31T10:00:00+01:00")));
+    }
+
     [TestCase("date", "2026-12-31T00:00:00+00:00", "2026-12-31T00:00:00")]
     [TestCase("date", "2026-12-31-00:00", "2026-12-31")]
     [TestCase("time", "10:00:00Z", "10:00:00")]

@@ -140,25 +140,26 @@ SchemaQuench also refuses a merge script, in a deploy and in a preview, when its
 
 ### Times with a zone
 
-Before a script's first statement, in a preview too, SchemaQuench looks for times with an offset, such as `2026-12-31T10:00:00+01:00`, that the target would not store as written. It goes by how the script reads the column, which follows the type of the source's column.
+One rule holds for every column type without a time zone, on every engine, in a merge script and in a [content file](table-json.md#content-encoding). These are `timestamp`, `time` and arrays of them on PostgreSQL, `DATETIME2`, `DATETIME`, `SMALLDATETIME` and `TIME` on SQL Server, and `DATETIME`, `DATE` and `TIME` on MySQL and MariaDB. A domain or an alias type follows the type it stands for.
+
+- **A time in UTC**, with a `Z` or a zero offset such as `+00:00`, is stored as the time it gives.
+- **Any other offset**, such as `2026-12-31T10:00:00+01:00`, is refused, because the column would hold `10:00` whatever the zone. The run ends with exit code `2` and changes no row, a preview too. DataTongs writes no offset for such a column, so this is a value somebody put in. Take the offset off.
+
+Two servers read the offset themselves, and there it is not refused. MySQL from 8.0.19 on stores the time in the session's zone, for every type but `TIME`, and for a `DATETIME` with a zero offset too. A merge script runs in a session in UTC. SQL Server stores the time in UTC when the data is `Xml`.
+
+A MySQL or MariaDB `TIMESTAMP` is a moment. A content file's delivery [stores it as one](table-json.md#datadelivery). In a merge script, a `TIMESTAMP` in UTC is stored as its moment too, and any other offset follows the rule above.
+
+A script from a column **with** a time zone can be meant for one without. It runs, and a warning names the table and the column. For no warning, make the target's column one with a time zone, or generate the script from a column without one.
 
 | Script from | For a target | What happens |
 |---|---|---|
-| SQL Server `DATETIME2`, in `Json` | any | Refused. |
-| SQL Server `DATETIME`, `SMALLDATETIME`, in `Json` | any | Refused, a zero offset too: SQL Server cannot convert one. |
-| SQL Server `DATETIMEOFFSET` | `DATETIME2` | A warning: the offset is left out. |
-| SQL Server `DATETIMEOFFSET` | `DATETIME`, `SMALLDATETIME` | Refused, a zero offset too. |
-| PostgreSQL `timestamp` | any | Refused. |
-| PostgreSQL `timestamp with time zone` | `timestamp` | A warning, for a time in UTC too: what is stored is the moment in the deploying session's time zone. |
-| MySQL, MariaDB `DATETIME`, `TIMESTAMP`, `DATE` | MariaDB, MySQL before 8.0.19 | Refused. |
-| MySQL, MariaDB `TIME` | MariaDB, MySQL | Refused. |
+| SQL Server `DATETIMEOFFSET` | `DATETIME2`, `TIME` | A warning: the offset is left out. |
+| SQL Server `DATETIMEOFFSET` | `DATETIME`, `SMALLDATETIME` | Refused, except a zero offset. |
+| PostgreSQL `time with time zone` | `time` | A warning: the offset is left out. |
+| PostgreSQL `timestamp with time zone` | `timestamp` | A warning, for a time in UTC too: what is stored is the moment in the deploying session's time zone. A session in UTC stores a UTC time as written, and a session in another zone stores another time. |
+| PostgreSQL array with a time zone | array without | As for a single value with an `Insert` script. A script that updates is refused: PostgreSQL cannot compare the two arrays. |
 
-- **Refused** is exit code `2`, and no row is changed. DataTongs writes no offset for a column without a time zone, so apart from `DATETIMEOFFSET` this is a value somebody put in. Take the offset off.
-- **A warning** names the table and the column, and the script runs. Make the target's column one with a time zone, or generate the script from a column without one.
-- **A zero offset** is UTC, as a `Z` is, and SQL Server stores the time without either. From a `timestamp with time zone` column into a `timestamp` one, PostgreSQL turns both into the deploying session's time zone like any other offset: a session in UTC stores a UTC time as written, and a session in another zone stores another time. MariaDB and MySQL would refuse them in strict mode, so SchemaQuench takes them off before it sends the script. The time is stored as written, and a `TIMESTAMP` gets the moment, because the script runs in a session in UTC.
-- **MariaDB and MySQL** store a time without its offset where they do not refuse the value, which depends on the server, its `sql_mode` and the script. The check refuses it in each case, and goes by the target's column too, so it covers the scripts of earlier versions. A content file's delivery has [its own rule](table-json.md#datadelivery) for a `TIMESTAMP`, which it stores as the moment the value names.
-- **MySQL from 8.0.19 on** reads the offset, except for a `TIME`, and so does SQL Server out of `Xml`, where it stores the time in UTC. Neither is checked.
-- **Not checked** on SQL Server and PostgreSQL is a column that an edited script reads as another type.
+On SQL Server and PostgreSQL, a `date` column is not checked: it stores the date as written. Neither is a column that an edited script reads as another type.
 
 ### SQL Server
 
