@@ -28,6 +28,19 @@ public static class ForgeKindler
     private const string KindleLockResource = "SchemaSmith_Kindle";
     internal const string KindleInProgressStamp = "kindling";
 
+    // Kindling_KindleStamp_Table.sql does this too, but replacing the stamp of a table an earlier release created is the
+    // kindle's first write, before any script runs, and a publication that publishes deletes has PostgreSQL refuse it.
+    private const string LetAPublishedKindleStampBeReplaced = """
+        DO $$
+        BEGIN
+          IF EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                      WHERE n.nspname = 'SchemaSmith' AND c.relname = 'KindleStamp' AND c.relkind = 'r'
+                        AND c.relreplident = 'd' AND pg_catalog.pg_has_role(c.relowner, 'USAGE')) THEN
+            ALTER TABLE "SchemaSmith"."KindleStamp" REPLICA IDENTITY FULL;
+          END IF;
+        END $$;
+        """;
+
     // How long a run that does not set Target:LockTimeoutSeconds waits for another run's kindle (SQL Server and the MySQL
     // family; PostgreSQL then waits without a limit).
     private const int UnsetKindleLockWaitSeconds = 60;
@@ -129,7 +142,11 @@ public static class ForgeKindler
                 // Other runs read the stamp without the lock, so it must not read as current while helpers are being replaced:
                 // it is marked in progress before any helper changes, and the version is written last. A kindle that stops
                 // partway leaves the mark, and the next run kindles again.
-                if (KindleStampStoreExists(command, platform)) WriteStamp(command, platform, KindleInProgressStamp);
+                if (KindleStampStoreExists(command, platform))
+                {
+                    if (platform == Platform.PostgreSQL) Execute(command, LetAPublishedKindleStampBeReplaced);
+                    WriteStamp(command, platform, KindleInProgressStamp);
+                }
                 if (platform == Platform.PostgreSQL)
                     DropSupersededPostgreSqlOverloads(command, encoding);
 
