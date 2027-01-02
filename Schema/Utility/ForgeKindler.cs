@@ -1410,6 +1410,7 @@ public static class ForgeKindler
                 new("SchemaSmith_MoveForeignKeyIndex.sql"),
                 new("SchemaSmith_FreeForeignKeyNames.sql"),
                 new("SchemaSmith_DestructiveChangeGate.sql"),
+                new("SchemaSmith_DropRemovedForeignKeys.sql"),
                 new("SchemaSmith_ModifiedTableQuench.sql"),
                 // An existing table's declared primary key, added or replaced; both index paths call it.
                 new("SchemaSmith_ConvergePrimaryKeys.sql"),

@@ -1565,6 +1565,8 @@ Same explicit-false-sticky semantics as the other drop-control flags: a `false` 
 
 **Cross-engine.** Identical behavior on SQL Server, PostgreSQL, MySQL, and MariaDB: a foreign key on a table the package declares is dropped when the package does not declare it, whether a deploy or a person created it, and a table the package does not declare keeps its keys. On MySQL and MariaDB this flag also closes a gap: foreign-key cleanup previously required enabling `DropUnknownIndexes`, but is now governed solely by `DropForeignKeysRemovedFromProduct`, matching the other engines.
 
+**The key goes before the data.** A removed key is dropped with the table changes, ahead of [table data delivery](schemaquench.md#table-data-delivery), so one deploy can take out a foreign key and the row it references. If a later step of that deploy fails, the key stays off; the next deploy goes on from there. A *modified* key is different on MySQL and MariaDB: its old form stays until the delivery is done, so a row that only the new form lets go is refused, and nothing of that delivery is stored. Deploy the changed key first, then the data.
+
 **PostgreSQL 18: a temporal foreign key stays.** A package cannot declare a key that uses `PERIOD`, so its absence is not a removal. The deploy keeps the key whatever this flag says, and logs a line that names it.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).

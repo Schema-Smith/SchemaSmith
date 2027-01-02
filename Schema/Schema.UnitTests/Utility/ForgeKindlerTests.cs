@@ -633,7 +633,8 @@ public class ForgeKindlerTests
         // +2 = SchemaSmith_IndexExpressionCutText and SchemaSmith_KeepCutIndexes (an index an earlier extraction cut short stays).
         // +1 = SchemaSmith_DefaultKindsDiffer (a string default and the expression of the same text).
         // +1 = SchemaSmith_RowsBreakingForeignKey (whether stored rows break a key that was put back unchecked).
-        Assert.That(mysql.Length, Is.EqualTo(135));
+        // +1 = SchemaSmith_DropRemovedForeignKeys (keys the package no longer declares go before the data delivery).
+        Assert.That(mysql.Length, Is.EqualTo(136));
     }
 
     [Test]

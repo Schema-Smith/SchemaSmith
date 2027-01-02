@@ -6008,7 +6008,10 @@ INNER JOIN INFORMATION_SCHEMA.TABLE_CONSTRAINTS tc
         END IF;
     END IF;
 
-
+    -- A caller that did not say leaves the removed foreign keys to the foreign-key step, which is told.
+    IF COALESCE(@ss_drop_foreign_keys_removed, 0) = 1 THEN
+        CALL SchemaSmith_DropRemovedForeignKeys(p_ProductName, p_DatabaseName, p_WhatIf);
+    END IF;
 END//
 
 DELIMITER ;
