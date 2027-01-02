@@ -226,6 +226,7 @@ BEGIN
     INSERT INTO SchemaSmith_StatusMessages (SessionId, Message) VALUES (CONNECTION_ID(), 'BEGIN MissingTableAndColumnQuench');
 
     -- Declarations no degrade can rescue are refused before anything is created.
+    CALL SchemaSmith_RefuseRenameCircles();
     CALL SchemaSmith_RefuseUnsupportedIndexes();
     CALL SchemaSmith_DegradeVectorIndexes();
     CALL SchemaSmith_DegradeUnsupportedColumnFeatures();

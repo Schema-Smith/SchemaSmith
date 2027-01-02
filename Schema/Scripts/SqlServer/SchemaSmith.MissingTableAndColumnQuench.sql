@@ -10,6 +10,8 @@ AS
 BEGIN TRY
   DECLARE @v_SQL NVARCHAR(MAX) = ''
 
+  EXEC SchemaSmith.RefuseRenameCircles
+
   -- Filegroup placement (#filegroups): a NEW table declaring a filegroup name that does not exist on this
   -- target must fail loudly BEFORE any DDL runs, naming both the table and the filegroup -- not create the
   -- filegroup (that is the user's job -- provisioning stays out of package portability) and not silently

@@ -760,6 +760,63 @@ BEGIN
      WHERE r.RowId IS NULL;
 END //
 
+-- Names that the package renames in a circle (a from b while b comes from a): left alone, each object would take the
+-- other's shape and keep its own rows. Read from the package only, so a first deploy is refused as the second would be.
+DROP PROCEDURE IF EXISTS SchemaSmith_RefuseRenameCircles//
+
+CREATE PROCEDURE SchemaSmith_RefuseRenameCircles()
+SQL SECURITY DEFINER
+BEGIN
+    DECLARE v_Found INT DEFAULT 1;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameCircles;
+    CREATE TEMPORARY TABLE _SchemaSmith_RenameCircles (
+        RowId INT AUTO_INCREMENT NOT NULL PRIMARY KEY,
+        ScopeKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        OldKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        NewKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        Label TEXT NOT NULL
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+    DROP TEMPORARY TABLE IF EXISTS _SchemaSmith_RenameCircleNames;
+    CREATE TEMPORARY TABLE _SchemaSmith_RenameCircleNames (
+        ScopeKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        NameKey VARCHAR(260) COLLATE utf8mb4_bin NOT NULL,
+        PRIMARY KEY (ScopeKey, NameKey)
+    ) ENGINE=InnoDB ROW_FORMAT=DYNAMIC DEFAULT CHARSET=utf8mb4;
+
+    INSERT INTO _SchemaSmith_RenameCircles (ScopeKey, OldKey, NewKey, Label)
+    SELECT '', OldNameKey, TableKey, CONCAT('table ', SchemaSmith_StripBacktickWrapping(TableName), ' from ', SchemaSmith_StripBacktickWrapping(OldName))
+      FROM _SchemaSmith_Tables WHERE OldName IS NOT NULL AND OldNameKey <> TableKey;
+    INSERT INTO _SchemaSmith_RenameCircles (ScopeKey, OldKey, NewKey, Label)
+    SELECT TableKey, OldNameKey, ColumnKey, CONCAT('column ', SchemaSmith_StripBacktickWrapping(TableName), '.', SchemaSmith_StripBacktickWrapping(ColumnName),
+                                                   ' from ', SchemaSmith_StripBacktickWrapping(OldName))
+      FROM _SchemaSmith_Columns WHERE OldName IS NOT NULL AND OldNameKey <> ColumnKey;
+    -- A rename that no other leads to, or that leads to no other, is in no circle; what is left when none goes is.
+    WHILE v_Found > 0 DO
+        DELETE FROM _SchemaSmith_RenameCircleNames;
+        INSERT IGNORE INTO _SchemaSmith_RenameCircleNames (ScopeKey, NameKey) SELECT ScopeKey, NewKey FROM _SchemaSmith_RenameCircles;
+        DELETE r FROM _SchemaSmith_RenameCircles r
+          LEFT JOIN _SchemaSmith_RenameCircleNames n ON n.ScopeKey = r.ScopeKey AND n.NameKey = r.OldKey
+         WHERE n.NameKey IS NULL;
+        SET v_Found = ROW_COUNT();
+        DELETE FROM _SchemaSmith_RenameCircleNames;
+        INSERT IGNORE INTO _SchemaSmith_RenameCircleNames (ScopeKey, NameKey) SELECT ScopeKey, OldKey FROM _SchemaSmith_RenameCircles;
+        DELETE r FROM _SchemaSmith_RenameCircles r
+          LEFT JOIN _SchemaSmith_RenameCircleNames n ON n.ScopeKey = r.ScopeKey AND n.NameKey = r.NewKey
+         WHERE n.NameKey IS NULL;
+        SET v_Found = v_Found + ROW_COUNT();
+    END WHILE;
+    DROP TEMPORARY TABLE _SchemaSmith_RenameCircleNames;
+
+    IF EXISTS (SELECT 1 FROM _SchemaSmith_RenameCircles) THEN
+        INSERT INTO SchemaSmith_StatusMessages (SessionId, Message)
+        SELECT CONNECTION_ID(), CONCAT('  The package renames in a circle: ', GROUP_CONCAT(Label ORDER BY ScopeKey, NewKey SEPARATOR ', '),
+                                       '. No order of renames gets there, so nothing is changed. If the names are still to change, take two deploys: give one of them a third name in the first. If they are right already, take the OldName entries out.')
+          FROM _SchemaSmith_RenameCircles;
+        SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'The package renames in a circle. Use a third name, or take the OldName entries out; see the deploy log.';
+    END IF;
+    DROP TEMPORARY TABLE _SchemaSmith_RenameCircles;
+END //
+
 DROP PROCEDURE IF EXISTS SchemaSmith_MarkTableRenames//
 
 CREATE PROCEDURE SchemaSmith_MarkTableRenames(IN p_DatabaseName VARCHAR(128) CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci)

@@ -73,6 +73,12 @@ The check runs at every level a name collision could hide: columns, indexes, for
 
 > **Note:** `--Validate` can only confirm that every member of a same-name group is gated -- it can't prove the gates are mutually *exclusive* on any given target. That requires evaluating the predicates against a live database, which is exactly what a real quench does at deploy time. A gated variant set that passes `--Validate` is refused at deployment, before anything is changed, if two variants' expressions are both true on the target.
 
+### Renames
+
+| Code | Severity | Meaning |
+|------|----------|---------|
+| `SS-REN-001` | Error or Warning | Tables of one schema, or columns of one table, take each other's names through `OldName`: `A` from `B` and `B` from `A`, or a longer circle. No order of renames gets there, and [a deploy refuses it](table-json.md#renames-with-oldname). A Warning where a `ShouldApplyExpression` on one of them, or a difference in case that the target may not count, decides whether the circle closes. Not checked in a template with `IndexOnlyTableQuenches`, which renames nothing. |
+
 ### Cross-object coherence
 
 The JSON schema can enforce shape, but it can't confirm that a foreign key actually points at something real. `CoherenceCheck` walks every foreign key and index in the package and confirms the columns it references exist. Names match without regard to case, except on PostgreSQL: SchemaSmith deploys every PostgreSQL name quoted, so `Customer` and `customer` are two different tables there, and a reference to the wrong spelling is reported.

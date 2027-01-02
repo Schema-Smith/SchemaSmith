@@ -23,6 +23,8 @@ DECLARE
   db_default_tablespace TEXT = (SELECT t.spcname FROM pg_catalog.pg_tablespace t JOIN pg_catalog.pg_database d ON d.dattablespace = t.oid
                               WHERE d.datname = current_database());
 BEGIN
+  CALL "SchemaSmith"."RefuseRenameCircles"();
+
   RAISE NOTICE 'Handle Table Renames';
   -- #781: the renames this step makes, recorded once it has made them (or, under WhatIf, would make them).
   CALL "SchemaSmith"."PlanTableRenames"();

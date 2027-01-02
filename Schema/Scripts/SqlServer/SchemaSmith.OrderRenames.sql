@@ -28,3 +28,40 @@ BEGIN
   DELETE #RenamePlan WHERE [Pass] IS NULL
 END
 GO
+
+IF OBJECT_ID('SchemaSmith.RefuseRenameCircles', 'P') IS NOT NULL DROP PROCEDURE SchemaSmith.RefuseRenameCircles
+GO
+-- Names that the package renames in a circle (a from b while b comes from a): left alone, each object would take the
+-- other's shape and keep its own rows. Read from the package only, so a first deploy is refused as the second would be.
+CREATE PROCEDURE SchemaSmith.RefuseRenameCircles
+AS
+BEGIN
+  SET NOCOUNT ON
+  DECLARE @v_Circle NVARCHAR(1500), @v_Found INT = 1
+  CREATE TABLE #RenameCircles ([Schema] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [TableName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL,
+                               [OldName] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL, [Name] NVARCHAR(450) COLLATE DATABASE_DEFAULT NOT NULL)
+  INSERT #RenameCircles ([Schema], [TableName], [OldName], [Name])
+    SELECT t.[Schema], '', t.[OldName], t.[Name]
+      FROM #Tables t WITH (NOLOCK)
+      WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(t.[OldName]), '') <> '' AND t.[OldName] <> t.[Name]
+    UNION ALL
+    SELECT c.[Schema], c.[TableName], c.[OldName], c.[ColumnName]
+      FROM #Columns c WITH (NOLOCK)
+      WHERE ISNULL(SchemaSmith.fn_StripBracketWrapping(c.[OldName]), '') <> '' AND c.[OldName] <> c.[ColumnName]
+  -- A rename that no other leads to, or that leads to no other, is in no circle; what is left when none goes is.
+  WHILE @v_Found > 0
+  BEGIN
+    DELETE r
+      FROM #RenameCircles r
+      WHERE NOT EXISTS (SELECT 1 FROM #RenameCircles o WHERE o.[Schema] = r.[Schema] AND o.[TableName] = r.[TableName] AND o.[Name] = r.[OldName])
+         OR NOT EXISTS (SELECT 1 FROM #RenameCircles o WHERE o.[Schema] = r.[Schema] AND o.[TableName] = r.[TableName] AND o.[OldName] = r.[Name])
+    SET @v_Found = @@ROWCOUNT
+  END
+  SET @v_Circle = STUFF((SELECT ', ' + CASE WHEN r.[TableName] = '' THEN 'table ' + r.[Schema] + '.' ELSE 'column ' + r.[Schema] + '.' + r.[TableName] + '.' END + r.[Name] + ' from ' + r.[OldName]
+                           FROM #RenameCircles r
+                           ORDER BY r.[Schema], r.[TableName], r.[Name]
+                           FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+  IF @v_Circle IS NOT NULL
+    RAISERROR('The package renames in a circle: %s. No order of renames gets there, so nothing is changed. If the names are still to change, take two deploys: give one of them a third name in the first. If they are right already, take the OldName entries out.', 16, 1, @v_Circle)
+END
+GO

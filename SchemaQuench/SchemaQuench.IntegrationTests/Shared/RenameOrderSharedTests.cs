@@ -410,24 +410,140 @@ public abstract class RenameOrderSharedTests : ObjectScriptDeployFixture
         });
     }
 
-    // No order of renames can exchange two names, and OldName stays in the package, so each deploy would exchange them again.
+    private string Typed(string name, string type, string old = null, string gate = null) =>
+        $"{{ \"Name\": \"{N(name)}\"{(old == null ? "" : $", \"OldName\": \"{N(old)}\"")}{(gate == null ? "" : $", \"ShouldApplyExpression\": \"{gate}\"")}, \"DataType\": \"{type}\", \"Nullable\": true }}";
+
+    private static string Gated(string table, string gate) => table.Insert(1, $" \"ShouldApplyExpression\": \"{gate}\",");
+
+    // Every column and value of the tables, so an added empty column shows too.
+    private string Everything() => string.Join("; ", new[] { "ro_a", "ro_b", "ro_c" }.Where(TableExists)
+        .Select(t => $"{t}: {TableRows(t)} {ColumnValues(t, "a", "b", "c", "x", "y")}"));
+
+    private void AssertRefused(params string[] names)
+    {
+        var before = Everything();
+        foreach (var whatIf in new[] { true, false })
+        {
+            var run = Deploy(whatIf: whatIf, expectSuccess: false, dropRemovedTables: true);
+            var said = string.Join("\n", run.Log.Where(l => l != null).Append(run.Failure?.Error));
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Failure, Is.Not.Null, $"refused, preview {whatIf}: {run.DescribeAudit()}");
+                Assert.That(Everything(), Is.EqualTo(before), "nothing is changed");
+                Assert.That(run.Audit.Where(r => r.Action is not "notChecked"), Is.Empty, run.DescribeAudit());
+                Assert.That(said, Does.Contain("circle").And.Contain("third name").And.Contain("take the OldName entries out"));
+                foreach (var name in names) Assert.That(said.Replace("[", "").Replace("]", "").Replace("`", ""), Does.Contain(name));
+            });
+        }
+    }
+
     [Test]
-    public void TwoNamesExchanged_ChangeNothing()
+    public void TwoTablesThatExchangeNames_AreRefused_AndKeepTheirValues()
     {
         WritePackage("");
-        Package(("ro_a", Table("ro_a", columns: [Column("a"), Column("b")])), ("ro_b", Table("ro_b", columns: [Column("a"), Column("b")])));
+        Package(("ro_a", Table("ro_a", columns: [Column("x")])), ("ro_b", Table("ro_b", columns: [Column("y")])));
         Deploy();
-        Exec($"INSERT INTO {Qualified("ro_a")} (id, a, b) VALUES (10, 1, 2)");
-        Exec($"INSERT INTO {Qualified("ro_b")} (id, a, b) VALUES (20, 3, 4)");
+        Exec($"INSERT INTO {Qualified("ro_a")} (id, x) VALUES (10, 1)");
+        Exec($"INSERT INTO {Qualified("ro_b")} (id, y) VALUES (20, 2)");
 
-        Package(("ro_a", Table("ro_a", "ro_b", [Column("a", "b"), Column("b", "a")])), ("ro_b", Table("ro_b", "ro_a", [Column("a", "b"), Column("b", "a")])));
-        var deploy = Deploy(dropRemovedTables: true);
+        Package(("ro_a", Table("ro_a", "ro_b", [Column("y")])), ("ro_b", Table("ro_b", "ro_a", [Column("x")])));
 
-        Assert.Multiple(() =>
-        {
-            Assert.That(Plan(deploy, false), Is.Empty);
-            Assert.That(TableRows("ro_a", "ro_b"), Is.EqualTo("ro_a=10 ro_b=20"));
-            Assert.That(ColumnValues("ro_a", "a", "b"), Is.EqualTo("a=1 b=2"));
-        });
+        AssertRefused("ro_a from ro_b", "ro_b from ro_a");
+    }
+
+    // The values of both convert, so each column would take the other's type and keep its own values, with nothing said.
+    [Test]
+    public void TwoColumnsThatExchangeNames_AreRefused_AndKeepTheirTypes()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", columns: [Typed("a", Integer), Typed("b", "VARCHAR(20)")])));
+        Deploy();
+        Exec($"INSERT INTO {Qualified("ro_a")} (id, a, b) VALUES (10, 11, '7')");
+
+        Package(("ro_a", Table("ro_a", columns: [Typed("a", "VARCHAR(20)", "b"), Typed("b", Integer, "a")])));
+
+        AssertRefused("ro_a.a from b", "ro_a.b from a");
+        var type = Convert.ToString(Scalar($"SELECT MAX(DATA_TYPE) FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_NAME = 'ro_a' AND COLUMN_NAME = 'a' AND TABLE_SCHEMA = '{(IsSqlServer ? "dbo" : IsPostgreSql ? "public" : MainDb)}'"));
+        Assert.That(type, Is.EqualTo(Integer).IgnoreCase);
+    }
+
+    [Test]
+    public void ThreeNamesInACircle_AreRefused()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a")), ("ro_b", Table("ro_b")), ("ro_c", Table("ro_c", columns: [Column("a"), Column("b"), Column("c")])));
+        Deploy();
+
+        Package(("ro_a", Table("ro_a", "ro_c")), ("ro_b", Table("ro_b", "ro_a")), ("ro_c", Table("ro_c", "ro_b")));
+        AssertRefused("ro_a from ro_c", "ro_b from ro_a", "ro_c from ro_b");
+
+        Package(("ro_a", Table("ro_a")), ("ro_b", Table("ro_b")), ("ro_c", Table("ro_c", columns: [Column("a", "c"), Column("b", "a"), Column("c", "b")])));
+        AssertRefused("ro_c.a from c", "ro_c.b from a", "ro_c.c from b");
+    }
+
+    // The first deploy would pass, and the second find both names there.
+    [Test]
+    public void ACircleOfNamesTheDatabaseDoesNotHave_IsRefusedToo()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", "ro_b", [Column("x")])), ("ro_b", Table("ro_b", "ro_a", [Column("y")])));
+        AssertRefused("ro_a from ro_b", "ro_b from ro_a");
+
+        Package(("ro_a", Table("ro_a", columns: [Column("a", "b"), Column("b", "a")])));
+        AssertRefused("ro_a.a from b", "ro_a.b from a");
+    }
+
+    // Renames that only lead into the circle, or a table whose own name is its OldName, are no part of it.
+    [Test]
+    public void OnlyTheNamesOfTheCircleAreNamed()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", "ro_b")), ("ro_b", Table("ro_b", "ro_a")), ("ro_c", Table("ro_c", "ro_a")), ("ro_d", Table("ro_d", "ro_c")), ("ro_child", Table("ro_child", "ro_child")));
+
+        var run = Deploy(whatIf: true, expectSuccess: false);
+
+        Assert.That(run.Failure?.Error + string.Join("\n", run.Log), Does.Contain("circle").And.Not.Contain("ro_c from").And.Not.Contain("ro_c] from").And.Not.Contain("ro_d from").And.Not.Contain("ro_d] from").And.Not.Contain("ro_child from").And.Not.Contain("ro_child] from"));
+    }
+
+    [Test]
+    public void ACircleThatAnExpressionOpens_IsDeployed()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", columns: [Typed("a", Integer)])));
+        Deploy();
+        Exec($"INSERT INTO {Qualified("ro_a")} (id, a) VALUES (10, 11)");
+
+        Package(("ro_a", Gated(Table("ro_a", "ro_b"), "1 = 0")), ("ro_b", Table("ro_b", "ro_a", [Typed("a", Integer, "b", "1 = 0"), Typed("b", Integer, "a")])));
+
+        PreviewDeployAndSettle(() => $"{TableRows("ro_a", "ro_b")} {(TableExists("ro_b") ? ColumnValues("ro_b", "a", "b") : ColumnValues("ro_a", "a", "b"))}", "ro_a=none ro_b=10 a=none b=11");
+    }
+
+    [Test]
+    public void TheWaysOutOfACircle_KeepEveryValue()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", columns: [Column("x")])), ("ro_b", Table("ro_b", columns: [Column("y")])));
+        Deploy();
+        Exec($"INSERT INTO {Qualified("ro_a")} (id, x) VALUES (10, 1)");
+        Exec($"INSERT INTO {Qualified("ro_b")} (id, y) VALUES (20, 2)");
+
+        Package(("ro_c", Table("ro_c", "ro_a", [Column("x")])), ("ro_b", Table("ro_b", columns: [Column("y")])));
+        Deploy(dropRemovedTables: true);
+        Package(("ro_a", Table("ro_a", "ro_b", [Column("y")])), ("ro_b", Table("ro_b", "ro_c", [Column("x")])));
+        PreviewDeployAndSettle(Everything, "ro_a: ro_a=20 a=none b=none c=none x=none y=2; ro_b: ro_b=10 a=none b=none c=none x=1 y=none");
+
+        // The names are right now. A package that still says they exchange is refused until the entries are out.
+        Package(("ro_a", Table("ro_a", "ro_b", [Column("y")])), ("ro_b", Table("ro_b", "ro_a", [Column("x")])));
+        AssertRefused("ro_a from ro_b", "ro_b from ro_a");
+        Package(("ro_a", Table("ro_a", columns: [Column("y")])), ("ro_b", Table("ro_b", columns: [Column("x")])));
+        PreviewDeployAndSettle(Everything, "ro_a: ro_a=20 a=none b=none c=none x=none y=2; ro_b: ro_b=10 a=none b=none c=none x=1 y=none");
+    }
+
+    [Test]
+    public void ACircle_EndsThePreviewAndTheDeployWithExitCode2()
+    {
+        WritePackage("");
+        Package(("ro_a", Table("ro_a", "ro_b")), ("ro_b", Table("ro_b", "ro_a")));
+        Assert.That((RunDrift("--WhatIf").ExitCode, RunDrift("").ExitCode), Is.EqualTo((2, 2)));
     }
 }

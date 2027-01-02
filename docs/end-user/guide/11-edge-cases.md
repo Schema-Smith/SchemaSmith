@@ -126,7 +126,7 @@ After the deployment succeeds and all environments have been updated, remove the
 }
 ```
 
-Leaving `OldName` in place after all environments have been renamed is harmless but unnecessary. Cleaning it up keeps your schema package tidy.
+Leaving `OldName` in place after all environments have been renamed is harmless but unnecessary, unless two names have swapped: entries that point at each other [are refused](../reference/table-json.md#renames-with-oldname). Cleaning it up keeps your schema package tidy.
 
 ### Renaming a table
 

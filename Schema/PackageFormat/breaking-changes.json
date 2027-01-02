@@ -203,6 +203,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "Tables or columns that take each other's names through `OldName` are refused",
+      "packageFormat": true,
+      "platforms": [ "SqlServer", "PostgreSQL", "MySQL", "MariaDb" ],
+      "where": "table",
+      "properties": [ "OldName" ],
+      "fingerprint": "Two or more tables of one schema, or columns of one table, whose OldName entries form a circle: A from B and B from A. Until 2027.1.0 no rename was made and the objects changed in place; from 2027.1.0 the deploy is refused, and --Validate reports SS-REN-001.",
+      "rewrite": "If the names are right already, delete the OldName entries. If they are still to change, rename one of them to a third name in a deploy of its own first."
+    },
+    {
+      "release": "Unreleased",
       "entry": "A table rebuild that would lose a check, foreign key, exclude constraint or statistics object the deploy keeps is refused",
       "packageFormat": false
     },

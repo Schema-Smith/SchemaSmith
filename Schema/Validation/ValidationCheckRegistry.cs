@@ -16,6 +16,7 @@ public static class ValidationCheckRegistry
     public static IReadOnlyList<ISchemaCheck> Default(LogHygieneOptions hygiene = null) => new List<ISchemaCheck>
     {
         new DuplicationCheck(),
+        new RenameCircleCheck(),
         new CoherenceCheck(),
         new TokenCheck(),
         new CustomPropertyTokenCheck(),
