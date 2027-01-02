@@ -161,6 +161,23 @@ public class NullKeyDeliveryTests : NullKeyDeliverySharedTests
         Exec("DROP COLLATION IF EXISTS public.nkd_ci CASCADE");
     }
 
+    // PostgreSQL before 17 has no MERGE for a table whose rules are switched off, so DataTongs writes other statements there.
+    [Test]
+    public void AScriptThatSwitchesRulesOff_IsReadForATimeWithAZone([Values("Json", "Xml")] string encoding, [Values("TIMESTAMP(0)", "TIMESTAMPTZ(0)")] string from)
+    {
+        WriteTimes(from);
+        Deploy();
+        var script = ScriptOfTimes("Insert/Update/Delete", encoding, asToken: true, disableRules: true);
+        WriteTimes("TIMESTAMP(0)");
+        DropTables();
+        Deploy();
+
+        var refused = from == "TIMESTAMP(0)";
+        foreach (var whatIf in new[] { true, false })
+            Assert.That(RunTimes(script, encoding, "+01:00", expectSuccess: !refused, whatIf).Log, Has.Some.Contains($"has a time with a{(refused ? "n offset" : " time zone")} in column 'at', in row 1."), $"preview: {whatIf}");
+        Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(refused ? 0 : 1));
+    }
+
     // DataTongs writes the offset for such a column, and the server turns the moment into the session's zone.
     [Test]
     public void AScriptFromATimestamptzColumn_WarnsWhereTheTargetHoldsNoZone([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding, [Values("+01:00", "+00:00", "Z")] string zone)

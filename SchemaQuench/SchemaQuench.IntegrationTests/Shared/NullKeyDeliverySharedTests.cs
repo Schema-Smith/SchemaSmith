@@ -903,7 +903,7 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
 
     // DataTongs writes no offset for such a column, so this is one that was written into the script. It is read with the source's type.
     [Test]
-    public void AScript_WithAnOffsetForATimeWithoutAZone_IsRefusedWhereTheServerWouldLeaveItOut([Values("Insert", "Insert/Update")] string mergeType, [Values("Json", "Xml")] string encoding)
+    public void AScript_WithAnOffsetForATimeWithoutAZone_IsRefusedWhereTheServerWouldLeaveItOut([Values("Insert", "Insert/Update", "Insert/Update/Delete")] string mergeType, [Values("Json", "Xml")] string encoding)
     {
         var isMySql = Platform.GetBasePlatform() == Platform.MySQL;
         foreach (var type in Platform.GetBasePlatform() switch { Platform.SqlServer => ["DATETIME2(0)"], Platform.PostgreSQL => ["TIMESTAMP(0)"], _ => new[] { "DATETIME", "TIMESTAMP" } })
@@ -911,17 +911,18 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
             DropTables();
             WriteTimes(type);
             Deploy();
-            var script = ScriptOfTimes(mergeType, encoding);
+            // DataTongs writes the data as a token unless it is told not to. It has none for Xml on MySQL.
+            var script = ScriptOfTimes(mergeType, encoding, asToken: mergeType == "Insert/Update/Delete" && !(isMySql && encoding == "Xml"));
 
             var refused = !(encoding == "Xml" && Platform == Platform.SqlServer) && !(Platform == Platform.MySQL && Count("SELECT SUBSTRING_INDEX(VERSION(), '.', 1) * 10000 + SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 2), '.', -1) * 100 + SUBSTRING_INDEX(SUBSTRING_INDEX(SUBSTRING_INDEX(VERSION(), '.', 3), '.', -1), '-', 1)") >= 80019);
             foreach (var whatIf in new[] { true, false })
             {
-                var log = string.Join("\n", RunScript(script.Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00+01:00"), expectSuccess: !refused, whatIf).Log);
+                var log = string.Join("\n", RunTimes(script, encoding, "+01:00", expectSuccess: !refused, whatIf).Log);
                 Assert.That(log, refused ? Does.Contain("has a time with an offset in column 'at', in row 1. The script reads it as a type that holds no time zone, and this server would leave out the offset of '2026-12-31T10:00:00+01:00'. Take the offset off the value. No row was changed.")
                     : Does.Not.Contain("has a time with an offset"), $"{type}, preview: {whatIf}");
             }
             Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")}"), Is.EqualTo(refused ? 0 : 1), type);
-            if (refused) RunScript(script.Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + (isMySql ? "" : "+00:00")));
+            if (refused) RunTimes(script, encoding, isMySql ? "" : "+00:00");
             if (!isMySql) Assert.That(Count($"SELECT COUNT(*) FROM {Table("t")} WHERE at = '2026-12-31T{(refused ? "10" : "09")}:00:00'"), Is.EqualTo(1), type);
         }
     }
@@ -945,7 +946,8 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
 
     protected void WriteTimes(string type)
     {
-        WritePackageWith("", """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WritePackageWith(""", "ScriptTokens": { "t.tabledata": "<*File*>t.tabledata" } """, """{ "FolderPath": "After Scripts", "QuenchSlot": "After" }""", "After Scripts");
+        WriteFile("", "t.tabledata", "[]");
         WriteFile("Tables", "t.json", $$"""
             { {{Identity("t")}}, "Columns": [ { "Name": "code", "DataType": "INT", "Nullable": false }, { "Name": "at", "DataType": "{{type}}", "Nullable": true } ],
               "Indexes": [ { "Name": "{{PrimaryKey("t")}}", "PrimaryKey": true, "Unique": true, "IndexColumns": "code" } ] }
@@ -953,11 +955,21 @@ public abstract class NullKeyDeliverySharedTests : ObjectScriptDeployFixture
     }
 
     /// <summary>As DataTongs writes it from the table as it is now.</summary>
-    protected string ScriptOfTimes(string mergeType, string encoding)
+    protected string ScriptOfTimes(string mergeType, string encoding, bool asToken = false, bool disableRules = false)
     {
         using var cmd = Connection.CreateCommand();
-        return MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", encoding == "Json" ? "[{\"code\":1,\"at\":\"2026-12-31T10:00:00\"}]" : "<rows><row><c n=\"code\">1</c><c n=\"at\">2026-12-31T10:00:00</c></row></rows>",
-            "code", mergeUpdate: mergeType == "Insert/Update", mergeDelete: false, disableTriggers: false, tokenizeScripts: false, mergeFilter: null, mySqlServerVersionNum: Platform.GetBasePlatform() == Platform.MySQL ? ServerVersionNum : 0, contentEncoding: encoding, contentFileToken: "t.tabledata");
+        var postgreSql = Platform.GetBasePlatform() == Platform.PostgreSQL ? (int)Count("SELECT current_setting('server_version_num')::int / 10000") : 0;
+        return MergeScriptHelper.BuildMergeScript(Platform, cmd, SchemaOrDb, Prefix + "t", RowsOfTimes(encoding, "2026-12-31T10:00:00"),
+            "code", mergeUpdate: mergeType != "Insert", mergeDelete: mergeType.EndsWith("Delete"), disableTriggers: false, tokenizeScripts: asToken, mergeFilter: null, disableRules: disableRules, pgServerVersionNum: postgreSql, mySqlServerVersionNum: Platform.GetBasePlatform() == Platform.MySQL ? ServerVersionNum : 0, contentEncoding: encoding, contentFileToken: "t.tabledata");
+    }
+
+    private static string RowsOfTimes(string encoding, string time) => encoding == "Json" ? $"[{{\"code\":1,\"at\":\"{time}\"}}]" : $"<rows><row><c n=\"code\">1</c><c n=\"at\">{time}</c></row></rows>";
+
+    /// <summary>Runs the script with the zone at the end of its time, wherever the script holds its data.</summary>
+    protected DeployResult RunTimes(string script, string encoding, string zone, bool expectSuccess = true, bool whatIf = false)
+    {
+        WriteFile("", "t.tabledata", RowsOfTimes(encoding, "2026-12-31T10:00:00" + zone));
+        return RunScript(script.Contains("{{t.tabledata}}") ? script : script.Edited("2026-12-31T10:00:00", "2026-12-31T10:00:00" + zone), expectSuccess, whatIf);
     }
 
     protected DeployResult RunScript(string script, bool expectSuccess = true, bool whatIf = false)
