@@ -27,6 +27,7 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
    p_SchemaName VARCHAR(256),
    p_DropViewsRemovedFromProduct BOOLEAN,
    p_DropIndexesRemovedFromProduct BOOLEAN,
+   p_DropUnknownIndexes BOOLEAN,
    p_CaptureWouldDrop BOOLEAN,
    -- The views the product's other templates declare in this database, a JSON array of { "s": schema, "n": view }.
    p_ViewsDeclaredElsewhere TEXT)
@@ -40,6 +41,10 @@ DECLARE
   view_json TEXT = CASE WHEN LEFT(p_ViewDefinitions, 1) = '[' THEN p_ViewDefinitions ELSE '[' || p_ViewDefinitions || ']' END;
   sql_script TEXT = '';
   preserved RECORD;
+  kept RECORD;
+  v_path TEXT = current_setting('search_path');
+  v_tablespace TEXT = current_setting('default_tablespace');
+  v_lost TEXT[];
   missing_tablespaces TEXT;
 BEGIN
   -- Parse materialized view definitions into temp tables
@@ -201,16 +206,60 @@ BEGIN
     SELECT d.schemaname, d.matviewname, "SchemaSmith"."CapturePermissions"(d.schemaname, d.matviewname, 'MATERIALIZED VIEW') AS script
       FROM temp_mv_to_drop d;
 
-  -- An index the package does not declare does not come back with its view, so the summary names it.
+  -- The live indexes of the declared views that the package does not declare. One this product made (ProductOwnership) goes by
+  -- DropIndexesRemovedFromProduct, one recorded for another product stays, any other goes by DropUnknownIndexes. Read with search_path = pg_catalog, so that every name
+  -- outside it is written with its schema.
+  PERFORM set_config('search_path', 'pg_catalog', TRUE);
+  DROP TABLE IF EXISTS pg_temp.temp_mv_undeclared;
+  CREATE TEMPORARY TABLE temp_mv_undeclared AS
+    SELECT t."Schema" AS "ViewSchema", t."Name" AS "ViewName", i.relname::TEXT AS "Name", i.oid AS "IndexOid", c.oid AS "ViewOid",
+           EXISTS (SELECT 1 FROM pg_temp.temp_mv_to_drop d WHERE d.schemaname = t."Schema" AND d.matviewname = t."Name") AS "Rebuilt",
+           CASE WHEN po."ProductName" IS NULL THEN p_DropUnknownIndexes
+                WHEN po."ProductName" = p_ProductName THEN p_DropIndexesRemovedFromProduct ELSE FALSE END AS "Goes",
+           COALESCE(ts.spcname, '')::TEXT AS "Tablespace",
+           pg_get_indexdef(i.oid) || ';' ||
+             COALESCE(CHR(10) || 'COMMENT ON INDEX ' || quote_ident(n.nspname) || '.' || quote_ident(i.relname) || ' IS ' || quote_literal(obj_description(i.oid, 'pg_class')) || ';', '') ||
+             CASE WHEN idx.indisclustered THEN CHR(10) || 'ALTER MATERIALIZED VIEW ' || quote_ident(n.nspname) || '.' || quote_ident(c.relname) || ' CLUSTER ON ' || quote_ident(i.relname) || ';' ELSE '' END AS "CreateSql"
+      FROM pg_temp.temp_materialized_views t
+      JOIN pg_namespace n ON n.nspname = t."Schema"
+      JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = t."Name" AND c.relkind = 'm'
+      JOIN pg_index idx ON idx.indrelid = c.oid
+      JOIN pg_class i ON i.oid = idx.indexrelid
+      LEFT JOIN pg_tablespace ts ON ts.oid = i.reltablespace
+      LEFT JOIN "SchemaSmith"."ProductOwnership" po ON po."Schema" = t."Schema" AND po."TableName" = t."Name" AND po."IndexName" = i.relname
+     WHERE NOT EXISTS (SELECT 1 FROM pg_temp.temp_mv_indexes x WHERE x."ViewSchema" = t."Schema" AND x."ViewName" = t."Name" AND x."Name" = i.relname);
+  PERFORM set_config('search_path', v_path, TRUE);
+
   INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
-  SELECT pg_backend_pid(), 'index', d.schemaname || '.' || d.matviewname || '.' || i.relname, CASE WHEN p_WhatIf THEN 'wouldDrop' ELSE 'dropped' END
-    FROM temp_mv_to_drop d
-    JOIN temp_materialized_views t ON t."Schema" = d.schemaname AND t."Name" = d.matviewname
-    JOIN pg_namespace n ON n.nspname = d.schemaname
-    JOIN pg_class c ON c.relnamespace = n.oid AND c.relname = d.matviewname AND c.relkind = 'm'
-    JOIN pg_index idx ON idx.indrelid = c.oid
-    JOIN pg_class i ON i.oid = idx.indexrelid
-   WHERE NOT EXISTS (SELECT 1 FROM temp_mv_indexes x WHERE x."ViewSchema" = d.schemaname AND x."ViewName" = d.matviewname AND x."Name" = i.relname);
+  SELECT pg_backend_pid(), 'index', "ViewSchema" || '.' || "ViewName" || '.' || "Name", CASE WHEN p_WhatIf THEN 'wouldDrop' ELSE 'dropped' END
+    FROM temp_mv_undeclared WHERE "Rebuilt" AND "Goes";
+
+  -- A kept index on a column the new definition does not return cannot be made again. The deploy finds out by trying; a
+  -- preview looks at the columns of a scratch copy, always rolled back.
+  IF p_WhatIf THEN
+    FOR kept IN SELECT DISTINCT u."ViewSchema", u."ViewName", u."ViewOid", t."Definition"
+                  FROM temp_mv_undeclared u JOIN temp_materialized_views t ON t."Schema" = u."ViewSchema" AND t."Name" = u."ViewName"
+                 WHERE u."Rebuilt" AND NOT u."Goes" LOOP
+      v_lost := NULL;
+      BEGIN
+        EXECUTE 'CREATE TEMPORARY TABLE schemasmith_probe AS ' || RTRIM(RTRIM(kept."Definition"), ';') || ' WITH NO DATA';
+        v_lost := ARRAY(SELECT DISTINCT u."Name"
+                          FROM temp_mv_undeclared u
+                          JOIN pg_depend dep ON dep.classid = 'pg_class'::regclass AND dep.objid = u."IndexOid"
+                                            AND dep.refclassid = 'pg_class'::regclass AND dep.refobjid = u."ViewOid" AND dep.refobjsubid > 0
+                          JOIN pg_attribute a ON a.attrelid = dep.refobjid AND a.attnum = dep.refobjsubid
+                         WHERE u."ViewOid" = kept."ViewOid" AND NOT u."Goes"
+                           AND NOT EXISTS (SELECT 1 FROM pg_attribute x
+                                            WHERE x.attrelid = 'pg_temp.schemasmith_probe'::regclass AND x.attnum > 0 AND x.attname = a.attname));
+        RAISE EXCEPTION USING ERRCODE = 'SSPRB';
+      EXCEPTION
+        WHEN SQLSTATE 'SSPRB' THEN NULL;
+        WHEN OTHERS THEN v_lost := NULL;
+      END;
+      INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+        SELECT pg_backend_pid(), 'index', kept."ViewSchema" || '.' || kept."ViewName" || '.' || l.name, 'wouldDrop' FROM UNNEST(v_lost) AS l(name);
+    END LOOP;
+  END IF;
 
   sql_script = '';
   SELECT STRING_AGG('DROP INDEX IF EXISTS ' || "SchemaSmith"."QuoteName"(n.nspname) || '.' || "SchemaSmith"."QuoteName"(i.relname) || ';', CHR(10))
@@ -279,6 +328,30 @@ BEGIN
   DROP TABLE IF EXISTS temp_mv_preserved;
   DROP TABLE IF EXISTS temp_mv_to_drop;
 
+  -- The kept indexes that went with their view come back as they were.
+  FOR kept IN SELECT * FROM temp_mv_undeclared WHERE "Rebuilt" AND NOT "Goes" ORDER BY "ViewSchema", "ViewName", "IndexOid" LOOP
+    CONTINUE WHEN p_WhatIf AND EXISTS (SELECT 1 FROM "SchemaSmith"."ChangeAudit" a
+                                        WHERE a."SessionId" = pg_backend_pid() AND a."ActionType" = 'wouldDrop' AND a."ObjectType" = 'index'
+                                          AND a."ObjectName" = kept."ViewSchema" || '.' || kept."ViewName" || '.' || kept."Name");
+    RAISE NOTICE '  Making index %.%.%, which the package does not declare, again', kept."ViewSchema", kept."ViewName", kept."Name";
+    IF p_WhatIf THEN
+      CALL "SchemaSmith"."ExecuteOrDebug"(kept."CreateSql", TRUE);
+      CONTINUE;
+    END IF;
+    BEGIN
+      PERFORM set_config('default_tablespace', kept."Tablespace", TRUE);
+      EXECUTE kept."CreateSql";
+    EXCEPTION
+      WHEN serialization_failure OR deadlock_detected THEN RAISE;
+      WHEN OTHERS THEN
+        RAISE WARNING '  WARNING: Index %.%.% could not be made again after its view changed, and is gone: %. It was: %',
+          kept."ViewSchema", kept."ViewName", kept."Name", SQLERRM, kept."CreateSql";
+        INSERT INTO "SchemaSmith"."ChangeAudit" ("SessionId", "ObjectType", "ObjectName", "ActionType")
+          VALUES (pg_backend_pid(), 'index', kept."ViewSchema" || '.' || kept."ViewName" || '.' || kept."Name", 'dropped');
+    END;
+    PERFORM set_config('default_tablespace', v_tablespace, TRUE);
+  END LOOP;
+
   -- #242: record what each body was applied with, after the create pass, so a view created moments ago is
   -- recorded on this run rather than rebuilding once more on the next.
   IF NOT p_WhatIf THEN
@@ -334,7 +407,8 @@ BEGIN
   IF p_WhatIf THEN CALL "SchemaSmith"."RecordWouldChanges"(sql_script); END IF;
 
   -- Handle indexes
-  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor, p_DropIndexesRemovedFromProduct, p_CaptureWouldDrop);
+  CALL "SchemaSmith"."MissingMaterializedViewIndexesQuench"(p_WhatIf, p_UpdateFillFactor, p_CaptureWouldDrop);
+  DROP TABLE IF EXISTS temp_mv_undeclared;
 
   -- Each declared index's description, by the same rules, once the index exists.
   RAISE NOTICE 'Fixup Materialized View Index Descriptions';
@@ -369,5 +443,5 @@ CREATE OR REPLACE PROCEDURE "SchemaSmith"."MaterializedViewQuench"
   SET jit = 'off'
 AS $$
 BEGIN
-  CALL "SchemaSmith"."MaterializedViewQuench"(p_ProductName, p_ViewDefinitions, p_WhatIf, p_UpdateFillFactor, p_TemplateName, p_SchemaName, TRUE, TRUE, FALSE, NULL);
+  CALL "SchemaSmith"."MaterializedViewQuench"(p_ProductName, p_ViewDefinitions, p_WhatIf, p_UpdateFillFactor, p_TemplateName, p_SchemaName, TRUE, TRUE, FALSE, FALSE, NULL);
 END $$;

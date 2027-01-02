@@ -192,7 +192,7 @@ Terms are in alphabetical order. A term in `code font` is a setting, switch or p
 
 ## U
 
-**Unknown index** -- An index on a declared table that the package does not declare and that carries no ownership mark -- one made by hand or by another tool. It is left alone unless `DropUnknownIndexes` is on, and that is off by default. See [DropUnknownIndexes](configuration.md#dropunknownindexes).
+**Unknown index** -- An index on a declared table, indexed view or materialized view that the package does not declare and that carries no ownership mark -- one made by hand or by another tool. It is left alone unless `DropUnknownIndexes` is on, and that is off by default. See [DropUnknownIndexes](configuration.md#dropunknownindexes).
 
 ## V
 

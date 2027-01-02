@@ -945,7 +945,7 @@ On PostgreSQL, `KindleStamp`, `ScriptStamp` and `ProductOwnership` have no prima
 > EXEC sys.sp_executesql @sql;
 > DROP SCHEMA SchemaSmith;
 > ```
-> What stays behind: the `ProductName` and `PreventDrop` extended properties on your tables, the `ProductName` property on your indexes and the `SchemaSmith_Product` and `SchemaSmith_Template` properties on your indexed views -- the ownership marks. They are harmless, and `sys.sp_dropextendedproperty` removes them object by object.
+> What stays behind: the `ProductName` and `PreventDrop` extended properties on your tables, the `ProductName` property on your indexes, an indexed view's included, and the `SchemaSmith_Product` and `SchemaSmith_Template` properties on your indexed views -- the ownership marks. They are harmless, and `sys.sp_dropextendedproperty` removes them object by object.
 
 > **PostgreSQL:** one statement, because every object is in the schema and `CASCADE` follows the dependencies. It also drops the recyclebin hooks and any table they keep in that schema.
 > ```sql
@@ -1846,7 +1846,7 @@ preceded by one line per table: `Table [dbo].[Orders] owned by different product
 |---|---|
 | `DropTablesRemovedFromProduct` | A table recorded for this product's exact name that no template of the product declares in that database. A table owned by another product, or by nobody, is never a candidate. |
 | `DropIndexesRemovedFromProduct` | An index recorded for this product's exact name, on a declared table, that the package no longer declares. |
-| [`DropUnknownIndexes`](configuration.md#dropunknownindexes) | An index on a declared table that the package does not declare and this product does not own -- one made by hand or by another tool. An index this product owns that the package removed is `DropIndexesRemovedFromProduct`'s, so a table that turns that off keeps it. Off by default, because nothing in the package could put it back. |
+| [`DropUnknownIndexes`](configuration.md#dropunknownindexes) | An index on a declared table or view that the package does not declare and this product does not own -- one made by hand or by another tool. An index this product owns that the package removed is `DropIndexesRemovedFromProduct`'s, so a table that turns that off keeps it. Off by default, because nothing in the package could put it back. |
 | [`PreventDrop`](configuration.md#preventdrop) | The marker stored with the ownership mark, read even after the table has left the package. |
 | [`ShouldApplyExpression`](#a-gate-that-turns-off-an-existing-object) | A gate that is false makes an owned object "not declared", and the controls above treat it as removed. |
 

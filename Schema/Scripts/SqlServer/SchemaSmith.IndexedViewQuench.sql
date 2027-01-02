@@ -23,7 +23,8 @@ CREATE PROCEDURE [SchemaSmith].[IndexedViewQuench]
     @DropIndexesRemovedFromProduct BIT = 1,
     @CaptureWouldDrop BIT = 0,
     -- The views the product's other templates declare in this database, <t s="schema" n="view"/> each.
-    @ViewsDeclaredElsewhere XML = NULL
+    @ViewsDeclaredElsewhere XML = NULL,
+    @DropUnknownIndexes BIT = 0
 AS
 BEGIN
     SET NOCOUNT ON;
@@ -309,6 +310,16 @@ BEGIN
     DECLARE view_cursor CURSOR LOCAL FAST_FORWARD FOR
         SELECT v.ViewSchema, v.ViewName, v.Definition, v.IndexJson, v.VariantName, v.Description FROM @Views v;
 
+    -- The live indexes of the view in hand that the package does not declare. One this product made ([ProductName] on it) goes
+    -- by DropIndexesRemovedFromProduct, one that names another product stays, any other goes by DropUnknownIndexes.
+    IF OBJECT_ID('tempdb..#UndeclaredIndexes') IS NOT NULL DROP TABLE #UndeclaredIndexes;
+    CREATE TABLE #UndeclaredIndexes ([IndexId] INT NOT NULL, [Name] SYSNAME COLLATE DATABASE_DEFAULT NOT NULL, [IsClustered] BIT NOT NULL, [Goes] BIT NOT NULL,
+                                     [Lost] BIT NOT NULL DEFAULT 0, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL);
+    IF OBJECT_ID('tempdb..#LiveIndexScripts') IS NOT NULL DROP TABLE #LiveIndexScripts;
+    CREATE TABLE #LiveIndexScripts ([ObjectId] INT NOT NULL, [IndexId] INT NOT NULL, [TargetTable] NVARCHAR(600) COLLATE DATABASE_DEFAULT NULL, [Online] BIT NOT NULL,
+                                    [BesideTable] BIT NOT NULL DEFAULT 0, [CreateSql] NVARCHAR(MAX) COLLATE DATABASE_DEFAULT NULL);
+    DECLARE @keptName SYSNAME, @keptSql NVARCHAR(MAX), @attempt INT, @allIndexesGo BIT;
+
     OPEN view_cursor;
     FETCH NEXT FROM view_cursor INTO @ivSchema, @ivName, @defn, @indexJson, @variantName, @description;
     WHILE @@FETCH_STATUS = 0
@@ -316,6 +327,9 @@ BEGIN
         SET @needsRecreate = 0;
         SET @needsIndexUpdate = 0;
         SET @ivIndexesChanged = 0;
+        SET @allIndexesGo = 0;
+        DELETE FROM #UndeclaredIndexes;
+        DELETE FROM #LiveIndexScripts;
         SET @preserveSql = NULL;
         SET @ivQualified = QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName);
         SET @existingObjectId = NULL;
@@ -327,6 +341,25 @@ BEGIN
 
         IF @existingObjectId IS NOT NULL
         BEGIN
+            INSERT INTO #UndeclaredIndexes ([IndexId], [Name], [IsClustered], [Goes])
+            SELECT i.index_id, i.name, CASE WHEN i.type = 1 THEN 1 ELSE 0 END,
+                   CASE WHEN ep.name IS NULL THEN @DropUnknownIndexes
+                        WHEN CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) = CAST(@ProductName AS VARBINARY(400)) THEN @DropIndexesRemovedFromProduct
+                        ELSE 0 END
+            FROM sys.indexes i
+            LEFT JOIN sys.extended_properties ep ON ep.class = 7 AND ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = 'ProductName'
+            WHERE i.object_id = @existingObjectId AND i.type > 0
+            AND NOT EXISTS (SELECT 1 FROM OPENJSON(@indexJson) idx
+                                 WHERE [SchemaSmith].[fn_StripBracketWrapping](JSON_VALUE(idx.value, '$.Name')) = i.name COLLATE DATABASE_DEFAULT);
+            -- Another clustered index takes its place.
+            UPDATE #UndeclaredIndexes SET [Goes] = 1 WHERE [IsClustered] = 1;
+            IF EXISTS (SELECT 1 FROM #UndeclaredIndexes WHERE [Goes] = 0)
+            BEGIN
+                INSERT INTO #LiveIndexScripts ([ObjectId], [IndexId], [Online]) SELECT @existingObjectId, [IndexId], 0 FROM #UndeclaredIndexes WHERE [Goes] = 0;
+                EXEC SchemaSmith.ScriptLiveIndexes;
+                UPDATE u SET [CreateSql] = s.[CreateSql] FROM #UndeclaredIndexes u JOIN #LiveIndexScripts s ON s.[IndexId] = u.[IndexId];
+            END;
+
             -- Compare definitions (blanks and case count only inside a string, and case in names where the database tells it apart)
             DECLARE @normNew NVARCHAR(MAX) = SchemaSmith.fn_FoldOutsideStrings(@defn);
             -- Extract SELECT from existing full definition
@@ -349,17 +382,25 @@ BEGIN
             IF @normNew COLLATE Latin1_General_BIN2 != @normExisting COLLATE Latin1_General_BIN2
             BEGIN
                 SET @needsRecreate = 1;
+                SET @allIndexesGo = 1;
                 -- Drop existing: nonclustered → clustered → view
                 SET @msg = N'Definition changed for indexed view ' + @ivSchema + N'.' + @ivName + N' — dropping for recreation';
                 EXEC [SchemaSmith].[PrintWithNoWait] @msg;
 
-                -- An index the package does not declare does not come back with the view, so the summary names it.
                 INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(i.name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
-                FROM sys.indexes i
-                WHERE i.object_id = @existingObjectId AND i.type > 0
-                AND NOT EXISTS (SELECT 1 FROM OPENJSON(@indexJson) idx
-                                     WHERE [SchemaSmith].[fn_StripBracketWrapping](JSON_VALUE(idx.value, '$.Name')) = i.name COLLATE DATABASE_DEFAULT);
+                SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME([Name]), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                FROM #UndeclaredIndexes WHERE [Goes] = 1;
+
+                -- A kept index on a column the new definition does not return cannot be made again. The deploy finds out by
+                -- trying; a preview asks the engine for the columns (SQL Server 2012).
+                IF @WhatIf = 1 AND SchemaSmith.fn_ServerMajorVersion() >= 11
+                    EXEC sp_executesql N'SELECT [name] INTO #ViewColumns FROM sys.dm_exec_describe_first_result_set(@d, NULL, 0) WHERE [name] IS NOT NULL;
+                        IF EXISTS (SELECT 1 FROM #ViewColumns)
+                            UPDATE u SET [Lost] = 1 FROM #UndeclaredIndexes u
+                             WHERE EXISTS (SELECT 1 FROM sys.index_columns ic
+                                            WHERE ic.object_id = @o AND ic.index_id = u.[IndexId]
+                                              AND NOT EXISTS (SELECT 1 FROM #ViewColumns c WHERE c.[name] COLLATE DATABASE_DEFAULT = COL_NAME(ic.object_id, ic.column_id) COLLATE DATABASE_DEFAULT))',
+                        N'@d NVARCHAR(MAX), @o INT', @d = @defn, @o = @existingObjectId;
 
                 SELECT @ncDropSql = STRING_AGG('DROP INDEX ' + QUOTENAME(i.name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName), '; ')
                 FROM sys.indexes i WHERE i.object_id = @existingObjectId AND i.type > 1;
@@ -549,12 +590,11 @@ BEGIN
                     SET @msg = N'Clustered index changed on ' + @ivSchema + N'.' + @ivName + N' — dropping all indexes for recreation';
                     EXEC [SchemaSmith].[PrintWithNoWait] @msg;
                     SET @ivIndexesChanged = 1;
+                    SET @allIndexesGo = 1;
 
-                    -- Only the declared ones are created again.
                     INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                    SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
-                    FROM @ExistingIdx e
-                    WHERE NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                    SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME([Name]), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                    FROM #UndeclaredIndexes WHERE [Goes] = 1;
 
                     SET @ncDropSql = NULL;
                     SELECT @ncDropSql = STRING_AGG('DROP INDEX ' + QUOTENAME(i.name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName), '; ')
@@ -592,34 +632,19 @@ BEGIN
                         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @dropSql ELSE EXEC sp_executesql @dropSql;
                     END;
 
-                    -- Drop removed nonclustered indexes (in DB but not in spec), unless DropIndexesRemovedFromProduct is off;
-                    -- then keep them, and list them under PreventDrop
-                    IF @DropIndexesRemovedFromProduct = 0
-                    BEGIN
-                        IF @CaptureWouldDrop = 1
-                            INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                            SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), 'dropSuppressed'
-                            FROM @ExistingIdx e
-                            WHERE e.IsClustered = 0
-                            AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
-                        DELETE e FROM @ExistingIdx e
-                        WHERE e.IsClustered = 0
-                        AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
-                    END;
+                    -- Drop the nonclustered indexes the package does not declare and the settings let go
                     SET @dropSql = NULL;
                     SELECT @dropSql = STRING_AGG(
                         'DROP INDEX ' + QUOTENAME(e.Name) + ' ON ' + QUOTENAME(@ivSchema) + '.' + QUOTENAME(@ivName), '; ')
-                    FROM @ExistingIdx e
-                    WHERE e.IsClustered = 0
-                    AND NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                    FROM #UndeclaredIndexes e
+                    WHERE e.[Goes] = 1;
                     IF @dropSql IS NOT NULL
                     BEGIN
                         SET @msg = N'Dropping removed nonclustered indexes on ' + @ivSchema + N'.' + @ivName;
                         EXEC [SchemaSmith].[PrintWithNoWait] @msg;
                         INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
-                        SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME(e.Name), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
-                        FROM @ExistingIdx e
-                        WHERE NOT EXISTS (SELECT 1 FROM @DesiredIdx d WHERE d.Name = e.Name);
+                        SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME([Name]), CASE WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+                        FROM #UndeclaredIndexes WHERE [Goes] = 1;
                         SET @ivIndexesChanged = 1;
                         IF @WhatIf = 1 EXEC [SchemaSmith].[PrintWithNoWait] @dropSql ELSE EXEC sp_executesql @dropSql;
                     END;
@@ -673,6 +698,56 @@ BEGIN
                 EXEC [SchemaSmith].[PrintWithNoWait] @createIdxSql;
                 IF @WhatIf = 0 EXEC sp_executesql @createIdxSql;
                 SET @ivIndexesChanged = 1;
+            END;
+
+            -- The kept indexes that went with the view or its clustered index come back as they were.
+            DECLARE kept_cursor CURSOR LOCAL STATIC FOR
+                SELECT [Name], [CreateSql] FROM #UndeclaredIndexes WHERE @allIndexesGo = 1 AND [Goes] = 0 AND [Lost] = 0 ORDER BY [IndexId];
+            OPEN kept_cursor;
+            FETCH NEXT FROM kept_cursor INTO @keptName, @keptSql;
+            WHILE @@FETCH_STATUS = 0
+            BEGIN
+                SET @msg = N'Making index ' + @ivSchema + N'.' + @ivName + N'.' + @keptName + N', which the package does not declare, again:' + CHAR(13) + CHAR(10) + @keptSql;
+                EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+                SET @attempt = CASE WHEN @WhatIf = 1 THEN 0 ELSE 3 END;
+                WHILE @attempt > 0
+                BEGIN
+                    BEGIN TRY
+                        EXEC sp_executesql @keptSql;
+                        SET @attempt = 0;
+                    END TRY
+                    BEGIN CATCH
+                        -- A deadlock (1205) is tried again.
+                        SET @attempt = CASE WHEN ERROR_NUMBER() = 1205 THEN @attempt - 1 ELSE 0 END;
+                        IF @attempt = 0
+                        BEGIN
+                            SET @msg = N'  WARNING: Index ' + @ivSchema + N'.' + @ivName + N'.' + @keptName + N' could not be made again after its view changed, and is gone: ' + ERROR_MESSAGE();
+                            EXEC [SchemaSmith].[PrintWithNoWait] @msg;
+                            UPDATE #UndeclaredIndexes SET [Lost] = 1 WHERE [Name] = @keptName;
+                        END;
+                    END CATCH;
+                END;
+                FETCH NEXT FROM kept_cursor INTO @keptName, @keptSql;
+            END;
+            CLOSE kept_cursor;
+            DEALLOCATE kept_cursor;
+            INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+            SELECT @@SPID, 'index', @ivSchema + '.' + @ivName + '.' + QUOTENAME([Name]),
+                   CASE WHEN [Lost] = 0 THEN 'dropSuppressed' WHEN @WhatIf = 1 THEN 'wouldDrop' ELSE 'dropped' END
+            FROM #UndeclaredIndexes WHERE [Goes] = 0 AND ([Lost] = 1 OR @CaptureWouldDrop = 1);
+
+            -- Record the declared ones as this product's.
+            IF @WhatIf = 0
+            BEGIN
+                SET @sql = (SELECT 'EXEC ' + CASE WHEN ep.name IS NULL THEN 'sp_addextendedproperty' ELSE 'sp_updateextendedproperty' END + ' N''ProductName'', N''' + REPLACE(@ProductName, '''', '''''') +
+                                   ''', N''SCHEMA'', N''' + REPLACE(@ivSchema, '''', '''''') + ''', N''VIEW'', N''' + REPLACE(@ivName, '''', '''''') + ''', N''INDEX'', N''' + REPLACE(i.name, '''', '''''') + ''';'
+                              FROM sys.indexes i
+                              LEFT JOIN sys.extended_properties ep ON ep.class = 7 AND ep.major_id = i.object_id AND ep.minor_id = i.index_id AND ep.name = 'ProductName'
+                             WHERE i.object_id = OBJECT_ID(@ivQualified) AND i.type > 0
+                               AND NOT EXISTS (SELECT 1 FROM #UndeclaredIndexes u WHERE u.[Name] = i.name COLLATE DATABASE_DEFAULT)
+                               AND (ep.name IS NULL OR CAST(CAST(ep.value AS NVARCHAR(200)) AS VARBINARY(400)) <> CAST(@ProductName AS VARBINARY(400)))
+                               FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)');
+                IF @sql IS NOT NULL EXEC sp_executesql @sql;
             END;
             IF @needsIndexUpdate = 1 AND @ivIndexesChanged = 1
                 INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType) VALUES (@@SPID, 'indexedView', @ivSchema + '.' + @ivName, CASE WHEN @WhatIf = 1 THEN 'wouldModify' ELSE 'modified' END);

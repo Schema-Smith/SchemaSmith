@@ -198,6 +198,11 @@
     },
     {
       "release": "Unreleased",
+      "entry": "SQL Server and PostgreSQL: an index made by hand on a declared indexed or materialized view stays",
+      "packageFormat": false
+    },
+    {
+      "release": "Unreleased",
       "entry": "A table rebuild that would lose a check, foreign key, exclude constraint or statistics object the deploy keeps is refused",
       "packageFormat": false
     },

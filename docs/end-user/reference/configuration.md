@@ -912,6 +912,8 @@ The value must be `true` or `false`. Anything else (`yes`, `1`, a typo) stops th
 
 A full-text index the package no longer declares is kept, with one limit: if the same deploy changes a column the index covers, or the unique index it is keyed on, SQL Server will not make the change under it, so the full-text index is dropped, and the package has nothing to create it from again. The log and the summary list that drop.
 
+An index that is kept on an indexed or materialized view still goes with a deploy that changes the view so that it no longer returns a column of the index. A warning and the summary name it.
+
 **A row-level security policy (PostgreSQL) that is kept goes on deciding who can see which rows.** The deploy names each policy the package does not declare in a warning, which counts under `--ExitNonZeroOnWarning`. Declare it, or drop it by hand. See [Row-Level Security Policies](table-json.md#row-level-security-policies-postgresql).
 
 **How it relates to the other controls.** Three layers, narrowest-winning intent:
@@ -1683,7 +1685,7 @@ Controls whether SchemaQuench drops an **indexed view (SQL Server)** or **materi
 | Product | `DropViewsRemovedFromProduct` in `Product.json` — **SQL Server and PostgreSQL packages only** | (inherit) |
 | Template | `DropViewsRemovedFromProduct` in `Template.json` — **SQL Server and PostgreSQL packages only** | (inherit) |
 
-Same explicit-false-sticky semantics as the other drop-control flags. Only removal by absence is gated: a declared view whose definition changed is still dropped and created again. With the flag off, a view the template no longer declares stays, with its indexes and the permissions on it, and the log names it. An index removed from a view the template still declares follows [DropIndexesRemovedFromProduct](#dropindexesremovedfromproduct), as an index removed from a table does. A [SchemaShears](schemashears.md#drop-suppression) patch sets this flag `false` unless `--AllowDrops` names `Views`, and [`PreventDrop`](#preventdrop) turns it off for the whole run.
+Same explicit-false-sticky semantics as the other drop-control flags. Only removal by absence is gated: a declared view whose definition changed is still dropped and created again. With the flag off, a view the template no longer declares stays, with its indexes and the permissions on it, and the log names it. An index removed from a view the template still declares follows [DropIndexesRemovedFromProduct](#dropindexesremovedfromproduct), as an index removed from a table does, and one made by hand follows [DropUnknownIndexes](#dropunknownindexes). A [SchemaShears](schemashears.md#drop-suppression) patch sets this flag `false` unless `--AllowDrops` names `Views`, and [`PreventDrop`](#preventdrop) turns it off for the whole run.
 
 > **Note:** All tiers absent preserves existing behavior (default `true`).
 
@@ -1700,6 +1702,8 @@ Controls whether SchemaQuench drops indexes on managed tables that aren't define
 | Template | `DropUnknownIndexes` in `Template.json` | (inherit) |
 
 A `false` at any tier is sticky — it locks the effective value to `false` for all lower tiers and cannot be re-enabled by a more-specific setting. Absent inherits from the tier above. A `true` at a lower tier overrides an inherited `true` (or default `false`) but never an ancestor's explicit `false`.
+
+The indexes of a declared indexed view (SQL Server) or materialized view (PostgreSQL) follow the same two settings. When the view is dropped and created again because its definition changed, or an indexed view's clustered index changes, an index the settings keep is made again as it was. If the view no longer returns a column of it, the index is gone, and a warning and the deployment summary name it; the warning gives the engine's reason.
 
 On SQL Server, an index of a kind a package cannot declare (vector) is never dropped as unknown: nothing could put it back. A spatial index can be declared, in [`SpatialIndexes`](table-json.md#spatial-indexes-sql-server), a selective XML index in [`XmlIndexes`](table-json.md#selective-xml-indexes), and a JSON index in [`JsonIndexes`](table-json.md#json-indexes-sql-server), so one the package does not declare is unknown like any other index.
 

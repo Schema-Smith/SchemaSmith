@@ -410,8 +410,8 @@ SELECT c.oid FROM pg_class c
         RunMaterializedViewQuench(cmd, ViewDefinitionWithIndex());
 
         // Verify ownership entry exists with correct product name
-        cmd.CommandText = @"SELECT COUNT(*) FROM ""SchemaSmith"".""ProductOwnership"" WHERE ""TableName"" = 'mv_test' AND ""ProductName"" = 'MvQuenchTests'";
-        Assert.That((long)cmd.ExecuteScalar()!, Is.EqualTo(1), "Ownership entry should exist with correct ProductName");
+        cmd.CommandText = @"SELECT STRING_AGG(COALESCE(""IndexName"", 'the view'), ', ' ORDER BY ""IndexName"" NULLS FIRST) FROM ""SchemaSmith"".""ProductOwnership"" WHERE ""TableName"" = 'mv_test' AND ""ProductName"" = 'MvQuenchTests'";
+        Assert.That(cmd.ExecuteScalar(), Is.EqualTo("the view, ix_mv_test_id"), "the view and its index are recorded for the product");
 
         conn.Close();
     }
@@ -801,6 +801,7 @@ END $$;";
   '',
   true,
   true,
+  false,
   false,
   '[]'
 );";

@@ -2505,7 +2505,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         SafeProgressLog("  Quenching materialized views");
 
         var updateFillFactor = _template.UpdateFillFactor.ToString().ToLowerInvariant();
-        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}', {SqlFlag(_dropRemovedViews)}, {SqlFlag(_dropRemovedIndexes)}, {SqlFlag(CaptureWouldDrop)}, '{NamesAsJson(ViewsDeclaredElsewhere)}');";
+        tableCommand.CommandText = $@"CALL ""SchemaSmith"".""MaterializedViewQuench""('{EscapeSqlLiteral(_product.Name)}', '{EscapeSqlLiteral(IterationMaterializedViewSchema)}', {SqlFlag(_whatIfOnly)}, {updateFillFactor}, '{EscapeSqlLiteral(_template.Name)}', '{EscapeSqlLiteral(_schemaName)}', {SqlFlag(_dropRemovedViews)}, {SqlFlag(_dropRemovedIndexes)}, {SqlFlag(_dropUnknownIndexes)}, {SqlFlag(CaptureWouldDrop)}, '{NamesAsJson(ViewsDeclaredElsewhere)}');";
 
         lock (MaterializedViewPhaseLock())
         {
@@ -2709,7 +2709,7 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         // B5 fix: thread @TemplateName + @SchemaName so the existing-views lookup in the proc
         // is scoped to the iteration's schema. Regular templates pass @SchemaName = '' and the
         // proc falls through to today's all-schemas behavior.
-        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}', @DropViewsRemovedFromProduct = {SqlFlag(_dropRemovedViews)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}{(ViewsDeclaredElsewhere.Count == 0 ? "" : $", @ViewsDeclaredElsewhere = N'{NamesAsXml(ViewsDeclaredElsewhere)}'")};";
+        tableCommand.CommandText = $@"EXEC [SchemaSmith].[IndexedViewQuench] @ProductName = '{EscapeSqlLiteral(_product.Name)}', @IndexedViewSchema = '{EscapeSqlLiteral(viewSchema)}', @WhatIf = {SqlFlag(_whatIfOnly)}, @UpdateFillFactor = {updateFillFactor}, @TemplateName = N'{EscapeSqlLiteral(_template.Name)}', @SchemaName = N'{EscapeSqlLiteral(_schemaName)}', @DropViewsRemovedFromProduct = {SqlFlag(_dropRemovedViews)}, @DropIndexesRemovedFromProduct = {SqlFlag(_dropRemovedIndexes)}, @DropUnknownIndexes = {SqlFlag(_dropUnknownIndexes)}, @CaptureWouldDrop = {SqlFlag(CaptureWouldDrop)}{(ViewsDeclaredElsewhere.Count == 0 ? "" : $", @ViewsDeclaredElsewhere = N'{NamesAsXml(ViewsDeclaredElsewhere)}'")};";
 
         _debugFileLocation = LogSqlScript(GetDebugFileName("Quench Indexed Views"), tableCommand.CommandText);
         ExecuteNonQueryHandlingMessages(tableCommand, retryOnDeadlock: true);

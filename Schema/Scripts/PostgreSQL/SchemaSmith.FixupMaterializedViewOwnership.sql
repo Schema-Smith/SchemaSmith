@@ -24,7 +24,6 @@ BEGIN
     FROM temp_materialized_views t
    WHERE po."Schema" = t."Schema"
      AND po."TableName" = t."Name"
-     AND po."IndexName" IS NULL
      AND po."ProductName" = p_ProductName
      AND po.template_name <> p_TemplateName;
 
@@ -38,6 +37,34 @@ BEGIN
                           WHERE po."Schema" = t."Schema"
                             AND po."TableName" = t."Name"
                             AND po."IndexName" IS NULL);
+
+  -- The declared indexes too, so that one that leaves the package can be told from one made by hand.
+  INSERT INTO "SchemaSmith"."ProductOwnership"
+    ("Schema", "TableName", "IndexName", "ProductName", template_name)
+    SELECT DISTINCT i."ViewSchema", i."ViewName", i."Name", p_ProductName, p_TemplateName
+      FROM temp_mv_indexes i
+      JOIN temp_materialized_views t ON t."Schema" = i."ViewSchema" AND t."Name" = i."ViewName"
+      WHERE NOT EXISTS (SELECT 1 FROM "SchemaSmith"."ProductOwnership" po
+                          WHERE po."Schema" = i."ViewSchema"
+                            AND po."TableName" = i."ViewName"
+                            AND po."IndexName" = i."Name");
+  -- An index's row goes with the index, so one a setting kept can still be dropped by a later run.
+  DELETE FROM "SchemaSmith"."ProductOwnership" po
+    WHERE po."ProductName" = p_ProductName
+      AND po."IndexName" IS NOT NULL
+      AND po.template_name = p_TemplateName
+      AND (p_SchemaName = '' OR po."Schema" = p_SchemaName)
+      AND (EXISTS (SELECT 1 FROM temp_materialized_views t WHERE t."Schema" = po."Schema" AND t."Name" = po."TableName")
+           OR NOT EXISTS (SELECT 1 FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                           WHERE n.nspname = po."Schema" AND c.relname = po."TableName"))
+      AND NOT EXISTS (SELECT 1
+                        FROM pg_catalog.pg_class c
+                        JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                        JOIN pg_catalog.pg_index x ON x.indrelid = c.oid
+                        JOIN pg_catalog.pg_class i ON i.oid = x.indexrelid
+                        WHERE n.nspname = po."Schema"
+                          AND c.relname = po."TableName"
+                          AND i.relname = po."IndexName");
 
   -- Per-iteration scope (see FixupTableOwnership for rationale).
   -- The product's table rows sit beside its view rows, and a run may not have read the table declarations or may have
