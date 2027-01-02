@@ -5,6 +5,7 @@ using System.Collections.Generic;
 using System.Data;
 using System.Linq;
 using System.Text.RegularExpressions;
+using Newtonsoft.Json;
 using Schema.DataAccess;
 using Schema.Domain;
 using Schema.Utility;
@@ -23,16 +24,19 @@ internal static class LostOffsets
 
     private static readonly Regex TimeWithAnyOffset = Expression(@"[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?\s*[-+][0-9]{1,2}:?[0-9]{2}\s*$");
 
+    // A value in UTC, and what is left of it without its zone: a time, with or without its date, or a date alone.
+    private static readonly Regex InUtc = Expression(@"^(?<kept>.*[0-9]:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?|\s*[0-9]{4}-[0-9]{2}-[0-9]{2})\s*(?<zone>[zZ]|[-+]00?(:?00)*)\s*$");
+
+    private static readonly Regex DateWithOffset = Expression(@"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}([T ][0-9:.]+)?\s*[-+](?!00:?00)[0-9]{2}:?[0-9]{2}\s*$");
+
     private static readonly Regex TimeWithAnyZone = Expression(@"[0-9]{1,2}:[0-9]{2}(:[0-9]{2}([.,][0-9]+)?)?\s*([zZ]|[-+][0-9]{1,2}(:?[0-9]{2})*)\s*$");
 
     private static readonly Regex TimeWithOffsetMySql = Expression(@"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*[-+](?!00:00)[0-9]{2}:[0-9]{2}\s*$");
 
     // The same in a document, where the sign can be escaped. It finds more than that; the values are then read one by one.
-    private static readonly Regex MayHaveAnOffset = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+]|\\u002[bBdD]|&#)");
+    private static readonly Regex MayHaveAnOffset = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+]|\\u002[bBdD]|&#)|[0-9]{2}\s*([-+]|\\+u002[bBdD]|&#(43|45);)[0-9]{2}:");
 
-    private static readonly Regex TimeInUtcMySql = Expression(@"^\s*[0-9]{4}-[0-9]{2}-[0-9]{2}[T ][0-9]{2}:[0-9]{2}(:[0-9]{2}(\.[0-9]+)?)?\s*([zZ]|[-+]00:00)\s*$");
-
-    private static readonly Regex MayBeInUtc = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+zZ]|\\u00[2-7][0-9a-fA-F]|&#)");
+    private static readonly Regex MayBeInUtc = Expression(@":[0-9]{2}[0-9:.,]*\s*([-+zZ]|\\+u00[2-7][0-9a-fA-F]|&#)|[0-9]{2}\s*([zZ]|[-+]00:)");
 
     private static readonly Regex TimestampWithoutZone = Expression(@"^(pg_catalog\.)?_?""?timestamp""?\s*(\([0-9\s]*\))?(\s*without\s+time\s+zone)?(\s*array)?(\s*\[[0-9]*\])*$");
 
@@ -48,7 +52,8 @@ internal static class LostOffsets
         if (times.Count == 0) return null;
 
         var lost = Offsets(platform, times, content, isXml);
-        if (lost.Count == 0 || (platform.GetBasePlatform() == Platform.MySQL && ReadsOffsetsMySql(command == null ? null : MergeScriptHelper.ServerVersionMySql(command)))) return null;
+        LeaveToMySql(platform, command, lost);
+        if (lost.Count == 0) return null;
         var filled = FilledByServer(platform, command, schemaOrDb, tableName);
         foreach (var column in declared ?? [])
             if (column.IsFilledByServer) filled.Add(Identifier.Unwrap(column.Name.Trim(), platform));
@@ -56,20 +61,60 @@ internal static class LostOffsets
         lost.RemoveAll(v => filled.Contains(v.Column));
         if (lost.Count == 0) return null;
         var type = times[lost[0].Column];
-        return RefusesOffsets(platform, type) ? Refused(lost, type) : $"{Found(lost)} A {(type == "timestamp" ? type : type.ToUpperInvariant())} column holds no time zone, and this server would leave out the offset of '{lost[0].Value.Trim()}'. {TakeItOff(lost)}";
+        return RefusesOffsets(platform, type) ? Refused(lost, type) : $"{Found(lost)} {LeftOut(platform, lost)}";
+    }
+
+    private static string LeftOut(Platform platform, List<(string Column, string Type, string Value, int Row)> lost) =>
+        $"A {(platform.GetBasePlatform() == Platform.PostgreSQL ? lost[0].Type : lost[0].Type.ToUpperInvariant())} column holds no time zone, and this server would leave out the offset of '{lost[0].Value.Trim()}'. {TakeItOff(lost)}";
+
+    // MySQL reads an offset from 8.0.19 on, but not for a TIME.
+    private static void LeaveToMySql(Platform platform, IDbCommand command, List<(string Column, string Type, string Value, int Row)> lost)
+    {
+        if (platform.GetBasePlatform() == Platform.MySQL && lost.Exists(v => v.Type != "time") && ReadsOffsetsMySql(command == null ? null : MergeScriptHelper.ServerVersionMySql(command)))
+            lost.RemoveAll(v => v.Type != "time");
+    }
+
+    /// <summary>A value without the zone that says it is in UTC, for a MySQL or MariaDB column that holds none; null where it has none, or where the server reads it.</summary>
+    /// <param name="type">The column's type, in lower case.</param>
+    internal static string WithoutUtcMySql(string value, string type, Func<string> serverVersion) =>
+        InUtc.Match(value) is { Success: true } utc && (type is "date" or "time" || utc.Groups["zone"].Value is "Z" or "z" || !ReadsOffsetsMySql(serverVersion?.Invoke())) ? utc.Groups["kept"].Value.Trim() : null;
+
+    /// <summary>Whether a script can hold a value in UTC. It finds more than that.</summary>
+    internal static bool CanBeInUtc(string text) => MayBeInUtc.IsMatch(text);
+
+    /// <summary>
+    /// A merge script's rows without the zone of a value in UTC, as a content file's delivery stores them. A script that DataTongs wrote runs in a
+    /// session in UTC, so a TIMESTAMP still gets the moment the value names.
+    /// </summary>
+    internal static string WithoutUtcInScriptMySql(IDbCommand command, string schema, string tableName, string statements, string content)
+    {
+        var types = TypesInScriptMySql(command, schema, tableName, null, statements);
+        return MergeScriptHelper.StringifyRowStructures(content, types.Keys.ToHashSet(StringComparer.OrdinalIgnoreCase), rewritten: (column, value) =>
+            WithoutUtcMySql(value, types[column], () => MergeScriptHelper.ServerVersionMySql(command)) is { } kept ? JsonConvert.ToString(kept) : null);
+    }
+
+    // The type the script shows, and the table's: a script for a server without a JSON_TABLE it can use may show none.
+    private static Dictionary<string, string> TypesInScriptMySql(IDbCommand command, string schema, string tableName, IReadOnlyCollection<IDeliverableColumn> declared, string statements)
+    {
+        var types = tableName == null ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            : ColumnsWithoutAZone(Platform.MySQL, MatchColumnTypes.OnServer(Platform.MySQL, command, schema, tableName), declared, inScript: true);
+        foreach (var (column, type) in TypesRead(Platform.MySQL, ReadWithoutAZone[Platform.MySQL], statements)) types[column] = type;
+        return types;
     }
 
     /// <summary>The same for a merge script that DataTongs wrote, which reads the value as the type of the source's column.</summary>
     /// <param name="declared">For a preview, the columns as the package declares them; null for a deploy.</param>
     /// <param name="statements">The script's text without its data. A column whose type is not found in it is not judged.</param>
     /// <returns>What to refuse the script for, or what to warn of where the source's column holds a zone and the target's does not. That can be meant.</returns>
-    internal static (string Problem, string Warning) InScript(Platform platform, IDbCommand command, string schema, string tableName, IReadOnlyCollection<IDeliverableColumn> declared, string statements, string content, bool isXml, bool preview = false)
+    internal static (string Problem, string Warning) InScript(Platform platform, IDbCommand command, string schema, string tableName, IReadOnlyCollection<IDeliverableColumn> declared, string statements, string content, bool isXml)
     {
         var engine = platform.GetBasePlatform();
-        if (preview && engine == Platform.MySQL && RefusedInUtcMySql(command, statements, content, isXml) is { } refusedInUtc) return (refusedInUtc, null);
         if (!(engine == Platform.PostgreSQL ? MayBeInUtc : MayHaveAnOffset).IsMatch(content)) return default;
-        var lost = isXml && engine == Platform.SqlServer ? [] : Offsets(platform, TypesRead(platform, ReadWithoutAZone[engine], statements), content, isXml);
-        if (lost.Count > 0 && !(engine == Platform.MySQL && ReadsOffsetsMySql(command == null ? null : MergeScriptHelper.ServerVersionMySql(command))))
+        var shown = TypesRead(platform, ReadWithoutAZone[engine], statements);
+        var lost = isXml && engine == Platform.SqlServer ? [] : Offsets(platform, engine == Platform.MySQL ? TypesInScriptMySql(command, schema, tableName, declared, statements) : shown, content, isXml);
+        LeaveToMySql(platform, command, lost);
+        if (lost.Count > 0 && !shown.ContainsKey(lost[0].Column)) return ($"{Found(lost)} {LeftOut(platform, lost)}", null);
+        if (lost.Count > 0)
             return (RefusesOffsets(platform, lost[0].Type) ? Refused(lost, lost[0].Type)
                 : $"{Found(lost)} The script reads it as a type that holds no time zone, and this server would leave out the offset of '{lost[0].Value.Trim()}'. {TakeItOff(lost)}", null);
 
@@ -92,18 +137,6 @@ internal static class LostOffsets
               "To keep the offset, make the column a DATETIMEOFFSET.");
     }
 
-    // A strict MariaDB or MySQL refuses such a value in a script itself, so only a preview has to say it. Without strict mode it is stored as UTC.
-    private static string RefusedInUtcMySql(IDbCommand command, string statements, string content, bool isXml)
-    {
-        if (command == null || !MayBeInUtc.IsMatch(content)) return null;
-        var types = TypesRead(Platform.MySQL, ReadWithoutAZone[Platform.MySQL], statements);
-        var inUtc = types.Count == 0 ? [] : ValuesOf(types, content, isXml, _ => TimeInUtcMySql);
-        if (inUtc.Count > 0 && ReadsOffsetsMySql(MergeScriptHelper.ServerVersionMySql(command))) inUtc.RemoveAll(v => !v.Value.TrimEnd().EndsWith("z", StringComparison.OrdinalIgnoreCase));
-        if (inUtc.Count == 0 || !MySqlSessionSettings.SqlModeOfPreview(command).Contains("STRICT_", StringComparison.OrdinalIgnoreCase)) return null;
-        return $"{Found(inUtc, "a time in UTC")} The script reads it as a type that holds no time zone, " +
-               $"and this server refuses '{inUtc[0].Value.Trim()}' for it. Take the zone off the value{(inUtc.Count == 1 ? "" : "s")}.";
-    }
-
     private static readonly Regex OffsetAtTheEnd = Expression(@"\s*[-+][0-9:]+$");
 
     // How a script reads a column: in the WITH of OPENJSON, as a cast, or in the COLUMNS of XMLTABLE and JSON_TABLE.
@@ -111,7 +144,7 @@ internal static class LostOffsets
     {
         [Platform.SqlServer] = Read(@"\[(?<name>([^\]]|\]\])+)\] (?<type>datetime2|datetime|smalldatetime)\b"),
         [Platform.PostgreSQL] = Read(@"::(?<type>timestamp)(\([0-6]\))?( without time zone)?\s+AS ""(?<name>([^""]|"""")+)""|""(?<name>([^""]|"""")+)"" (?<type>timestamp)(\([0-6]\))?( without time zone)? PATH '"),
-        [Platform.MySQL] = Read(@"`(?<name>([^`]|``)+)` (?<type>datetime|timestamp)(\([0-6]\))? PATH '| AS (?<type>datetime)(\([0-6]\))?\)+\s+AS `(?<name>([^`]|``)+)`")
+        [Platform.MySQL] = Read(@"`(?<name>([^`]|``)+)` (?<type>datetime|timestamp|date|time)(\([0-6]\))? PATH '| AS (?<type>datetime|date|time)(\([0-6]\))?\)+\s+AS `(?<name>([^`]|``)+)`")
     };
 
     private static readonly Dictionary<Platform, Regex> ReadWithAZone = new()
@@ -135,7 +168,7 @@ internal static class LostOffsets
     {
         return types.Count == 0 ? [] : ValuesOf(types, content, isXml, OffsetIn);
 
-        Regex OffsetIn(string type) => platform.GetBasePlatform() == Platform.MySQL ? TimeWithOffsetMySql : RefusesOffsets(platform, type) ? TimeWithAnyOffset : TimeWithOffset;
+        Regex OffsetIn(string type) => platform.GetBasePlatform() == Platform.MySQL && type != "time" ? (type == "date" ? DateWithOffset : TimeWithOffsetMySql) : RefusesOffsets(platform, type) ? TimeWithAnyOffset : TimeWithOffset;
     }
 
     private static List<(string Column, string Type, string Value, int Row)> ValuesOf(Dictionary<string, string> types, string content, bool isXml, Func<string, Regex> wanted) =>
@@ -153,14 +186,14 @@ internal static class LostOffsets
     private static string TakeItOff(List<(string Column, string Type, string Value, int Row)> lost) => $"Take the offset off the value{(lost.Count == 1 ? "" : "s")}.";
 
     /// <returns>Each such column with its type.</returns>
-    internal static Dictionary<string, string> ColumnsWithoutAZone(Platform platform, IReadOnlyDictionary<string, string> onServer, IReadOnlyCollection<IDeliverableColumn> declared)
+    internal static Dictionary<string, string> ColumnsWithoutAZone(Platform platform, IReadOnlyDictionary<string, string> onServer, IReadOnlyCollection<IDeliverableColumn> declared, bool inScript = false)
     {
-        var found = onServer.Where(c => HoldsNoZone(platform, c.Value)).ToDictionary(c => c.Key, c => TypeWithoutAZone(platform, c.Value), StringComparer.OrdinalIgnoreCase);
+        var found = onServer.Where(c => HoldsNoZone(platform, c.Value, inScript)).ToDictionary(c => c.Key, c => TypeWithoutAZone(platform, c.Value), StringComparer.OrdinalIgnoreCase);
         // Only the server knows what a type of the user's own is.
         foreach (var column in (declared ?? []).Where(c => c.DataType != null && !DeliveredTypes.IsUserType(platform, c.DataType)))
         {
             var name = Identifier.Unwrap(column.Name.Trim(), platform);
-            if (HoldsNoZone(platform, column.DataType)) found[name] = TypeWithoutAZone(platform, column.DataType);
+            if (HoldsNoZone(platform, column.DataType, inScript)) found[name] = TypeWithoutAZone(platform, column.DataType);
             else found.Remove(name);
         }
         return found;
@@ -185,11 +218,12 @@ internal static class LostOffsets
         return found;
     }
 
-    private static bool HoldsNoZone(Platform platform, string type) => platform.GetBasePlatform() switch
+    // A content file's delivery stores a TIMESTAMP as the moment the value names. A script leaves it to the server.
+    private static bool HoldsNoZone(Platform platform, string type, bool inScript) => platform.GetBasePlatform() switch
     {
         Platform.PostgreSQL => TimestampWithoutZone.IsMatch(type.Trim().ToLowerInvariant()),
         Platform.SqlServer => DeliveredTypes.TypeName(platform, type) is "datetime2" or "datetime" or "smalldatetime",
-        _ => DeliveredTypes.TypeName(platform, type) == "datetime"
+        _ => DeliveredTypes.TypeName(platform, type) is "datetime" or "date" or "time" || (inScript && DeliveredTypes.TypeName(platform, type) == "timestamp")
     };
 
     private static string TypeWithoutAZone(Platform platform, string type) => platform.GetBasePlatform() == Platform.PostgreSQL ? "timestamp" : DeliveredTypes.TypeName(platform, type);

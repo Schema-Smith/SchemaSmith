@@ -2,7 +2,6 @@
 
 using System;
 using System.Collections.Generic;
-using Schema.DataAccess;
 using System.Data;
 using System.Data.Common;
 using System.Linq;
@@ -387,48 +386,46 @@ public class DataScriptTests
         return command;
     }
 
-    private static string ScriptWithATime(string value) =>
-        "SET @json_data = " + GeneratedScriptContent.MarkFor("t.tabledata", false, ["at"], []) + "'[{\"at\":\"" + value + "\"}]';\nINSERT INTO `t` (`at`) SELECT jt.`at` FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (`at` DATETIME PATH '$.at')) AS jt;";
+    private static string ScriptWithATime(string value, string type = "DATETIME") =>
+        "SET @json_data = " + GeneratedScriptContent.MarkFor("t.tabledata", false, ["at"], []) + "'[{\"at\":\"" + value + "\"}]';\nINSERT INTO `t` (`at`) SELECT jt.`at` FROM JSON_TABLE(@json_data, '$[*]' COLUMNS (`at` " + type + " PATH '$.at')) AS jt;";
 
-    private static List<string> AskedFor(string serverVersion, string mode, string value, bool preview, out string refusal, string askedBefore = null)
+    private static string Sent(string serverVersion, string script, params (string Column, string Type)[] table)
     {
-        var asked = new List<string>();
-        IDbCommand command = null;
-        command = On(serverVersion, other: () =>
-        {
-            asked.Add(command!.CommandText);
-            return command.CommandText.Contains("sql_mode", StringComparison.Ordinal) ? mode : null;
-        });
-        if (askedBefore != null) using (MySqlSessionSettings.UseParseNeutralSqlMode(command)) { }
-        refusal = null;
-        try { DataScript.Check(command, Platform.MySQL, "t.sql", [ScriptWithATime(value)], preview); }
-        catch (DataException e) { refusal = e.Message; }
-        return asked.Where(a => a.Contains("sql_mode", StringComparison.Ordinal)).ToList();
+        var columns = new DataTable();
+        columns.Columns.Add("n", typeof(string));
+        columns.Columns.Add("t", typeof(string));
+        foreach (var (column, type) in table) columns.Rows.Add(column, type);
+        var command = On(serverVersion);
+        command.ExecuteReader().Returns(_ => columns.CreateDataReader());
+        return DataScript.BatchFor(command, Platform.MySQL, script);
     }
 
-    [TestCase("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", true)]
-    [TestCase("10.6.20-MariaDB", "STRICT_ALL_TABLES", "2026-12-31 10:00:00.5+00:00", true)]
-    [TestCase("10.6.20-MariaDB", "NO_ENGINE_SUBSTITUTION", "2026-12-31T10:00:00Z", false)]
-    [TestCase("8.0.18", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", true)]
-    [TestCase("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", false)]
-    [TestCase("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00\\\\u005A", true)]
-    public void APreviewSaysThatAStrictServerRefusesATimeInUtc(string version, string mode, string value, bool refused)
+    [TestCase("10.6.20-MariaDB", "2026-12-31T10:00:00Z", "2026-12-31T10:00:00")]
+    [TestCase("10.6.20-MariaDB", "2026-12-31 10:00:00.5 +00:00", "2026-12-31 10:00:00.5")]
+    [TestCase("10.6.20-MariaDB", "2026-12-31Z", "2026-12-31")]
+    [TestCase("10.6.20-MariaDB", "2026-12-31T10:00:00+01:00", null)]
+    [TestCase("10.6.20-MariaDB", "2026-12-31", null)]
+    [TestCase("8.0.18", "2026-12-31T10:00:00-00:00", "2026-12-31T10:00:00")]
+    [TestCase("8.4.13", "2026-12-31T10:00:00+00:00", null)]
+    [TestCase("8.4.13", "2026-12-31T10:00:00\\\\u005A", "2026-12-31T10:00:00")]
+    public void AScriptForMySql_IsSentWithoutTheZoneOfAValueInUtc(string version, string value, string sent)
     {
-        AskedFor(version, mode, value, preview: true, out var refusal);
-        Assert.That(refusal, refused ? Does.Contain("has a time in UTC in column 'at', in row 1. The script reads it as a type that holds no time zone, and this server refuses '2026-12-31").And.Contains("Take the zone off the value. No row was changed.") : Is.Null);
-
-        Assert.That(AskedFor(version, mode, value, preview: false, out refusal), Is.Empty, "a deploy leaves it to the server");
-        Assert.That(refusal, Is.Null);
+        Assert.That(Sent(version, ScriptWithATime(value)), Is.EqualTo(ScriptWithATime(sent ?? value)));
+        // A script of an earlier release can show no type. The column's own decides.
+        string OldScript(string time) => $"SET @json_data = '[{{\"at\":\"{time}\",\"s\":\"it''s {value}\"}}]';\nINSERT INTO `t` (`at`, `s`) SELECT jt.`at`, jt.`s` FROM (SELECT JSON_UNQUOTE(JSON_EXTRACT(@json_data, CONCAT('$[', _ss_seq.i, '].at'))) AS `at`) AS jt;";
+        foreach (var type in new[] { "datetime", "timestamp" })
+            Assert.That(Sent(version, OldScript(value), ("at", type), ("s", "text")), Is.EqualTo(OldScript(sent ?? value)), type);
+        Assert.That(Sent(version, OldScript(value), ("at", "varchar"), ("s", "text")), Is.EqualTo(OldScript(value)));
     }
 
-    [Test]
-    public void APreviewAsksForTheSqlMode_OnlyForATimeInUtc_AndOnce()
+    [TestCase("date", "2026-12-31T00:00:00+00:00", "2026-12-31T00:00:00")]
+    [TestCase("date", "2026-12-31-00:00", "2026-12-31")]
+    [TestCase("time", "10:00:00Z", "10:00:00")]
+    [TestCase("time", "10:00+00:00", "10:00")]
+    public void NoMySqlReadsAZoneForADateOrATime(string type, string value, string sent)
     {
-        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00", preview: true, out _), Is.Empty);
-        Assert.That(AskedFor("8.4.13", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00+00:00", preview: true, out _), Is.Empty, "the server reads it");
-        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", preview: true, out _), Has.Count.EqualTo(1));
-        Assert.That(AskedFor("10.6.20-MariaDB", "STRICT_TRANS_TABLES", "2026-12-31T10:00:00Z", preview: true, out var refusal, askedBefore: "kindling"), Has.Count.EqualTo(1), "the answer it has is used");
-        Assert.That(refusal, Is.Not.Null);
+        foreach (var version in new[] { "10.6.20-MariaDB", "8.4.13" })
+            Assert.That(Sent(version, ScriptWithATime(value, type)), Is.EqualTo(ScriptWithATime(sent, type)), version);
     }
 
     // As DataTongs writes them for a DATETIME2(7) column; this release's script reads the row three times.

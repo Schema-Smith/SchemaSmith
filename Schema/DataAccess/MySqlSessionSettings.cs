@@ -55,23 +55,10 @@ public static class MySqlSessionSettings
             ? ["NO_AUTO_VALUE_ON_ZERO", "STRICT_ALL_TABLES"]
             : ["NO_AUTO_VALUE_ON_ZERO"]);
 
-    private static readonly System.Runtime.CompilerServices.ConditionalWeakTable<IDbConnection, string> ReadModes = new();
-
-    /// <summary>The session's own mode, outside any scope of this class. For a preview, which runs no script that could change it: an answer the run already has is not asked for again.</summary>
-    internal static string SqlModeOfPreview(IDbCommand command) =>
-        command.Connection is { } connection && ReadModes.TryGetValue(connection, out var mode) ? mode : ReadSqlMode(command);
-
-    private static string ReadSqlMode(IDbCommand command)
-    {
-        command.CommandText = "SELECT @@SESSION.sql_mode";
-        var mode = command.ExecuteScalar()?.ToString() ?? "";
-        if (command.Connection is { } connection) ReadModes.AddOrUpdate(connection, mode);
-        return mode;
-    }
-
     private static SqlModeScope UseSqlMode(IDbCommand command, Func<string, string[]> add)
     {
-        var original = ReadSqlMode(command);
+        command.CommandText = "SELECT @@SESSION.sql_mode";
+        var original = command.ExecuteScalar()?.ToString() ?? "";
         var neutral = ParseNeutral(original, add(original));
         if (neutral != original)
             SetSqlMode(command, neutral);

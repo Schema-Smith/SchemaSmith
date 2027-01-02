@@ -29,6 +29,9 @@ public class LostOffsetsTests
     [TestCase(Platform.MySQL, "datetime", "2026-12-31T10:00:00+00:30")]
     [TestCase(Platform.MySQL, "datetime(6)", "2026-12-31T10:00:00+01:00")]
     [TestCase(Platform.MariaDb, "DATETIME", "2026-12-31 10:00:00.5-05:30")]
+    [TestCase(Platform.MariaDb, "DATE", "2026-12-31T00:00:00+01:00")]
+    [TestCase(Platform.MariaDb, "DATE", "2026-12-31+01:00")]
+    [TestCase(Platform.MySQL, "TIME(3)", "10:00:00.5-05:30")]
     public void AnOffset_IsRefused_WhereTheColumnHoldsNoZone(Platform platform, string type, string value)
     {
         Assert.That(Problem(platform, type, $$"""[{"at":null},{"at":"{{value}}"}]"""), Does.StartWith("has a time with an offset in column 'at', in row 2. ").And.Contains($"would leave out the offset of '{value}'. Take the offset off the value."));
@@ -52,6 +55,8 @@ public class LostOffsetsTests
     [TestCase(Platform.PostgreSQL, "timestamp[]", "{2026-12-31 10:00:00+00:00,2026-12-31 11:00:00+00:00:00}")]
     [TestCase(Platform.MySQL, "datetime", "2026-12-31T10:00:00+00:00")]
     [TestCase(Platform.MariaDb, "datetime", "2026-12-31 10:00:00-00:00")]
+    [TestCase(Platform.MariaDb, "date", "2026-12-31T00:00:00Z")]
+    [TestCase(Platform.MySQL, "time", "10:00:00+00:00")]
     [TestCase(Platform.PostgreSQL, "timestamptz", "2026-12-31 10:00:00+01")]
     [TestCase(Platform.PostgreSQL, "timestamp(3) with time zone", "2026-12-31 10:00:00+01")]
     [TestCase(Platform.PostgreSQL, "timestamp with time zone[]", "{2026-12-31 10:00:00+01}")]
@@ -84,7 +89,9 @@ public class LostOffsetsTests
     [TestCase(Platform.MariaDb, "JSON_TABLE(@json_data, '$[*]' COLUMNS ( `at` timestamp PATH '$.at'))", "at")]
     [TestCase(Platform.SqlServer, "WITH ( [at] [dbo].[datetime2ish], [b] nvarchar(40), [c] datetimes )", null)]
     [TestCase(Platform.PostgreSQL, "SELECT (elem ->> 'at')::timestamp(0) with time zone AS \"at\", (elem ->> 'b')::timestamptz AS \"b\", (elem ->> 'c')::mine.timestamp AS \"c\"", null)]
-    [TestCase(Platform.MySQL, "SELECT SchemaSmith_JsonScalarStr(_ss_jt.`at`) AS `at`, CAST(x AS DATE) AS `b`", null)]
+    [TestCase(Platform.MySQL, "SELECT SchemaSmith_JsonScalarStr(_ss_jt.`at`) AS `at`, CAST(x AS CHAR) AS `b`", null)]
+    [TestCase(Platform.MySQL, "CAST(x AS CHAR) AS `at`, CAST(JSON_UNQUOTE(x) AS DATE)) AS `b`", "b")]
+    [TestCase(Platform.MySQL, "COLUMNS ( `c` TIME(3) PATH '$.c')", "c")]
     public void AScript_IsHeldToTheTypeItReadsWith_AndNotWhereThatIsNotFound(Platform platform, string statements, string column)
     {
         var rows = "[{" + string.Join(",", new[] { "at", "a]t", "b", "c", "z" }.Select(c => $"\"{c}\":\"2026-12-31T10:00:00+01:00\"")) + "}]";

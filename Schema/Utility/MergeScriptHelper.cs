@@ -3795,17 +3795,18 @@ WHERE tc.CONSTRAINT_SCHEMA = @db
 
     // A TIMESTAMP is a moment and is written in the session's time zone, so a value that states a zone is written in UTC here, with
     // a mark beside it that tells the row source to take it from UTC to the session's zone. What a TIMESTAMP cannot hold is left
-    // for the server to refuse. A DATETIME has no zone: a Z is taken off it, and LostOffsets has refused an offset the server
+    // for the server to refuse. The others have no zone: a Z is taken off them, and LostOffsets has refused an offset the server
     // would leave out. Returns the columns too, with those that have a mark.
     internal static (string TableData, List<MySqlColumnInfo> Columns) TimesInUtcMySql(string tableData, List<MySqlColumnInfo> columns, Func<string> serverVersion = null)
     {
-        var times = columns.Where(c => c.DataType.ToLowerInvariant() is "timestamp" or "datetime").ToDictionary(c => c.Name, StringComparer.Ordinal);
+        var times = columns.Where(c => c.DataType.ToLowerInvariant() is "timestamp" or "datetime" or "date" or "time").ToDictionary(c => c.Name, StringComparer.Ordinal);
         var marked = new HashSet<string>(StringComparer.Ordinal);
         var written = StringifyRowStructures(tableData, times.Keys.ToHashSet(StringComparer.Ordinal), rewritten: (name, value) =>
         {
+            var type = times[name].DataType.ToLowerInvariant();
+            if (type != "timestamp") return LostOffsets.WithoutUtcMySql(value, type, serverVersion) is { } kept ? Newtonsoft.Json.JsonConvert.ToString(kept) : null;
             if (TimeWithZoneMySql.Match(value) is not { Success: true } time) return null;
             var zone = time.Groups["zone"].Value;
-            if (times[name].DataType.Equals("datetime", StringComparison.OrdinalIgnoreCase)) return zone is "Z" or "z" || (zone[1..] == "00:00" && !LostOffsets.ReadsOffsetsMySql(serverVersion?.Invoke())) ? $"\"{value.TrimEnd()[..^zone.Length].Trim()}\"" : null;
             if (UtcOf(time, zone) is not { } utc) return null;
             marked.Add(name);
             return $"\"{utc.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)}{time.Groups["fraction"].Value}\", \"{UtcMarkMySql(times[name])}\": 1";
