@@ -75,6 +75,22 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
         Assert.That(WarningsNaming("declares no table"), Is.Empty);
     }
 
+    // Main declares no table in that schema, so its drop pass never looks there.
+    [Test]
+    public void ATemplateThatMayMatchNoDatabase_IsNotWarnedOf_ForATableOutOfTheOthersReach()
+    {
+        Exec(Db, "CREATE SCHEMA apart");
+        _inSchemaApart = "Tenant";
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        MayMatchNothing("Tenant");
+
+        Deploy("v2", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+
+        Assert.That(TableExists("p_z"), Is.True);
+        Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1).And.All.Contains("public.p_b").And.All.Not.Contains("p_z"));
+    }
+
+    private string _inSchemaApart = "";
     private readonly System.Collections.Generic.Dictionary<string, string[]> _views = [];
     private (string, string)[] _settings = [];
     protected override (string Name, string Value)[] Settings => _settings;
@@ -84,10 +100,13 @@ public class TemplatesSharingADatabaseTests : TemplatesSharingADatabaseSharedTes
     {
         _views.Clear();
         _settings = [];
+        _inSchemaApart = "";
     }
 
     protected override void WriteMore(string template, string templateFolder)
     {
+        if (template == _inSchemaApart)
+            System.IO.File.WriteAllText(System.IO.Path.Join(templateFolder, "Tables", "apart.p_z.json"), TableJson("p_z").Replace("\"public\"", "\"apart\""));
         if (!_views.TryGetValue(template, out var views)) return;
         var folder = System.IO.Path.Join(templateFolder, "Materialized Views");
         System.IO.Directory.CreateDirectory(folder);

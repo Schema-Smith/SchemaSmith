@@ -1904,6 +1904,8 @@ public class ProductQuench
     private readonly HashSet<string> _tablesKeptForUnmapped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _viewsKeptForUnmapped = new(StringComparer.Ordinal);
     private readonly HashSet<string> _eventsKeptForUnmapped = new(StringComparer.Ordinal);
+    // By template: what a deploy found of it in a database, for the ones that may match nothing without failing the run.
+    private readonly Dictionary<string, SortedSet<string>> _foundForUnmatched = new(StringComparer.Ordinal);
     private bool _quietEnumeration;
 
     private ILog EnumerationProgress => _quietEnumeration ? SilentLog.Instance : _progressLog;
@@ -1928,23 +1930,26 @@ public class ProductQuench
         _tablesKeptForUnmapped.Clear();
         _viewsKeptForUnmapped.Clear();
         _eventsKeptForUnmapped.Clear();
-        var identified = templates.Where(t => !string.IsNullOrWhiteSpace(t.DatabaseIdentificationScript)).ToList();
+        _foundForUnmatched.Clear();
         // Only a template with tables drops a table, so tables need two such templates. One that declares nothing still
         // drops the product's events, so for events a single template that declares some is enough.
-        var tablesMatter = identified.Count(DeclaresTables) > 1;
+        var tablesMatter = templates.Count(DeclaresTables) > 1;
         // As tables: only a template with views drops a view.
-        var viewsMatter = identified.Count(DeclaresViews) > 1;
+        var viewsMatter = templates.Count(DeclaresViews) > 1;
         var eventsMatter = DropsRemovedEvents && templates.Count > 1;
         // A rebuild may drop a trigger that a later template's script creates again.
+        var identified = templates.Where(NamesDatabases).ToList();
         var firstWithTables = identified.FindIndex(DeclaresTables);
         bool TriggersMatter(Template t) => firstWithTables >= 0 && identified.IndexOf(t) > firstWithTables && CreatesTriggers(t);
 
-        foreach (var template in identified.Where(t => (tablesMatter && DeclaresTables(t)) || (viewsMatter && DeclaresViews(t)) || (eventsMatter && t.Events.Count > 0) || TriggersMatter(t)))
+        foreach (var template in templates.Where(t => (tablesMatter && DeclaresTables(t)) || (viewsMatter && DeclaresViews(t)) || (eventsMatter && t.Events.Count > 0) || TriggersMatter(t)))
         {
             _templatesByName[template.Name] = template;
             MapTemplate(template);
         }
     }
+
+    private static bool NamesDatabases(Template template) => !string.IsNullOrWhiteSpace(template.DatabaseIdentificationScript);
 
     // A template a table scope left with no table still declares the ones it left out.
     private bool DeclaresTables(Template template) =>
@@ -1971,11 +1976,57 @@ public class ProductQuench
     {
         foreach (var (name, reason) in _unmappedTemplates)
         {
+            if (MayMatchNothing(name))
+            {
+                if (_foundForUnmatched.TryGetValue(name, out var found))
+                    _progressLog.Warn($"Template {name}: {reason}, so the other templates kept what it declares: {string.Join(", ", found)}. "
+                                      + $"To have {(found.Count == 1 ? "it dropped, take its file" : "them dropped, take their files")} out of the package.");
+                continue;
+            }
             var kept = new[] { ("tables", _tablesKeptForUnmapped), ("views", _viewsKeptForUnmapped), ("events", _eventsKeptForUnmapped) }
                 .Where(k => k.Item2.Contains(name)).Select(k => k.Item1).ToList();
             if (kept.Count > 0)
                 _progressLog.Warn($"Template {name}: {reason}, so the other templates kept its {string.Join(kept.Count > 2 ? ", " : " and ", kept)} in every database they deployed to.");
         }
+    }
+
+    // Such a template fails no run, and one whose tenants do not exist yet is there on every deploy.
+    private bool MayMatchNothing(string name) =>
+        _unmappedTemplates.GetValueOrDefault(name) == MatchedNoDatabase && (!_templatesByName[name].RequireAtLeastOneTarget || !NamesDatabases(_templatesByName[name]));
+
+    private const string MatchedNoDatabase = "it matched no database";
+
+    internal void FoundForUnmatched(string template, string what)
+    {
+        lock (_foundForUnmatched)
+        {
+            if (!_foundForUnmatched.TryGetValue(template, out var found)) _foundForUnmatched[template] = found = new SortedSet<string>(StringComparer.Ordinal);
+            found.Add(what);
+        }
+    }
+
+    // The tables and events that stay in this database only because a template that matches none declares them.
+    internal IReadOnlyList<UnmatchedDeclaration> DeclaredByUnmatchedOnly(Template template, WorkUnit unit)
+    {
+        var comparer = _product.Platform == Platform.PostgreSQL ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase;
+        var here = TemplatesIn(unit.Server, unit.DatabaseName).Where(e => e.Template != template.Name).Append((Template: template.Name, Schema: unit.SchemaName ?? "")).Distinct().ToList();
+        string Bare(string name) => AsStored(TableVisibilityCheck.Unquote(name ?? "").Trim('`'));
+        IEnumerable<string> TableKeys(Template t, string schema) => t.Tables.Concat(TablesLeftOut.GetValueOrDefault(t.Name) ?? [])
+            .Select(table => Bare(TableScope.SchemaOf(table).Replace(SchemaDefaultResolver.SchemaNameToken, schema)) + "\n" + Bare(table.Name));
+        var tablesHere = here.SelectMany(e => TableKeys(e.Template == template.Name ? template : _templatesByName[e.Template], e.Schema)).ToHashSet(comparer);
+        var eventsHere = here.SelectMany(e => (e.Template == template.Name ? template : _templatesByName[e.Template]).Events).Select(e => Bare(e.Name)).ToHashSet(comparer);
+        var only = new List<UnmatchedDeclaration>();
+        foreach (var name in _unmappedTemplates.Keys.Where(n => n != template.Name && MayMatchNothing(n)))
+        {
+            var unmatched = _templatesByName[name];
+            if (DeclaresTables(template))
+                only.AddRange(unmatched.Tables.Where(t => !TableScope.SchemaOf(t).Contains(SchemaDefaultResolver.SchemaNameToken))
+                    .Select(t => new UnmatchedDeclaration(name, "TABLE", Bare(TableScope.SchemaOf(t)), Bare(t.Name)))
+                    .Where(d => !tablesHere.Contains(d.Schema + "\n" + d.Name)));
+            if (DropsRemovedEvents)
+                only.AddRange(unmatched.Events.Select(e => new UnmatchedDeclaration(name, "EVENT", "", Bare(e.Name))).Where(d => !eventsHere.Contains(d.Name)));
+        }
+        return only;
     }
 
     private void MapTemplate(Template template)
@@ -1988,10 +2039,9 @@ public class ProductQuench
             // Enumeration reports a database it could not identify, or schemas it could not discover, through
             // _updateFailed rather than by throwing.
             _updateFailed = false;
-            var units = EnumerateWorkUnitsForTemplate(template, previewOnly: true);
-            // A template that has to match a database and matches none fails the run, but the others still deploy.
-            var matchedNone = !_updateFailed && units.Count == 0 && template.RequireAtLeastOneTarget;
-            if (_updateFailed || matchedNone) _unmappedTemplates[template.Name] = matchedNone ? "it matched no database" : "its databases could not be listed";
+            var units = NamesDatabases(template) ? EnumerateWorkUnitsForTemplate(template, previewOnly: true) : [];
+            // The package still declares what a template that matches none deployed before, so the others do not drop it.
+            if (_updateFailed || units.Count == 0) _unmappedTemplates[template.Name] = _updateFailed ? "its databases could not be listed" : MatchedNoDatabase;
             else _unmappedTemplates.Remove(template.Name);
             foreach (var unit in units)
             {
@@ -2704,6 +2754,8 @@ public class ProductQuench
             TablesDeclaredElsewhere = TablesDeclaredElsewhere(template, unit),
             ViewsDeclaredElsewhere = ViewsDeclaredElsewhere(template, unit),
             EventsDeclaredElsewhere = EventsDeclaredElsewhere(template, unit),
+            DeclaredByUnmatchedOnly = _updateTables && !_drift ? DeclaredByUnmatchedOnly(template, unit) : [],
+            FoundForUnmatched = FoundForUnmatched,
             TemplatesSharingTheDatabase = TemplatesSharingTheDatabaseOf(template, unit),
             DropSettingOf = (t, setting) => !_protectedMode && (setting == SettingsKeys.PreventDrop || (setting == SettingsKeys.DropPeriodsRemovedFromProduct
                 ? ConfigBool(_config, setting) ?? false

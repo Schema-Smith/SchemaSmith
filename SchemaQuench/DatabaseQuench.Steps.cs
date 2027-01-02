@@ -138,6 +138,8 @@ public partial class DatabaseQuench
 
             new("WarnTablesKept", null, () => _warnTablesKept, () => WarnTablesKeptWithoutTableStep(silentCmd), StepPreview.SameCall),
 
+            new("ReportKeptForUnmatched", null, () => DeclaredByUnmatchedOnly.Count > 0, () => ReportWhatStaysForUnmatched(silentCmd), StepPreview.SameCall),
+
             // H1, tier 2: what the deploy reads back from the target -- ownership, stamps, migrations run, the expression map.
             new("DriftCopyState", null, () => _driftHelperDatabase != null, () =>
             {

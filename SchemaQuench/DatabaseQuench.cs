@@ -166,6 +166,11 @@ public partial class DatabaseQuench
     /// <summary>The events the product's other templates declare in this database, which the drop by absence leaves alone.</summary>
     public IReadOnlyList<string> EventsDeclaredElsewhere { get; init; } = [];
 
+    public IReadOnlyList<UnmatchedDeclaration> DeclaredByUnmatchedOnly { get; init; } = [];
+
+    /// <summary>Told the template and what of it was found in this database.</summary>
+    public Action<string, string> FoundForUnmatched { get; init; }
+
     /// <summary>The product's other templates that deploy to this database, each with its iteration schema or "".</summary>
     public IReadOnlyList<(Template Template, string Schema)> TemplatesSharingTheDatabase { get; init; } = [];
     /// <summary>Whether a template's settings drop what its files leave out, by the setting's name; before a table's own setting.</summary>
@@ -3237,7 +3242,7 @@ SET NOCOUNT ON
     // stay. One line names them; a package that never held tables here says nothing.
     internal void WarnTablesKeptWithoutTableStep(IDbCommand command)
     {
-        var kept = ProductTablesHere(command)
+        var kept = ProductObjectsHere(command, "TABLE")
             .Where(t => !IsDeclaredByATemplate(t.Schema, t.Name))
             .Select(t => _product.Platform.GetBasePlatform() == Platform.SqlServer ? $"[{t.Schema}].[{t.Name}]" : $"{t.Schema}.{t.Name}")
             .ToList();
@@ -3249,6 +3254,26 @@ SET NOCOUNT ON
                               + "Drop by hand what is meant to go, or remove a table while the template still declares another.");
     }
 
+    // Only what the drop by absence would have reached: with its setting off, or in a schema this template declares no table in, a
+    // table stays whatever the other template matches.
+    internal void ReportWhatStaysForUnmatched(IDbCommand command)
+    {
+        var platform = _product.Platform.GetBasePlatform();
+        var comparison = platform == Platform.PostgreSQL ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
+        var schemas = _template.Tables.Select(t => TableVisibilityCheck.Unquote(TableScope.SchemaOf(t).Replace(SchemaDefaultResolver.SchemaNameToken, _schemaName ?? ""))).ToList();
+        foreach (var kind in DeclaredByUnmatchedOnly.GroupBy(d => d.Kind).Where(k => k.Key == "TABLE" ? _dropRemovedTables : DropRemovedEvents))
+        {
+            foreach (var (schema, name) in ProductObjectsHere(command, kind.Key))
+            {
+                if (kind.Key == "TABLE" && platform != Platform.MySQL && !schemas.Exists(s => string.Equals(s, schema, comparison))) continue;
+                var declared = kind.FirstOrDefault(d => string.Equals(SubstituteVersionTokens(d.Name), name, comparison) && (platform == Platform.MySQL || string.Equals(d.Schema, schema, comparison)));
+                if (declared == null) continue;
+                var shown = platform switch { Platform.SqlServer => $"[{schema}].[{name}]", Platform.MySQL => name, _ => $"{schema}.{name}" };
+                FoundForUnmatched?.Invoke(declared.Template, $"{kind.Key.ToLowerInvariant()} {shown} in database {_databaseName}");
+            }
+        }
+    }
+
     // A schema template's table lands in each tenant's schema, and MySQL's tables name none, so there the name alone decides.
     private bool IsDeclaredByATemplate(string schema, string name)
     {
@@ -3258,7 +3283,7 @@ SET NOCOUNT ON
                                            || string.Equals(p.Schema, schema, comparison)));
     }
 
-    private List<(string Schema, string Name)> ProductTablesHere(IDbCommand command)
+    private List<(string Schema, string Name)> ProductObjectsHere(IDbCommand command, string kind)
     {
         var db = Identifier.EscapeDelimited(_databaseName, _product.Platform);
         command.Parameters.Clear();
@@ -3276,11 +3301,12 @@ JOIN pg_catalog.pg_class c ON c.relnamespace = n.oid AND c.relname = po.""TableN
 WHERE to_regclass('""SchemaSmith"".""ProductOwnership""') IS NOT NULL AND po.""IndexName"" IS NULL AND po.""ProductName"" = @product
   AND NOT COALESCE(po.""PreventDrop"", FALSE)
 ORDER BY 1, 2",
-            _ => @"SELECT po.ObjectSchema, po.ObjectName FROM SchemaSmith_ProductOwnership po
-WHERE po.ObjectType = 'TABLE' AND CAST(po.ProductName AS BINARY) = CAST(@product AS BINARY) AND COALESCE(po.PreventDrop, 0) = 0
+            _ => $@"SELECT po.ObjectSchema, po.ObjectName FROM SchemaSmith_ProductOwnership po
+WHERE po.ObjectType = '{kind}' AND CAST(po.ProductName AS BINARY) = CAST(@product AS BINARY) AND COALESCE(po.PreventDrop, 0) = 0
   AND SchemaSmith_IdentifierKey(po.ObjectSchema) = SchemaSmith_IdentifierKey(DATABASE())
-  AND EXISTS (SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED')
-               AND SchemaSmith_IdentifierKey(t.TABLE_NAME) = SchemaSmith_IdentifierKey(po.ObjectName))
+  AND EXISTS ({(kind == "EVENT"
+    ? "SELECT 1 FROM information_schema.EVENTS t WHERE t.EVENT_SCHEMA = DATABASE() AND SchemaSmith_IdentifierKey(t.EVENT_NAME)"
+    : "SELECT 1 FROM information_schema.TABLES t WHERE t.TABLE_SCHEMA = DATABASE() AND t.TABLE_TYPE IN ('BASE TABLE', 'SYSTEM VERSIONED') AND SchemaSmith_IdentifierKey(t.TABLE_NAME)")} = SchemaSmith_IdentifierKey(po.ObjectName))
 ORDER BY po.ObjectName"
         };
         AddParameter(command, "@product", _product.Name);

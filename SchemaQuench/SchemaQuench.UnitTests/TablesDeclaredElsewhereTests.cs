@@ -262,6 +262,58 @@ public class TablesDeclaredElsewhereTests
         });
     }
 
+    private static SqlServerTemplate Unmatched(SqlServerTemplate template, bool withoutScript)
+    {
+        template.RequireAtLeastOneTarget = false;
+        if (withoutScript) template.DatabaseIdentificationScript = " ";
+        return template;
+    }
+
+    // The run succeeds for such a template, and a product whose tenants do not exist yet has one on every deploy: only what is
+    // really in a database is worth a warning.
+    [TestCase(false)]
+    [TestCase(true)]
+    public void ATemplateThatMayMatchNoDatabase_HasItsTablesKept_AndOnlyTheOnesFoundAreWarnedOf(bool withoutScript)
+    {
+        WithProbe(probe =>
+        {
+            var main = Template("Main", ("[dbo]", "[p_a]"));
+            var second = Unmatched(Template("Second", ("[dbo]", "[p_b]"), ("[dbo]", "[p_c]")), withoutScript);
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.MapTemplateDatabases([main, second]);
+
+            Assert.That(probe.TablesDeclaredElsewhere(main, Unit("Main", "D")), Is.EqualTo(new[] { ("[dbo]", "[p_b]"), ("[dbo]", "[p_c]") }));
+            Assert.That(probe.Enumerated, Does.Not.Contain(withoutScript ? "Second" : ""), "no empty script is run");
+            probe.MapUnmappedTemplatesAgain();
+            probe.WarnOfTemplatesNeverMapped();
+            _progress.DidNotReceiveWithAnyArgs().Warn(default);
+
+            probe.FoundForUnmatched("Second", "table [dbo].[p_b] in database D");
+            probe.FoundForUnmatched("Second", "table [dbo].[p_b] in database D");
+            probe.WarnOfTemplatesNeverMapped();
+            _progress.Received(1).Warn(Arg.Is<object>(m => m.ToString() ==
+                "Template Second: it matched no database, so the other templates kept what it declares: table [dbo].[p_b] in database D. "
+                + "To have it dropped, take its file out of the package."));
+        });
+    }
+
+    [Test]
+    public void WhatOnlyAnUnmatchedTemplateDeclares_LeavesOutWhatIsDeclaredHereToo()
+    {
+        WithProbe(probe =>
+        {
+            var main = WithEvents(Template("Main", ("[dbo]", "[p_a]")), "ev_a");
+            var tenant = Template("Tenant", ("dbo", "p_d"));
+            var second = WithEvents(Unmatched(Template("Second", ("[dbo]", "[P_A]"), ("[dbo]", "[p_d]"), ("[dbo]", "[p_b]"), ("{{SchemaName}}", "[p_t]")), false), "ev_a", "ev_b");
+            probe.Units["Main"] = [Unit("Main", "D")];
+            probe.Units["Tenant"] = [Unit("Tenant", "D")];
+            probe.MapTemplateDatabases([main, tenant, second]);
+
+            Assert.That(probe.DeclaredByUnmatchedOnly(main, Unit("Main", "D")),
+                Is.EqualTo(new[] { new UnmatchedDeclaration("Second", "TABLE", "dbo", "p_b"), new UnmatchedDeclaration("Second", "EVENT", "", "ev_b") }));
+        }, dropEvents: true);
+    }
+
     [Test]
     public void ATemplateNeverListed_WhoseTablesNoDeployNeeded_IsNotWarnedOf()
     {

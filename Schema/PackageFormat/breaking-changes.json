@@ -48,6 +48,16 @@
     },
     {
       "release": "Unreleased",
+      "entry": "A template that matches no database keeps its tables",
+      "packageFormat": true,
+      "platforms": ["SqlServer", "PostgreSQL", "MySQL", "MariaDb"],
+      "where": "Template.json",
+      "properties": ["DatabaseIdentificationScript", "RequireAtLeastOneTarget"],
+      "fingerprint": "A template with tables whose DatabaseIdentificationScript is missing or returns no database, beside another template with tables. Until 2027.1.0 the other template dropped its tables; from 2027.1.0 they are kept with a warning.",
+      "rewrite": "To have the tables dropped, take their files out of the template. Otherwise nothing needs to change."
+    },
+    {
+      "release": "Unreleased",
       "entry": "A template folder that nothing reads is a warning",
       "packageFormat": false
     },

@@ -46,6 +46,8 @@ public abstract class TemplatesSharingADatabaseSharedTests
         _createdBy = null;
         _otherCaseFolderFor = null;
         _matchesNothing = null;
+        _mayMatchNothing = _withoutScript = false;
+        _settingsOn.Clear();
         _noteColumnIn.Clear();
         _settingsOff.Clear();
         _gates.Clear();
@@ -277,6 +279,63 @@ public abstract class TemplatesSharingADatabaseSharedTests
         Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1), "the run says what it kept, once");
     }
 
+    // Such a deploy exits 0, so nobody looks for what it dropped.
+    [TestCase("Main", "matches nothing")]
+    [TestCase("Tenant", "matches nothing")]
+    [TestCase("Main", "no script")]
+    public void ATemplateThatMayMatchNoDatabase_KeepsItsRows_AndTheRunNamesTheTable(string first, string why)
+    {
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        AddRow("p_b");
+        _matchesNothing = "Tenant";
+        _mayMatchNothing = true;
+        _withoutScript = why == "no script";
+        // p_c was never deployed: there is nothing of it to keep.
+        (string, string[])[] layout = first == "Main" ? [("Main", ["p_a"]), ("Tenant", ["p_b", "p_c"])] : [("Tenant", ["p_b", "p_c"]), ("Main", ["p_a"])];
+
+        _settingsOn.Add("WhatIfONLY");
+        Deploy("v2", layout);
+        Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1).And.All.Contains("p_b"), "the preview says it too");
+        _settingsOn.Clear();
+        Deploy("v2", layout);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(TableExists("p_b") ? Rows("p_b") : -1, Is.EqualTo(1), "the package still declares the table");
+            Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1).And.All.Contains("p_b").And.All.Contains(Db).And.All.Not.Contains("p_c"));
+        });
+
+        // What the warning says to do.
+        Deploy("v3", ("Main", ["p_a"]), ("Tenant", []));
+        Assert.That(TableExists("p_b"), Is.False, "no template declares it any more");
+        Assert.That(WarningsNaming("matched no database"), Is.Empty);
+    }
+
+    // With the setting off the table stays whatever the other template matches.
+    [Test]
+    public void ATemplateThatMayMatchNoDatabase_IsNotWarnedOf_WhenNothingIsDroppedAnyway()
+    {
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+        MayMatchNothing("Tenant");
+        _settingsOff.Add("DropTablesRemovedFromProduct");
+
+        Deploy("v2", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+
+        Assert.That((TableExists("p_b"), WarningsNaming("matched no database").Count), Is.EqualTo((true, 0)));
+    }
+
+    // A product whose tenants do not exist yet: every deploy is like this, and --ExitNonZeroOnWarning has to stay usable.
+    [Test]
+    public void ATemplateThatMayMatchNoDatabase_AndHasNothingThere_IsNotWarnedOf()
+    {
+        _matchesNothing = "Tenant";
+        _mayMatchNothing = true;
+
+        Deploy("v1", ("Main", ["p_a"]), ("Tenant", ["p_b"]));
+
+        Assert.That(WarningsNaming("matched no database"), Is.Empty);
+    }
+
     // In quotes the token's text compares unequal to everything: the table came off the declared list and was dropped.
     [Test]
     public void ATableWhoseExpressionUsesAnUndefinedToken_KeepsItsRows_AndTheDeployNamesTheToken()
@@ -351,11 +410,16 @@ public abstract class TemplatesSharingADatabaseSharedTests
 
     protected abstract string CurrentDatabaseScript { get; }
 
+    protected void MayMatchNothing(string template) => (_matchesNothing, _mayMatchNothing) = (template, true);
+
     private readonly System.Collections.Generic.Dictionary<string, (string Script, string Database)> _identification = new();
     private (string Template, string Database)? _createdBy;
     private readonly System.Collections.Generic.List<string> _settingsOff = [];
     private string? _otherCaseFolderFor;
     private string? _matchesNothing;
+    private bool _mayMatchNothing;
+    private bool _withoutScript;
+    private readonly System.Collections.Generic.List<string> _settingsOn = [];
     private readonly System.Collections.Generic.HashSet<string> _noteColumnIn = [];
     private readonly System.Collections.Generic.Dictionary<string, string> _gates = [];
     private string? _columnsOfPb;
@@ -407,6 +471,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
             config["SchemaPackagePath"] = package;
             foreach (var (name, value) in Settings) config[name] = value;
             foreach (var name in _settingsOff) config[name] = "false";
+            foreach (var name in _settingsOn) config[name] = "true";
             try
             {
                 Program.Main([]);
@@ -417,7 +482,7 @@ public abstract class TemplatesSharingADatabaseSharedTests
             {
                 TemplateTargetsTestSupport.ClearTargetFilters(config);
                 TemplateTargetsTestSupport.ClearTemplateTargets(config);
-                foreach (var name in Settings.Select(s => s.Name).Concat(_settingsOff)) config[name] = null;
+                foreach (var name in Settings.Select(s => s.Name).Concat(_settingsOff).Concat(_settingsOn)) config[name] = null;
                 config["SchemaPackagePath"] = string.Empty;
                 LogFactory.Clear();
                 FactoryContainer.Unregister<IEnvironment>();
@@ -441,11 +506,11 @@ public abstract class TemplatesSharingADatabaseSharedTests
         {
             var folder = Path.Join(package, "Templates", template, "Tables");
             Directory.CreateDirectory(folder);
-            var identification = template == _matchesNothing ? "SELECT 'x' FROM (SELECT 1 AS a) z WHERE 1 = 0" : _identification.TryGetValue(template, out var own)
+            var identification = template == _matchesNothing && _withoutScript ? "" : template == _matchesNothing ? "SELECT 'x' FROM (SELECT 1 AS a) z WHERE 1 = 0" : _identification.TryGetValue(template, out var own)
                 ? $$"""{{own.Script}}", "IdentificationDatabase": "{{own.Database}}"""
                 : IdentificationScript;
             File.WriteAllText(Path.Join(package, "Templates", template, "Template.json"),
-                $$"""{ "Name": "{{template}}", "DatabaseIdentificationScript": "{{identification}}", "ScriptFolders": [] }""");
+                $$"""{ "Name": "{{template}}", "DatabaseIdentificationScript": "{{identification}}", "RequireAtLeastOneTarget": {{(template == _matchesNothing && _mayMatchNothing ? "false" : "true")}}, "ScriptFolders": [] }""");
             foreach (var table in tables)
             {
                 var place = table == _otherCaseFolderFor ? Path.Join(package, "Templates", template, "tables") : folder;

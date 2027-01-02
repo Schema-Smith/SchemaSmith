@@ -72,6 +72,21 @@ public abstract class MySqlFamilyTemplatesSharingADatabaseSharedTests : Template
     }
 
     [Test]
+    public void TheEventsOfATemplateThatMayMatchNoDatabase_AreKept_AndTheRunNamesThem()
+    {
+        DeployEvents("v1", ("Main", ["ev_m"]), ("Tenant", ["ev_t"]));
+        MayMatchNothing("Tenant");
+
+        DeployEvents("v2", ("Main", ["ev_m"]), ("Tenant", ["ev_t", "ev_new"]));
+
+        Assert.Multiple(() =>
+        {
+            Assert.That((EventExists("ev_m"), EventExists("ev_t")), Is.EqualTo((true, true)));
+            Assert.That(WarningsNaming("matched no database"), Has.Count.EqualTo(1).And.All.Contains("event").And.All.Contains("ev_t").And.All.Not.Contains("ev_new"));
+        });
+    }
+
+    [Test]
     public void AnEventNamedWithAVersionToken_IsKeptByTheOtherTemplate()
     {
         DeployEvents("v1", ("Main", ["ev_{{ServerMajorVersion}}"]), ("Tenant", ["ev_t"]));
