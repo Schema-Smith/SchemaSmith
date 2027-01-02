@@ -759,7 +759,7 @@ exit code `2`, because a typo must not quietly disarm the setting.
 - A column type change that rounds or cuts the values already there without an error: a smaller decimal scale or
   fractional-second precision, a timestamp or datetime into a date, a float or a decimal with a fraction into an
   integer, a double into a single-precision float, a 64-bit integer into a double, PostgreSQL `json` into `jsonb`
-  (duplicate keys collapse). A pair SchemaQuench has no rule for counts too.
+  (duplicate keys collapse). A pair SchemaQuench has no rule for counts too, one the server turns out to refuse among them.
 - A column dropped and added again, whatever the reason, such as its generated or computed status: a plain column's stored values
   are replaced by the expression's, and a generated column turned plain comes back empty where the engine cannot keep
   its values (MySQL and MariaDB always; PostgreSQL before 13). On SQL Server, a plain column declared computed, and a

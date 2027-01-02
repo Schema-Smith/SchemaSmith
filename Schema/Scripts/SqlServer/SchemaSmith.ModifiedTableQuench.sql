@@ -1822,7 +1822,20 @@ BEGIN TRY
     BEGIN
       SELECT @v_KeyCheckSubject = [Subject], @v_KeyCheckFinding = [Finding], @v_KeyCheckSql = [Stmt], @v_KeyCheckShape = [Shape] FROM #KeyRowChecks WITH (NOLOCK) WHERE [RowId] = @v_KeyCheckId
       SET @v_KeyCheckRows = 0
-      EXEC sp_executesql @v_KeyCheckSql, N'@n BIGINT OUTPUT', @n = @v_KeyCheckRows OUTPUT
+      IF @WhatIf = 0
+        EXEC sp_executesql @v_KeyCheckSql, N'@n BIGINT OUTPUT', @n = @v_KeyCheckRows OUTPUT
+      ELSE
+      -- A type the server does not change the column to, or a stored value that does not convert, ends a deploy here. A
+      -- preview goes on, so that it lists the rest; it names the column itself once all is listed.
+      BEGIN TRY
+        EXEC sp_executesql @v_KeyCheckSql, N'@n BIGINT OUTPUT', @n = @v_KeyCheckRows OUTPUT
+      END TRY
+      BEGIN CATCH
+        SET @v_KeyCheckRows = 0
+        SET @v_KeyCheckMessage = ERROR_MESSAGE()
+        IF ERROR_NUMBER() NOT IN (206, 220, 232, 235, 241, 242, 244, 245, 248, 257, 295, 296, 529, 2628, 8114, 8115, 8152, 8169)
+          RAISERROR('%s', 16, 1, @v_KeyCheckMessage)
+      END CATCH
       IF @v_KeyCheckRows > 0
       BEGIN
         SET @v_KeyChecksRefused = @v_KeyChecksRefused + 1

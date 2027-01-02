@@ -346,6 +346,10 @@ public partial class DatabaseQuench
             // After data delivery, on every engine.
             new(CheckpointNames.ForeignKeys, CheckpointNames.ForeignKeys, TablesUpdated, () => QuenchForeignKeys(tableCmd), StepPreview.SameCall),
 
+            // A drift check asks what differs, not what a deploy would meet, and its account need not be able to read the tables.
+            new("StoredRowsPreview", null, () => IsWhatIf && !IsDrift && _updateTables && _template.Tables.Count > 0,
+                () => WarnOfStoredRowsInTheWay(tableCmd), StepPreview.SameCall),
+
             new(CheckpointNames.MaterializedViewQuench, CheckpointNames.MaterializedViewQuench,
                 () => _product.Platform == Platform.PostgreSQL && _template.MaterializedViews.Count > 0, () => QuenchMaterializedViews(tableCmd), StepPreview.SameCall),
 

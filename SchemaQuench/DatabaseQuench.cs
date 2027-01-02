@@ -2442,6 +2442,30 @@ CALL ""SchemaSmith"".""ConstraintDescriptionQuench""(p_WhatIf := {SqlFlag(_whatI
         RunDeferredOnlineWork(tableCommand);
     }
 
+    private void WarnOfStoredRowsInTheWay(IDbCommand tableCommand)
+    {
+        if (ChangeAuditReader.Peek(_product.Platform, tableCommand, _auditWatermark) is not { Count: > 0 } audit) return;
+        var delivered = _deliverData
+            ? _template.Tables.Cast<IDeliverableTable>().Where(DataDeliveryHelper.HasDeliverable).Select(t => Identifier.Unwrap(t.Name.Trim(), _product.Platform)).ToList() : [];
+        // Nothing says which tables a script writes to.
+        var anyTable = _iteration.AfterTableScripts.Any() || (_deliverData && _iteration.TableDataScripts.Any());
+        List<StoredRowsPreview.Finding> findings = null;
+        // On this connection SQL Server reports an error as a message, which the run would log as an error of its own.
+        Quietly(() => findings = new StoredRowsPreview(_product.Platform, tableCommand, _databaseName, audit,
+            (_, table) => anyTable || delivered.Contains(table, StringComparer.OrdinalIgnoreCase), _template.IndexOnlyTableQuenches ? IterationTableSchema : null).Run());
+        foreach (var finding in findings)
+        {
+            var kind = finding.ObjectType == "foreignKey" ? "foreign key" : finding.ObjectType;
+            if (finding.Unchecked != null)
+            {
+                SafeProgressLog($"  Whether the stored rows allow {kind} {finding.ObjectName} was not checked: {finding.Unchecked}");
+                continue;
+            }
+            SafeProgressLogWarn($"  Would refuse {kind} {finding.ObjectName} as declared: {finding.Detail}");
+            ChangeAudit?.Record(finding.ObjectType, finding.ObjectName, finding.Refused ? WouldRefuseException.Action : WouldRefuseException.FailsAction, target: AuditTarget, detail: finding.Detail);
+        }
+    }
+
     // PostgreSQL OnlineApply: what the pass just queued runs now, outside its transaction (PostgreSqlOnlineWork). Skipped
     // when neither the environment nor any table asks for it, so an Off deploy sends exactly what it always did.
     private void RunDeferredOnlineWork(IDbCommand tableCommand)

@@ -950,7 +950,14 @@ BEGIN
         JOIN temp_columns col ON col."TableSchema" = fk."TableSchema" AND col."TableName" = fk."TableName" AND col."Name" = k.col
        GROUP BY fk."TableSchema", fk."TableName", fk."Name", fk."RelatedTableSchema", fk."RelatedTable"
     LOOP
-      EXECUTE fk_check."Sql" INTO fk_rows;
+      -- A type the server does not change the column to, or a stored value that does not convert, ends a deploy here. A
+      -- preview goes on, so that it lists the rest; it names the column itself once all is listed.
+      BEGIN
+        EXECUTE fk_check."Sql" INTO fk_rows;
+      EXCEPTION WHEN datatype_mismatch OR cannot_coerce OR data_exception THEN
+        IF NOT p_WhatIf THEN RAISE; END IF;
+        fk_rows = 0;
+      END;
       IF fk_rows > 0 THEN
         fk_refused = fk_refused + 1;
         RAISE NOTICE '%', CASE WHEN p_WhatIf THEN '  WARNING: Would refuse foreign key ' ELSE '  Refused: foreign key ' END || fk_check."AuditName" ||

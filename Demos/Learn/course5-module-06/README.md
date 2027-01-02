@@ -315,7 +315,7 @@ schemaquench --ConfigFile:quench.settings.prod.json --WhatIf --LogPath:"$PWD/log
 ```
 
 ```text
-Destructive change would be refused (DestructiveChangePolicy is fail): column dbo.Product.UnitPrice changed DECIMAL(10,2) -> DECIMAL(10, 0), which changes its values without an error (about 1 row).
+Destructive change would be refused (DestructiveChangePolicy is fail): column dbo.Product.UnitPrice changed DECIMAL(10,2) -> DECIMAL(10, 0), which can change its values without an error (about 1 row).
 ```
 
 That's SQL Server. The other engines name the column and type in their own form (`shop_brownfield_prod.Product.UnitPrice changed decimal(10,2) -> decimal(10,0)` on MySQL and MariaDB).
