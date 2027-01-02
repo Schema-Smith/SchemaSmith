@@ -80,6 +80,52 @@ public class ReplacedColumnValuesTests : ObjectScriptDeployFixture
         });
     }
 
+    // A rebuild works the expression out again too, so it is no way through.
+    [Test]
+    public void AComputedKeyWithAnotherExpression_IsRefusedWhereAValueWouldChange([Values] bool rebuilt, [Values] bool overANewColumn)
+    {
+        WritePackage("");
+        WriteParent(Computed, "PrimaryKey");
+        WriteChild();
+        Deploy();
+        Exec($"INSERT dbo.{Parent} (n) VALUES (2), (7); INSERT dbo.{Child} (cid, tid) VALUES (1, 200)");
+        WriteParent(Computed.Replace("[n]*(100)", overANewColumn ? "[n]*(100)+[m]" : "(900)-[n]*(100)"), "PrimaryKey", rebuilt ? "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" }," : "",
+                    overANewColumn ? """, { "Name": "[m]", "DataType": "INT", "Nullable": false, "Default": "((1))" }""" : "");
+
+        foreach (var whatIf in new[] { true, false })
+        {
+            var run = Deploy(whatIf: whatIf, expectSuccess: false);
+
+            Assert.Multiple(() =>
+            {
+                Assert.That(run.Failure?.Error ?? "not refused", Does.Contain($"[dbo].[{Parent}].[v]").And.Contain("another expression"), $"preview {whatIf}");
+                Assert.That(Values(), Is.EqualTo("200:2,700:7"));
+                Assert.That(Count($"SELECT COUNT(*) FROM sys.foreign_keys WHERE name = 'FK_{Child}' AND is_not_trusted = 0"), Is.EqualTo(1));
+            });
+        }
+    }
+
+    [Test]
+    public void AComputedKeyWithAnotherExpressionAndTheSameValues_IsChanged()
+    {
+        WritePackage("");
+        WriteParent(Computed, "PrimaryKey");
+        WriteChild();
+        Deploy();
+        Exec($"INSERT dbo.{Parent} (n) VALUES (2), (7); INSERT dbo.{Child} (cid, tid) VALUES (1, 200)");
+        WriteParent(Computed.Replace("[n]*(100)", "[n]*(50)*(2)"), "PrimaryKey");
+
+        Deploy(whatIf: true);
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Values(), Is.EqualTo("200:2,700:7"));
+            Assert.That(Scalar($"SELECT [definition] FROM sys.computed_columns WHERE [object_id] = OBJECT_ID('dbo.{Parent}')")?.ToString(), Does.Contain("(50)"));
+            Assert.That(Count($"SELECT COUNT(*) FROM sys.foreign_keys WHERE name = 'FK_{Child}' AND is_not_trusted = 0"), Is.EqualTo(1));
+        });
+    }
+
     [TestCase(true)]
     [TestCase(false)]
     public void AKeyColumnOfAnEmptyTable_IsReplaced(bool madeComputed)
@@ -213,9 +259,9 @@ public class ReplacedColumnValuesTests : ObjectScriptDeployFixture
 
     private string Values() => Scalar($"SELECT STUFF((SELECT ',' + CONVERT(VARCHAR(20), v) + ':' + CONVERT(VARCHAR(20), n) FROM dbo.{Parent} ORDER BY v FOR XML PATH('')), 1, 1, '')")?.ToString();
 
-    private void WriteParent(string v, string key, string table = "") => WriteFile("Tables", $"dbo.{Parent}.json", $$"""
+    private void WriteParent(string v, string key, string table = "", string moreColumns = "") => WriteFile("Tables", $"dbo.{Parent}.json", $$"""
         { "Schema": "[dbo]", "Name": "[{{Parent}}]", {{table}}
-          "Columns": [ { "Name": "[v]", {{v}} }, { "Name": "[n]", "DataType": "INT", "Nullable": true } ]
+          "Columns": [ { "Name": "[v]", {{v}} }, { "Name": "[n]", "DataType": "INT", "Nullable": true }{{moreColumns}} ]
           {{(key == null ? "" : $$""", "Indexes": [ { "Name": "[K_{{Parent}}]", "{{key}}": true, "Unique": true, "IndexColumns": "[v]" } ]""")}} }
         """);
 

@@ -588,6 +588,10 @@ BEGIN TRY
                                                            + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + ')'
                                                       FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                               ELSE c.DataType END) dt
+    -- Of two identities the seed and increment are not compared here: no ALTER changes them (see #SeedsThatDiffer). The options
+    -- are the end of both texts.
+    CROSS APPLY (SELECT [Compared] = CASE WHEN ident.column_id IS NOT NULL AND op.[IsIdentity] = 1
+                                          THEN LEFT(dt.[DeclaredType], LEN(dt.[DeclaredType]) - LEN(c.DataType) + LEN(op.[TypeOnly])) ELSE dt.[DeclaredType] END) dc
     -- The definition test first, then the column options around it, so the WHERE can ask for either (#510): a row
     -- exists when the definition differs or an option does (ROWGUIDCOL, NOT FOR REPLICATION, a mask), and
     -- [DefinitionChanged] says which, and [TypeChanged] whether the type itself differs (the CDC change-table check asks).
@@ -599,10 +603,10 @@ BEGIN TRY
                                                           THEN (SELECT CASE WHEN sc.is_xml_document = 1 THEN 'DOCUMENT ' ELSE '' END + QUOTENAME(SCHEMA_NAME(xc.[schema_id])) + '.' + QUOTENAME(xc.[name]) + '' FROM sys.xml_schema_collections xc WHERE xc.xml_collection_id = sc.xml_collection_id)
                                                           END,
                                                      sc.is_rowguidcol) +
-                                                CASE WHEN ident.column_id IS NOT NULL
+                                                CASE WHEN ident.column_id IS NOT NULL AND op.[IsIdentity] = 0
                                                      THEN ' IDENTITY(' + CONVERT(NVARCHAR(20), ident.seed_value) + ', ' + CONVERT(NVARCHAR(20), ident.increment_value) + ')' +
                                                           CASE WHEN ident.is_not_for_replication = 1 THEN ' NOT FOR REPLICATION' ELSE '' END
-                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dt.[DeclaredType] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), ',FLOAT32)', ')'), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
+                                                     ELSE '' END) COLLATE Latin1_General_BIN2), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '')  <> REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(REPLACE(CASE WHEN UPPER(LTRIM(RTRIM(c.DataType)) COLLATE Latin1_General_BIN2) = 'SYSNAME' THEN 'NVARCHAR(128)' ELSE UPPER(dc.[Compared] COLLATE Latin1_General_BIN2) END, '(CONTENT ', '('), ' (', '('), '( ', '('), ' )', ')'), ', ', ','), ' ,', ','), ',FLOAT32)', ')'), 'DECIMAL', 'NUMERIC'), ' ROWGUIDCOL', ''), ' NOT FOR REPLICATION', '') THEN 1 ELSE 0 END AS BIT)) d0
     CROSS APPLY (SELECT [DefinitionChanged] = CAST(CASE WHEN (d0.[TypeChanged] = 1
                   -- A computed column's nullability belongs to the engine unless the package states one: it is derivable from
                   -- the expression, and only a PERSISTED column can be declared NOT NULL at all. Comparing an OMITTED value
@@ -1099,6 +1103,20 @@ BEGIN TRY
     EXEC(@v_SQL)
   END
 
+  -- SQL Server changes the seed and the increment of no existing column, so only a rebuild sets what the package declares.
+  IF OBJECT_ID('tempdb..#SeedsThatDiffer') IS NOT NULL DROP TABLE #SeedsThatDiffer
+  SELECT c.[Schema], c.[TableName], c.[ColumnName], [Declared] = d.[Options], [Live] = l.[Options]
+    INTO #SeedsThatDiffer
+    FROM #Tables t WITH (NOLOCK)
+    JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = t.[Schema] AND c.[TableName] = t.[Name]
+    JOIN sys.identity_columns ic ON ic.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName]) AND QUOTENAME(ic.[name]) = c.[ColumnName] COLLATE DATABASE_DEFAULT
+    CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
+    CROSS APPLY (SELECT [Text] = REPLACE(SUBSTRING(c.[DataType], LEN(op.[TypeOnly]) + 1, LEN(c.[DataType])), ' ', '')) o
+    CROSS APPLY (SELECT [Options] = CASE WHEN CHARINDEX('(', o.[Text]) = 0 THEN '(1,1)'
+                                         ELSE SUBSTRING(o.[Text], CHARINDEX('(', o.[Text]), CHARINDEX(')', o.[Text] + ')') - CHARINDEX('(', o.[Text]) + 1) END COLLATE DATABASE_DEFAULT) d
+    CROSS APPLY (SELECT [Options] = '(' + CONVERT(NVARCHAR(40), CONVERT(DECIMAL(38, 0), ic.seed_value)) + ',' + CONVERT(NVARCHAR(40), CONVERT(DECIMAL(38, 0), ic.increment_value)) + ')' COLLATE DATABASE_DEFAULT) l
+   WHERE t.[NewTable] = 0 AND op.[IsIdentity] = 1 AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND d.[Options] <> l.[Options]
+
   -- Before the refusal below, which is not for a table that is rebuilt.
   IF OBJECT_ID('tempdb..#RebuildElection') IS NOT NULL DROP TABLE #RebuildElection
   SELECT p.[Schema], p.[TableName]
@@ -1126,9 +1144,15 @@ BEGIN TRY
                  -- does not save would fire rebuilds that cost data movement and buy nothing.
                  [ModificationPasses] = (SELECT COUNT(*) FROM #ColumnChanges cc WITH (NOLOCK)
                                            WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name] AND cc.DropOnly = 0
-                                             AND cc.[DefinitionChanged] = 1),  -- an option toggle is metadata a rebuild does not save (#509)
+                                             AND cc.[DefinitionChanged] = 1)  -- an option toggle is metadata a rebuild does not save (#509)
+                                        + (SELECT COUNT(*) FROM #SeedsThatDiffer s WITH (NOLOCK)
+                                            WHERE s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name]
+                                              AND NOT EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
+                                                               WHERE cc.[Schema] = s.[Schema] AND cc.[TableName] = s.[TableName] AND cc.[ColumnName] = s.[ColumnName] AND cc.[DefinitionChanged] = 1)),
                  [AnyColumnChange] = CONVERT(BIT, CASE WHEN EXISTS (SELECT 1 FROM #ColumnChanges cc WITH (NOLOCK)
                                                                       WHERE cc.[Schema] = t.[Schema] AND cc.[TableName] = t.[Name])
+                                                         OR EXISTS (SELECT 1 FROM #SeedsThatDiffer s WITH (NOLOCK)
+                                                                      WHERE s.[Schema] = t.[Schema] AND s.[TableName] = t.[Name])
                                                        THEN 1 ELSE 0 END)
             FROM #Tables t WITH (NOLOCK)
             WHERE t.NewTable = 0
@@ -1157,6 +1181,20 @@ BEGIN TRY
       FROM #IdentityGained g
      WHERE NOT EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = g.[Schema] AND r.[TableName] = g.[TableName])
 
+  DELETE s FROM #SeedsThatDiffer s WHERE EXISTS (SELECT 1 FROM #RebuildElection r WHERE r.[Schema] = s.[Schema] AND r.[TableName] = s.[TableName])
+  IF EXISTS (SELECT 1 FROM #SeedsThatDiffer)
+  BEGIN
+    SELECT @v_SQL = (SELECT 'RAISERROR(''  WARNING: ' + REPLACE(REPLACE([Schema] + '.' + [TableName] + '.' + [ColumnName], '''', ''''''), '%', '%%') +
+                            ' stays IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + '; the package declares IDENTITY' + REPLACE(REPLACE([Declared], '''', ''''''), '%', '%%') + '. SQL Server changes the seed and increment of no existing column. Set RebuildPolicy ALWAYS in its table file for one deploy to build the table again with them, or declare IDENTITY' + REPLACE(REPLACE([Live], '''', ''''''), '%', '%%') + ''', 10, 100) WITH NOWAIT' + CHAR(13) + CHAR(10)
+                       FROM #SeedsThatDiffer ORDER BY [Schema], [TableName], [ColumnName]
+                        FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)')
+    EXEC(@v_SQL)
+    -- A difference the deploy leaves: a drift check counts it, a preview does not list it as a change.
+    IF @WhatIf = 1
+      INSERT INTO SchemaSmith.ChangeAudit (SessionId, ObjectType, ObjectName, ActionType)
+        SELECT @@SPID, 'column', [Schema] + '.' + [TableName] + '.' + [ColumnName], 'wouldKeep' FROM #SeedsThatDiffer
+  END
+
   -- SQL Server adds no column set to a table that has a sparse column (1734), and a sparse column the package adds is there by
   -- now, so the column would be dropped for nothing. A rebuild creates the two together.
   DECLARE @v_SetBesideSparse NVARCHAR(MAX) = STUFF((
@@ -1175,7 +1213,41 @@ BEGIN TRY
 
   -- A column that changes between ordinary and computed comes back with other values. In a key, or under another table's foreign
   -- key, those values are what other rows are known by, so no policy lets it happen. A rebuild copies a computed column's values.
-  DECLARE @v_KeyReplaced NVARCHAR(MAX) = STUFF((
+  -- A computed one with another expression is refused where a row would get another value, or where that cannot be told, as
+  -- when the expression reads a column that is not there yet. Another spelling of the same value is no change to a key.
+  DECLARE @v_KeyColumns TABLE ([object_id] INT NOT NULL, [column_id] INT NOT NULL, PRIMARY KEY ([object_id], [column_id]))
+  INSERT @v_KeyColumns ([object_id], [column_id])
+    SELECT ic.[object_id], ic.column_id FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id
+     WHERE ic.key_ordinal > 0 AND (i.is_primary_key = 1 OR i.is_unique_constraint = 1)
+    UNION
+    SELECT fk.referenced_object_id, fk.referenced_column_id FROM sys.foreign_key_columns fk
+  DECLARE @v_KeysRecomputed TABLE ([RowId] INT IDENTITY(1, 1) PRIMARY KEY, [Column] NVARCHAR(MAX) NOT NULL, [Stmt] NVARCHAR(MAX) NOT NULL, [Differs] BIT NOT NULL DEFAULT 0)
+  INSERT @v_KeysRecomputed ([Column], [Stmt])
+    SELECT cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName],
+           'IF EXISTS (SELECT 1 FROM ' + cc.[Schema] + '.' + cc.[TableName] + ' WHERE NOT EXISTS (SELECT ' + cc.[ColumnName] + ' INTERSECT SELECT ' + c.[ComputedExpression] + ')) SET @d = 1'
+      FROM #ColumnChanges cc WITH (NOLOCK)
+      JOIN #Columns c WITH (NOLOCK) ON c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+      JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(cc.[Schema] + '.' + cc.[TableName]) AND QUOTENAME(sc.[name]) = cc.[ColumnName] COLLATE DATABASE_DEFAULT
+      JOIN @v_KeyColumns k ON k.[object_id] = sc.[object_id] AND k.[column_id] = sc.column_id
+     WHERE cc.[MustDropAndRecreate] = 1 AND cc.[DropOnly] = 0 AND sc.is_computed = 1 AND RTRIM(ISNULL(c.[ComputedExpression], '')) <> ''
+       AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.[object_id] = sc.[object_id] AND p.index_id < 2 AND p.[rows] > 0)
+     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName]
+  DECLARE @v_RecomputedId INT = (SELECT MIN([RowId]) FROM @v_KeysRecomputed), @v_RecomputedSql NVARCHAR(MAX), @v_RecomputedDiffers BIT
+  WHILE @v_RecomputedId IS NOT NULL
+  BEGIN
+    SELECT @v_RecomputedSql = [Stmt], @v_RecomputedDiffers = 0 FROM @v_KeysRecomputed WHERE [RowId] = @v_RecomputedId
+    BEGIN TRY
+      EXEC sp_executesql @v_RecomputedSql, N'@d BIT OUTPUT', @d = @v_RecomputedDiffers OUTPUT
+    END TRY
+    BEGIN CATCH
+      SET @v_RecomputedDiffers = 1
+    END CATCH
+    UPDATE @v_KeysRecomputed SET [Differs] = @v_RecomputedDiffers WHERE [RowId] = @v_RecomputedId
+    SET @v_RecomputedId = (SELECT MIN([RowId]) FROM @v_KeysRecomputed WHERE [RowId] > @v_RecomputedId)
+  END
+  DECLARE @v_KeyReplaced NVARCHAR(MAX) = ISNULL((SELECT '; ' + [Column] + ' is computed and the package gives it another expression'
+                                                   FROM @v_KeysRecomputed WHERE [Differs] = 1 ORDER BY [RowId] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), '')
+  SET @v_KeyReplaced = NULLIF(STUFF(@v_KeyReplaced + ISNULL((
     SELECT '; ' + cc.[Schema] + '.' + cc.[TableName] + '.' + cc.[ColumnName]
            + CASE WHEN sc.is_computed = 1 THEN ' is computed and the package declares it ordinary' ELSE ' is ordinary and the package declares it computed' END
       FROM #ColumnChanges cc WITH (NOLOCK)
@@ -1185,14 +1257,12 @@ BEGIN TRY
        AND sc.is_computed <> CASE WHEN RTRIM(ISNULL(c.[ComputedExpression], '')) = '' THEN 0 ELSE 1 END
        AND EXISTS (SELECT 1 FROM sys.partitions p WHERE p.[object_id] = sc.[object_id] AND p.index_id < 2 AND p.[rows] > 0)
        AND (sc.is_computed = 0 OR NOT EXISTS (SELECT 1 FROM #RebuildElection r WITH (NOLOCK) WHERE r.[Schema] = cc.[Schema] AND r.[TableName] = cc.[TableName]))
-       AND (EXISTS (SELECT 1 FROM sys.index_columns ic JOIN sys.indexes i ON i.[object_id] = ic.[object_id] AND i.index_id = ic.index_id
-                     WHERE ic.[object_id] = sc.[object_id] AND ic.column_id = sc.column_id AND ic.key_ordinal > 0 AND (i.is_primary_key = 1 OR i.is_unique_constraint = 1))
-            OR EXISTS (SELECT 1 FROM sys.foreign_key_columns fk WHERE fk.referenced_object_id = sc.[object_id] AND fk.referenced_column_id = sc.column_id))
-     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), 1, 2, '')
+       AND EXISTS (SELECT 1 FROM @v_KeyColumns k WHERE k.[object_id] = sc.[object_id] AND k.[column_id] = sc.column_id)
+     ORDER BY cc.[Schema], cc.[TableName], cc.[ColumnName] FOR XML PATH(''), TYPE).value('.', 'NVARCHAR(MAX)'), ''), 1, 2, ''), '')
   IF @v_KeyReplaced IS NOT NULL
   BEGIN
     IF LEN(@v_KeyReplaced) > 1000 SET @v_KeyReplaced = LEFT(@v_KeyReplaced, 1000) + '...'
-    RAISERROR('%s. The column is a key, or a foreign key references it, and the change would give its rows other values, so that rows that reference them would name other rows. Nothing was changed. To make a computed key ordinary and keep its values, set RebuildPolicy ALWAYS in the table''s file for that deploy. To make a key computed, change the table with a script of your own.', 16, 1, @v_KeyReplaced)
+    RAISERROR('%s. The column is a key, or a foreign key references it, and the change would give its rows other values, so that rows that reference them would name other rows. Nothing was changed. To make a computed key ordinary and keep its values, set RebuildPolicy ALWAYS in the table''s file for that deploy. To make a key computed, or to give a computed key other values, change the table with a script of your own.', 16, 1, @v_KeyReplaced)
   END
 
   -- A replaced column is dropped and added again, and SQL Server adds a NOT NULL column without a default only to an empty
@@ -1505,7 +1575,14 @@ BEGIN TRY
                                      ELSE n.[Script] END) d
     CROSS APPLY (SELECT [Def] = RTRIM(CASE WHEN d.[Def] LIKE '% SPARSE' THEN LEFT(d.[Def], LEN(d.[Def]) - 7) ELSE d.[Def] END)) b
     CROSS APPLY (SELECT [CollateAt] = CHARINDEX(' COLLATE ', b.[Def])) p
-   WHERE cc.[DefinitionChanged] = 1 AND cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0 AND cc.[DropOnly] = 0
+   WHERE cc.[DefinitionChanged] = 1 AND cc.[DropOnly] = 0
+     -- A column that gains or loses an identity is replaced or its table is built again, and its keys have to fit the new type too.
+     AND ((cc.[MustDropAndRecreate] = 0 AND cc.[MustSwapColumn] = 0)
+          OR EXISTS (SELECT 1 FROM #Columns c WITH (NOLOCK)
+                       CROSS APPLY SchemaSmith.fn_DeclaredColumnOptions(c.[DataType]) op
+                       JOIN sys.columns sc ON sc.[object_id] = OBJECT_ID(c.[Schema] + '.' + c.[TableName]) AND QUOTENAME(sc.[name]) = c.[ColumnName] COLLATE DATABASE_DEFAULT
+                      WHERE c.[Schema] = cc.[Schema] AND c.[TableName] = cc.[TableName] AND c.[ColumnName] = cc.[ColumnName]
+                        AND RTRIM(ISNULL(c.[ComputedExpression], '')) = '' AND sc.is_computed = 0 AND sc.is_identity <> op.[IsIdentity]))
      AND cc.[ColumnScript] NOT LIKE '% ENCRYPTED WITH %'
 
   -- A full-text index's key index is dropped and created outside any transaction (full-text DDL refuses one), so a

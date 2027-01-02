@@ -662,7 +662,7 @@ BEGIN
   -- The reseed applies the CAPTURED counter, never a value derived from the rows that were just copied. On a table that
   -- has never held a row SQL Server hands out the reseed value itself, not the one after it, so an empty copy gets the next.
   DECLARE @v_ReseedHead NVARCHAR(MAX) = 'DECLARE @v_Reseed DECIMAL(38, 0) = ',
-          @v_ReseedTail NVARCHAR(MAX) = ' + CASE WHEN EXISTS (SELECT 1 FROM ' + @v_ShadowQualified + ') THEN 0 ELSE IDENT_INCR(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''') END;' + @v_CrLf +
+          @v_ReseedTail NVARCHAR(MAX) = ' + CASE WHEN EXISTS (SELECT 1 FROM sys.identity_columns WHERE [object_id] = OBJECT_ID(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''') AND last_value IS NOT NULL) THEN 0 ELSE IDENT_INCR(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''') END;' + @v_CrLf +
                                         'DBCC CHECKIDENT(N''' + REPLACE(@v_ShadowQualified, '''', '''''') + ''', RESEED, @v_Reseed) WITH NO_INFOMSGS;'
   DECLARE @v_ReseedSql NVARCHAR(MAX) =
     CASE WHEN @v_IdentityInCopy = 1 AND @v_CapturedIdentity IS NOT NULL

@@ -141,17 +141,130 @@ public class IdentityKeepsValuesTests : ObjectScriptDeployFixture
         });
     }
 
+    // The side that only changes type is checked against what the package gives the other, not against what is there.
+    [Test]
+    public void AKeyThatBecomesAWiderIdentity_GoesWithAChildThatWidensToo([Values] bool toIdentity)
+    {
+        WritePackage("");
+        WriteParent(toIdentity ? "INT" : Identity);
+        WriteChild();
+        Deploy();
+        WriteRows(toIdentity);
+        WriteParent(toIdentity ? "BIGINT IDENTITY(1,1)" : "BIGINT");
+        WriteChild("BIGINT");
+
+        Deploy(whatIf: true);
+        Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(Ids(), Is.EqualTo("2=two,3=three,7=seven"));
+            Assert.That(Count($"SELECT COLUMNPROPERTY(OBJECT_ID('dbo.{Parent}'), 'id', 'IsIdentity')"), Is.EqualTo(toIdentity ? 1 : 0));
+            Assert.That(Types(), Is.EqualTo("bigint,bigint"));
+            Assert.That(ForeignKeys(), Is.EqualTo(1));
+        });
+    }
+
+    [Test]
+    public void AKeyThatBecomesAWiderIdentity_IsRefusedWhileItsChildKeepsTheOldType([Values] bool toIdentity)
+    {
+        WritePackage("");
+        WriteParent(toIdentity ? "INT" : Identity);
+        WriteChild();
+        Deploy();
+        WriteRows(toIdentity);
+        WriteParent(toIdentity ? "BIGINT IDENTITY(1,1)" : "BIGINT");
+
+        var preview = Deploy(whatIf: true, expectSuccess: false);
+        var run = Deploy(expectSuccess: false);
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Failure, Is.Not.Null, "the preview is refused");
+            Assert.That(preview.Log, Has.Some.Contains($"FK_{Child}").And.Contains("differ in type"));
+            Assert.That(run.Failure, Is.Not.Null, "the deploy is refused");
+            Assert.That(Ids(), Is.EqualTo("2=two,3=three,7=seven"));
+            Assert.That(Types(), Is.EqualTo("int,int"));
+            Assert.That(ForeignKeys(), Is.EqualTo(1));
+        });
+    }
+
+    // SQL Server changes neither on an existing column, and the key was dropped and created on every deploy for nothing.
+    [Test]
+    public void AnotherSeedOrIncrement_IsLeftAlone_AndNamed([Values("INT IDENTITY(100,1)", "INT IDENTITY(1, 5)")] string declared)
+    {
+        WritePackage("");
+        WriteParent(Identity);
+        WriteChild();
+        Deploy();
+        WriteRows(plain: false);
+        WriteParent(declared);
+        var keys = Keys();
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+        var drift = RunDrift();
+
+        Assert.Multiple(() =>
+        {
+            foreach (var log in new[] { preview.Log, run.Log })
+                Assert.That(log, Has.Some.StartsWith("WARN").And.Contains($"[dbo].[{Parent}].[id]").And.Contains("IDENTITY(1,1)").And.Contains(declared[4..].Replace(" ", "")).And.Contains("RebuildPolicy"));
+            Assert.That(Keys(), Is.EqualTo(keys), "the key and the foreign key are the ones that were there");
+            Assert.That(run.Audit.Where(r => r.ObjectName.Contains(Parent)), Is.Empty, run.DescribeAudit());
+            Assert.That(drift.ExitCode, Is.EqualTo(5), drift.Describe());
+            Assert.That(drift.SummaryJson, Does.Contain($"{Parent}].[id]"));
+        });
+    }
+
+    [Test]
+    public void AnotherSeed_IsSetByARebuild_AndTheValuesStay()
+    {
+        WritePackage("");
+        WriteParent(Identity);
+        WriteChild();
+        Deploy();
+        WriteRows(plain: false);
+        WriteParent("INT IDENTITY(100,10)", policy: "\"RebuildPolicy\": { \"Mode\": \"ALWAYS\" },");
+
+        var preview = Deploy(whatIf: true);
+        var run = Deploy();
+        var again = Deploy();
+
+        Assert.Multiple(() =>
+        {
+            Assert.That(preview.Log.Concat(run.Log).Concat(again.Log).Where(l => l.Contains("IDENTITY(1,1)") && l.StartsWith("WARN")), Is.Empty);
+            Assert.That(Scalar($"SELECT CONVERT(VARCHAR(20), seed_value) + '/' + CONVERT(VARCHAR(20), increment_value) FROM sys.identity_columns WHERE [object_id] = OBJECT_ID('dbo.{Parent}')"), Is.EqualTo("100/10"));
+            Assert.That(ForeignKeys(), Is.EqualTo(1));
+            Assert.That(again.Audit.Where(r => r.ObjectName.Contains(Parent)), Is.Empty, again.DescribeAudit());
+        });
+        Exec($"INSERT dbo.{Parent} (w) VALUES ('next')");
+        Assert.That(Ids(), Is.EqualTo("2=two,3=three,7=seven,17=next"));
+    }
+
+    private string Keys() => Scalar($"SELECT STUFF((SELECT ',' + name + ':' + CONVERT(VARCHAR(20), [object_id]) FROM sys.objects WHERE parent_object_id IN (OBJECT_ID('dbo.{Parent}'), OBJECT_ID('dbo.{Child}')) ORDER BY name FOR XML PATH('')), 1, 1, '')")?.ToString();
+
+    private void WriteRows(bool plain)
+    {
+        var insert = $"INSERT dbo.{Parent} (id, w) VALUES (2, 'two'), (3, 'three'), (7, 'seven')";
+        Exec(plain ? insert : $"SET IDENTITY_INSERT dbo.{Parent} ON; {insert}; SET IDENTITY_INSERT dbo.{Parent} OFF");
+        Exec($"INSERT dbo.{Child} (cid, tid) VALUES (102, 2), (103, 3)");
+    }
+
+    private string Types() => Scalar($"SELECT TYPE_NAME(p.user_type_id) + ',' + TYPE_NAME(c.user_type_id) FROM sys.columns p CROSS JOIN sys.columns c WHERE p.[object_id] = OBJECT_ID('dbo.{Parent}') AND p.[name] = 'id' AND c.[object_id] = OBJECT_ID('dbo.{Child}') AND c.[name] = 'tid'")?.ToString();
+
+    private long ForeignKeys() => Count($"SELECT COUNT(*) FROM sys.foreign_keys WHERE parent_object_id = OBJECT_ID('dbo.{Child}') AND is_not_trusted = 0 AND is_disabled = 0");
+
     private string Ids() => Scalar($"SELECT STUFF((SELECT ',' + CONVERT(VARCHAR(20), id) + '=' + w FROM dbo.{Parent} ORDER BY id FOR XML PATH('')), 1, 1, '')")?.ToString();
 
-    private void WriteParent(string type, bool nullable = false, bool withKey = true) => WriteFile("Tables", $"dbo.{Parent}.json", $$"""
-        { "Schema": "[dbo]", "Name": "[{{Parent}}]",
+    private void WriteParent(string type, bool nullable = false, bool withKey = true, string policy = "") => WriteFile("Tables", $"dbo.{Parent}.json", $$"""
+        { "Schema": "[dbo]", "Name": "[{{Parent}}]", {{policy}}
           "Columns": [ { "Name": "[id]", "DataType": "{{type}}", "Nullable": {{(nullable ? "true" : "false")}} }, { "Name": "[w]", "DataType": "VARCHAR(10)", "Nullable": true } ]
           {{(nullable || !withKey ? "" : $$""", "Indexes": [ { "Name": "[PK_{{Parent}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[id]" } ]""")}} }
         """);
 
-    private void WriteChild() => WriteFile("Tables", $"dbo.{Child}.json", $$"""
+    private void WriteChild(string type = "INT") => WriteFile("Tables", $"dbo.{Child}.json", $$"""
         { "Schema": "[dbo]", "Name": "[{{Child}}]",
-          "Columns": [ { "Name": "[cid]", "DataType": "INT", "Nullable": false }, { "Name": "[tid]", "DataType": "INT", "Nullable": true } ],
+          "Columns": [ { "Name": "[cid]", "DataType": "INT", "Nullable": false }, { "Name": "[tid]", "DataType": "{{type}}", "Nullable": true } ],
           "Indexes": [ { "Name": "[PK_{{Child}}]", "PrimaryKey": true, "Unique": true, "Clustered": true, "IndexColumns": "[cid]" } ],
           "ForeignKeys": [ { "Name": "[FK_{{Child}}]", "Columns": "[tid]", "RelatedTableSchema": "[dbo]", "RelatedTable": "[{{Parent}}]", "RelatedColumns": "[id]" } ] }
         """);

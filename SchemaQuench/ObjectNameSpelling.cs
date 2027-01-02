@@ -22,7 +22,7 @@ internal static class ObjectNameSpelling
     private static readonly HashSet<string> ChangeActions = new(StringComparer.Ordinal)
     {
         "created", "modified", "dropped", "renamed", "rebuilt", "reapplied", "changed", "dropSuppressed", "waiting",
-        "wouldCreate", "wouldModify", "wouldDrop", "wouldRename", "wouldRebuild", "wouldReapply", "wouldChange",
+        "wouldCreate", "wouldModify", "wouldDrop", "wouldRename", "wouldRebuild", "wouldReapply", "wouldChange", "wouldKeep",
     };
 
     private static readonly HashSet<string> NotObjectPaths = new(StringComparer.OrdinalIgnoreCase) { "database", "schema" };

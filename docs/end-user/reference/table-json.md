@@ -416,7 +416,8 @@ the column with `"Nullable": true`, fill it, and then set `"Nullable": false`. T
 **A key does not change between ordinary and computed (SQL Server).** Where the column is in a primary key or unique constraint, or
 a foreign key references it, and the table has rows, the deploy and its preview refuse the change under every
 `DestructiveChangePolicy`, because rows that reference the key would name other rows. A computed key can become ordinary in a
-rebuild, as above, with its values. To make a key computed, change the table with a script of your own.
+rebuild, as above, with its values. A computed key whose expression changes is refused the same way where a row would get another
+value, and applied where none would. To make a key computed, or to give it other values, change the table with a script of your own.
 
 **Nullability is optional.** Leave `Nullable` out of a computed or generated column and the
 engine decides -- in practice nullable, whatever the source columns are -- and SchemaSmith never narrows it.

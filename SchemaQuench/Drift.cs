@@ -183,7 +183,7 @@ public static class DriftVerdict
     internal static string ActionClass(string action) => action switch
     {
         "wouldCreate" => "create",
-        "wouldModify" or "wouldRename" or "wouldRebuild" or "wouldChange" => "modify",
+        "wouldModify" or "wouldRename" or "wouldRebuild" or "wouldChange" or "wouldKeep" => "modify",
         "wouldDrop" => "drop",
         _ => null,
     };
